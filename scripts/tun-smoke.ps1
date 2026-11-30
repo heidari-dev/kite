@@ -116,6 +116,13 @@ function Assert-Up([bool]$KillSwitch) {
     if ((Rules).Count -ne 0) { Fail 'kite added a catch-all DNS rule' }
     $to = Route-To 1.1.1.1
     if ($to -ne 'kite0') { Fail "1.1.1.1 is reached through $to, not through the tunnel" }
+    $iface = Get-NetIPInterface -InterfaceAlias kite0 -AddressFamily IPv4 -ErrorAction SilentlyContinue
+    $nbr = Get-NetNeighbor -InterfaceAlias kite0 -IPAddress 198.18.0.2 -AddressFamily IPv4 -ErrorAction SilentlyContinue
+    Write-Host ("kite0 NUD={0} DAD={1} gw={2}" -f $iface.NeighborUnreachabilityDetection, $iface.DadTransmits, $nbr.State)
+    $errLog = Join-Path $work 'daemon.err.log'
+    if (Test-Path $errLog) {
+        Get-Content $errLog | Select-String 'NUD|neighbor|tune' | ForEach-Object { Write-Host "daemon.err: $_" }
+    }
     Assert-Filters $KillSwitch
 }
 
