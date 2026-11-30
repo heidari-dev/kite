@@ -67,14 +67,14 @@ wait_for() { # description, command...
 tunnel_device() { ifconfig | awk '/^utun/ { dev = $1 } /inet 198\.18\.0\.1 / { sub(":", "", dev); print dev }'; }
 route_device() { route -n get "$1" | awk '/interface:/ { print $2 }'; }
 dns_key() { scutil <<<'show State:/Network/Service/kite/DNS' | grep -q 'ServerAddresses'; }
-resolver_listed() { scutil --dns | grep -q 'nameserver\[[0-9]*\] : 1\.1\.1\.1'; }
+resolver_listed() { grep -q 'nameserver\[[0-9]*\] : 1\.1\.1\.1' <<<"$(scutil --dns)"; }
 resolves() { [ -n "$(dscacheutil -q host -a name example.com)" ]; }
 anchor_rules() { pfctl -a com.apple/kite -s rules 2>/dev/null; }
 block_rules() { pfctl -a com.apple/kite/block -s rules 2>/dev/null; }
 service_key() { scutil <<<'show State:/Network/Service/kite/IPv4' | grep -q 'Router'; }
 default_gateway() { route -n get default 2>/dev/null | awk '/gateway:/ { print $2 }'; }
 # The first interface of `scutil --nwi` for IPv4 is the primary one.
-primary_interface() { scutil --nwi | awk '/^IPv4 network interface information/ { on = 1; next } on && / : flags/ { print $1; exit }'; }
+primary_interface() { awk '/^IPv4 network interface information/ { on = 1; next } on && / : flags/ { print $1; exit }' <<<"$(scutil --nwi)"; }
 pf_status() { pfctl -s info 2>/dev/null | awk '/^Status:/ { print $2 }'; }
 PF_BEFORE=$(pf_status)
 
@@ -228,13 +228,19 @@ kite connect --tcp "$RELAY" --tun --kill-switch
 assert_up
 kite_has 'kill switch: on' || fail "status does not show the kill switch"
 # Another program's block of traffic into the tunnel still stops it: the kill switch passes
-# nothing. Without the block the handshake is answered inside the tunnel (curl 52 or 56).
+# nothing. Dropping an outbound SYN on utun times out (curl 28) or sends RST (curl 7), whereas
+# packets entering the tunnel reach tun2proxy and close immediately (curl 52 or 56).
 dev=$(tunnel_device)
-pfctl -a com.apple/zzz-kite-test -f - <<<"block return out quick on $dev proto tcp from any to 1.1.1.1 port 80"   || fail "loading the test anchor failed"
+pfctl -a com.apple/zzz-kite-test -f - <<<"block return out quick on $dev proto tcp from any to 1.1.1.1 port 80" || fail "loading the test anchor failed"
 code=0
 curl -sS -o /dev/null --connect-timeout 5 -m 10 http://1.1.1.1/ 2>/dev/null || code=$?
+test_rule=$(pfctl -a com.apple/zzz-kite-test -s rules -v 2>/dev/null || true)
 pfctl -a com.apple/zzz-kite-test -F rules || fail "flushing the test anchor failed"
-[ "$code" = 7 ] || fail "another anchor's block did not hold with the kill switch on (curl exit $code)"
+[ "$code" = 7 ] || [ "$code" = 28 ] || fail "another anchor's block did not hold with the kill switch on (curl exit $code)"
+grep -Eq 'Packets:[[:space:]]+[1-9]' <<<"$test_rule" || { printf '%s\n' "$test_rule" >&2; fail "the test anchor rule matched no packets"; }
+after_code=0
+curl -sS -o /dev/null --connect-timeout 5 -m 10 http://1.1.1.1/ 2>/dev/null || after_code=$?
+[ "$after_code" = 52 ] || [ "$after_code" = 56 ] || fail "tunnel did not accept packets after removing the test anchor (curl exit $after_code)"
 echo "kill switch: another program's block still holds"
 # The link to the relay was dialled before the rules went up; it must survive them.
 sleep 3
@@ -243,9 +249,9 @@ kill -9 "$relay"
 wait "$relay" 2>/dev/null || true
 reconnecting() { kite_has 'state: reconnecting'; }
 wait_for "the tunnel to notice the lost relay" reconnecting
-anchor_rules | grep -q 'anchor "block"' || fail "the kill switch's rules are not in pf"
-block_rules | grep -q 'block return out quick on ! utun' || fail "the kill switch's blocks are not in pf"
-if { anchor_rules; block_rules; } | grep -q '^pass'; then fail "the kill switch has a pass rule"; fi
+grep -q 'anchor "block"' <<<"$(anchor_rules)" || fail "the kill switch's rules are not in pf"
+grep -q 'block return out quick on ! utun' <<<"$(block_rules)" || fail "the kill switch's blocks are not in pf"
+if grep -q '^pass' <<<"$(anchor_rules; block_rules)"; then fail "the kill switch has a pass rule"; fi
 drop_routes
 assert_blocked "kill switch on, relay gone"
 echo "kill switch: nothing gets out while the relay is gone"
