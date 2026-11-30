@@ -535,7 +535,7 @@ async fn connect(c: Connect) -> io::Result<()> {
 }
 
 /// Connects to the relay. Over TCP, keepalive notices a peer that vanished without closing.
-async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<TcpStream> {
+async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<kite_link::Stream> {
     let s = match &resolve(transport).await? {
         Transport::Wifi(_) => return Err(io::Error::other("the WiFi address was not resolved")),
         Transport::Tcp(relay) => {
@@ -544,13 +544,10 @@ async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<Tc
                 .with_time(Duration::from_secs(30))
                 .with_interval(Duration::from_secs(10));
             socket2::SockRef::from(&s).set_tcp_keepalive(&keepalive)?;
-            s
+            kite_link::Stream::Tcp(s)
         }
-        // The adb server or usbmuxd, or the bridge to a direct USB link, is on loopback, so this
-        // socket needs no mark: loopback is answered by the local routing table before any TUN
-        // rule, and there is no IP path to a USB phone to keep out of the tunnel. Keepalive would
-        // only be answered by the local kernel, so it is skipped; an unplug or a crash of the
-        // server closes the socket.
+        // Over USB the stream is either in memory (direct USB / usbmuxd bridge) or on loopback
+        // when talking to an external adb server, so no routing mark or TCP keepalive is needed.
         Transport::Usb(serial) => {
             kite_link::open(serial.as_deref(), kite_relay::wifi::PORT, adb_key).await?
         }
@@ -560,7 +557,7 @@ async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<Tc
 }
 
 /// The relay stream after the Noise handshake. yamux runs on this.
-type Tunnel = kite_relay::noise::Session<TcpStream>;
+type Tunnel = kite_relay::noise::Session<kite_link::Stream>;
 
 /// Pairs with the phone on `transport`: the user types the code the phone shows.
 async fn pair(transport: Transport) -> io::Result<()> {

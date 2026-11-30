@@ -8,19 +8,22 @@ use crate::check;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr::null;
-use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
-use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND};
+use windows_sys::Win32::Foundation::{
+    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceIndexToLuid, CreateIpForwardEntry2,
-    DeleteIpForwardEntry2, GetAdaptersAddresses, GetBestRoute2, GetIfEntry2,
-    InitializeIpForwardEntry, SetInterfaceDnsSettings, DNS_INTERFACE_SETTINGS,
+    CreateIpNetEntry2, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
+    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpForwardEntry,
+    SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
     DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST,
     GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
-    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
-use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET};
-use windows_sys::Win32::Networking::WinSock::{AF_UNSPEC, SOCKADDR_IN6, SOCKET_ADDRESS};
+use windows_sys::Win32::Networking::WinSock::{
+    NlnsPermanent, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6, SOCKADDR_INET, SOCKET_ADDRESS,
+};
 
 /// `MIB_IPPROTO_NETMGMT`: a route set by a program, as `route add` does.
 const NETMGMT: i32 = 3;
@@ -228,6 +231,44 @@ pub fn luid_of_alias(alias: &str) -> io::Result<Option<u64>> {
         0 => Ok(Some(unsafe { luid.Value })), // SAFETY: see `best_to`
         _ => Ok(None),
     }
+}
+
+/// Disables Neighbor Unreachability Detection and DAD on `luid` and installs a permanent neighbor
+/// entry for `gateway`, so Windows NCSI does not mark an L3 Wintun tunnel unreachable with ARP
+/// probes.
+pub fn tune_tunnel_interface(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
+    for (family, optional) in [(AF_INET, false), (AF_INET6, true)] {
+        let mut row = MIB_IPINTERFACE_ROW {
+            InterfaceLuid: NET_LUID_LH { Value: luid },
+            Family: family,
+            ..Default::default()
+        };
+        // SAFETY: `row` names the interface family and LUID to query.
+        match unsafe { GetIpInterfaceEntry(&mut row) } {
+            ERROR_NOT_FOUND if optional => continue,
+            code => check(code)?,
+        }
+        // MSDN requires `SitePrefixLength` to be 0 before calling `SetIpInterfaceEntry`.
+        row.SitePrefixLength = 0;
+        row.UseNeighborUnreachabilityDetection = false;
+        row.DadTransmits = 0;
+        // SAFETY: `row` came from `GetIpInterfaceEntry` with `SitePrefixLength` reset.
+        check(unsafe { SetIpInterfaceEntry(&mut row) })?;
+    }
+
+    // SAFETY: `MIB_IPNET_ROW2` is plain data and all zeroes is valid before filling fields.
+    let mut net: MIB_IPNET_ROW2 = unsafe { std::mem::zeroed() };
+    net.Address = inet(gateway.into());
+    net.InterfaceLuid = NET_LUID_LH { Value: luid };
+    net.PhysicalAddressLength = 0;
+    net.State = NlnsPermanent;
+    // SAFETY: `net` identifies the neighbor entry by address and interface LUID.
+    match unsafe { DeleteIpNetEntry2(&net) } {
+        0 | ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => {}
+        code => check(code)?,
+    }
+    // SAFETY: `net` is fully initialized with a permanent empty-MAC entry for the L3 gateway.
+    check(unsafe { CreateIpNetEntry2(&net) })
 }
 
 #[cfg(test)]

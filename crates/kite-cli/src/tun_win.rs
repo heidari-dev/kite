@@ -369,6 +369,9 @@ async fn setup(luid: u64, relay: Option<IpAddr>, kill_switch: bool) -> io::Resul
             r => r?,
         }
     }
+    if let Err(e) = route::tune_tunnel_interface(luid, GATEWAY) {
+        eprintln!("kite: NUD tuning on {NAME} skipped: {e}");
+    }
     for probe in PROBES {
         let best = match route::best_to(probe) {
             Ok(best) => best,
@@ -452,6 +455,7 @@ async fn follow_dns(luid: u64) {
                 }
                 if r.is_ok() && next.offers_dns() != now.offers_dns() {
                     let servers = if next.offers_dns() {
+                        let _ = route::tune_tunnel_interface(luid, GATEWAY);
                         DNS.to_string()
                     } else {
                         String::new()

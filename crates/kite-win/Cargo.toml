@@ -9,11 +9,14 @@ publish.workspace = true
 rust-version.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-tokio = { version = "1.53", features = ["net", "sync", "time"] }
+tokio = { version = "1.53", features = ["io-util", "net", "sync", "time"] }
 # tun2proxy already depends on it, for its own service.
 windows-service = "0.8"
 # The version tun and tun2proxy already use.
 windows-sys = { version = "0.61", features = [
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
+  "Win32_Devices_Usb",
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
@@ -23,6 +26,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
+  "Win32_System_IO",
   "Win32_System_Pipes",
   "Win32_System_Registry",
   "Win32_System_Rpc",

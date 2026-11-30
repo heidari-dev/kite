@@ -22,7 +22,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{future::Future, io};
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 use tokio::sync::{oneshot, Semaphore};
 use tokio::time::{timeout, Instant};
 
@@ -215,7 +214,7 @@ enum Pairing {
     None,
     /// Dialling the phone; at most one pairing at a time.
     Starting,
-    Waiting(Box<PairAttempt<TcpStream>>, Instant),
+    Waiting(Box<PairAttempt<kite_link::Stream>>, Instant),
 }
 
 /// The tunnel, or what is left of the last one.

@@ -30,7 +30,7 @@ const MAX_REPLY: usize = 16 * 1024;
 /// through the adb server if one runs, else directly over USB, with the ADB key in `key_path`.
 /// On Windows, when the phone's driver stops the direct way, through the adb that comes with
 /// Kite, which is started for the purpose, see [`crate::bundled`].
-pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Result<TcpStream> {
+pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Result<crate::Stream> {
     let server = || TcpStream::connect(SERVER);
     match open_with(server, serial).await {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -44,7 +44,7 @@ pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Resul
                             }
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
-                        open_with(server, serial).await
+                        open_with(server, serial).await.map(crate::Stream::Tcp)
                     } else {
                         Err(e)
                     }
@@ -52,7 +52,7 @@ pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Resul
                 r => r,
             }
         }
-        r => r,
+        r => r.map(crate::Stream::Tcp),
     }
 }
 

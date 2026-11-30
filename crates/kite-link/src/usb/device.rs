@@ -1,8 +1,8 @@
 //! Finding phones on USB (usbfs on Linux, WinUSB on Windows, through `nusb`), claiming the ADB
 //! interface and handing the stream to the session code.
 //!
-//! The tunnel code wants a TCP stream, so the USB side is bridged to one on the loopback address
-//! (see [`crate::bridge`]): one end given back and the other served by a task.
+//! The tunnel code expects an async stream, so the USB side is bridged over an in-memory duplex
+//! pipe served by a background task.
 
 use super::key::AdbKey;
 use super::session;
@@ -16,7 +16,6 @@ use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 
 /// Class, subclass and protocol of the interface adb talks to.
 const ADB: (u8, u8, u8) = (0xff, 0x42, 0x01);
@@ -220,7 +219,7 @@ impl AsyncWrite for Usb {
 
 /// Connects to the phone with `serial` (or the only one), over USB, and opens the relay's socket on
 /// it. `key_path` is the ADB key this computer shows the phone.
-pub async fn open(serial: Option<&str>, key_path: &Path) -> io::Result<TcpStream> {
+pub async fn open(serial: Option<&str>, key_path: &Path) -> io::Result<crate::Stream> {
     let phone = select(phones().await?, serial)?;
     let claim = Claim::new(&phone.serial)?;
     let path = key_path.to_path_buf();
@@ -229,6 +228,14 @@ pub async fn open(serial: Option<&str>, key_path: &Path) -> io::Result<TcpStream
         .await
         .map_err(io::Error::other)??;
 
+    match open_nusb(&phone).await {
+        Ok((usb, held)) => finish_open(usb, &key, (held, claim)).await,
+        Err(e) if driver_refused(&e) => open_fallback(&phone, e, &key, claim).await,
+        Err(e) => Err(e),
+    }
+}
+
+async fn open_nusb(phone: &Phone) -> io::Result<(Usb, (nusb::Device, nusb::Interface))> {
     let device = phone.info.open().await.map_err(usb_error)?;
     let interface = device
         .claim_interface(phone.interface)
@@ -251,21 +258,58 @@ pub async fn open(serial: Option<&str>, key_path: &Path) -> io::Result<TcpStream
             "the phone's ADB interface has no bulk endpoints",
         ));
     };
-    let mut usb = Usb {
+    let usb = Usb {
         read: interface.endpoint::<Bulk, In>(ep_in)?.reader(TRANSFER),
         write: interface.endpoint::<Bulk, Out>(ep_out)?.writer(TRANSFER),
         ending: false,
     };
-    let connected = session::connect(&mut usb, &key).await?;
+    Ok((usb, (device, interface)))
+}
+
+#[cfg(windows)]
+async fn open_fallback(
+    phone: &Phone,
+    nusb_err: io::Error,
+    key: &AdbKey,
+    claim: Claim,
+) -> io::Result<crate::Stream> {
+    let parent_id = phone.info.instance_id().to_os_string();
+    let interface = phone.interface;
+    match tokio::task::spawn_blocking(move || kite_win::usb::open_adb(&parent_id, interface))
+        .await
+        .map_err(io::Error::other)?
+    {
+        Ok(usb) => finish_open(usb, key, claim).await,
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(nusb_err),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(windows))]
+async fn open_fallback(
+    _: &Phone,
+    nusb_err: io::Error,
+    _: &AdbKey,
+    _: Claim,
+) -> io::Result<crate::Stream> {
+    Err(nusb_err)
+}
+
+async fn finish_open<T, H>(mut usb: T, key: &AdbKey, held: H) -> io::Result<crate::Stream>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    H: Send + 'static,
+{
+    let connected = session::connect(&mut usb, key).await?;
     let remote = session::open_stream(&mut usb).await?;
 
-    let (client, server) = crate::bridge::loopback_pair().await?;
+    let (client, server) = tokio::io::duplex(crate::DUPLEX_BUF);
     tokio::spawn(async move {
-        // The claim, the interface and the device stay open for as long as the stream does.
-        let _held = (claim, device, interface);
+        // `claim` and any USB handles live until `serve` returns.
+        let _held = held;
         let _ = session::serve(usb, server, remote, connected.max).await;
     });
-    Ok(client)
+    Ok(crate::Stream::Memory(client))
 }
 
 #[cfg(test)]

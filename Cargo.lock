@@ -3033,6 +3033,7 @@ dependencies = [
  "base64ct",
  "getrandom 0.4.3",
  "if-addrs",
+ "kite-win",
  "nusb",
  "rsa",
  "sha1",

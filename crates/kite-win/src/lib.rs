@@ -8,6 +8,7 @@
 //! - [`route`]: the IP Helper calls TUN mode needs.
 //! - [`prefs`]: the text size and animation choices of Windows settings.
 //! - [`firewall`]: the Windows Filtering Platform filters of the kill switch.
+//! - [`usb`]: direct WinUSB access to a phone's ADB child interface under a vendor composite driver.
 
 use std::ffi::c_void;
 use std::io;
@@ -38,6 +39,7 @@ pub mod pipe;
 pub mod prefs;
 pub mod route;
 pub mod service;
+pub mod usb;
 
 pub const SYSTEM_SID: &str = "S-1-5-18";
 pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";

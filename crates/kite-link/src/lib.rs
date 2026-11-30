@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod adb;
-mod bridge;
 #[cfg(windows)]
 mod bundled;
 pub mod mdns;
@@ -11,8 +10,79 @@ pub mod usb;
 pub mod usbmux;
 
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
+
+/// Buffer capacity for in-memory USB/usbmux duplex pipes (four max ADB packets).
+pub(crate) const DUPLEX_BUF: usize = 256 * 1024;
+
+/// A connected transport stream between Kite and the phone relay.
+pub enum Stream {
+    Tcp(TcpStream),
+    Memory(DuplexStream),
+}
+
+impl Stream {
+    /// Sets `TCP_NODELAY` when backed by a TCP socket; in-memory streams already have no Nagle wait.
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_nodelay(nodelay),
+            Self::Memory(_) => Ok(()),
+        }
+    }
+
+    /// Returns the remote socket address when backed by TCP.
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        match self {
+            Self::Tcp(s) => s.peer_addr(),
+            Self::Memory(_) => Err(io::Error::from(io::ErrorKind::AddrNotAvailable)),
+        }
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Memory(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Memory(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Self::Memory(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Memory(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
 
 /// What `kite devices` shows for an iPhone, where an Android phone has its adb state.
 const IPHONE: &str = "iPhone";
@@ -20,7 +90,7 @@ const IPHONE: &str = "iPhone";
 /// Opens the relay stream on a phone connected by USB: an iPhone if one is attached (usbmuxd,
 /// to TCP port `port` of the iPhone), else an Android phone (adb, with the ADB key in `adb_key`).
 /// `serial` picks one of several, whichever kind it belongs to.
-pub async fn open(serial: Option<&str>, port: u16, adb_key: &Path) -> io::Result<TcpStream> {
+pub async fn open(serial: Option<&str>, port: u16, adb_key: &Path) -> io::Result<Stream> {
     // A usbmuxd that does not work must not stop an Android phone from being used.
     let phones = iphones().await;
     if wants_iphone(phones.as_deref().unwrap_or_default(), serial) {
@@ -89,5 +159,23 @@ mod tests {
         assert!(wants_iphone(&[phone("A")], Some("A")));
         assert!(!wants_iphone(&[phone("A")], Some("R5CT123")));
         assert!(!wants_iphone(&[], Some("A")));
+    }
+
+    #[tokio::test]
+    async fn memory_stream_carries_bytes_without_loopback_tcp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (a, mut b) = tokio::io::duplex(crate::DUPLEX_BUF);
+        let mut s = Stream::Memory(a);
+        s.set_nodelay(true).unwrap();
+        assert_eq!(
+            s.peer_addr().unwrap_err().kind(),
+            io::ErrorKind::AddrNotAvailable
+        );
+        s.write_all(b"kite").await.unwrap();
+        s.flush().await.unwrap();
+        let mut buf = [0u8; 4];
+        b.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"kite");
     }
 }

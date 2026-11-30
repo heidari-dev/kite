@@ -15,7 +15,6 @@ use std::future::Future;
 use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Time allowed for each request and its reply.
@@ -42,7 +41,7 @@ const SOCKET: std::net::SocketAddr =
 #[cfg(unix)]
 type Mux = tokio::net::UnixStream;
 #[cfg(windows)]
-type Mux = TcpStream;
+type Mux = tokio::net::TcpStream;
 
 async fn dial() -> io::Result<Mux> {
     timeout(STEP, Mux::connect(SOCKET))
@@ -66,20 +65,20 @@ pub async fn devices() -> io::Result<Vec<Device>> {
 
 /// Opens a stream to the Kite app on the iPhone with UDID `serial`, or on the only one, at TCP
 /// port `port` of the iPhone.
-pub async fn open(serial: Option<&str>, port: u16) -> io::Result<TcpStream> {
+pub async fn open(serial: Option<&str>, port: u16) -> io::Result<crate::Stream> {
     let mux = connect_with(&dial, serial, port).await?;
-    let (client, server) = crate::bridge::loopback_pair().await?;
+    let (client, server) = tokio::io::duplex(crate::DUPLEX_BUF);
     tokio::spawn(async move {
         // The tunnel ends with either direction, so a phone that ignores a half-close cannot
         // keep this task and its sockets open.
         let (mut from_phone, mut to_phone) = tokio::io::split(mux);
-        let (mut from_kite, mut to_kite) = server.into_split();
+        let (mut from_kite, mut to_kite) = tokio::io::split(server);
         tokio::select! {
             _ = tokio::io::copy(&mut from_phone, &mut to_kite) => {}
             _ = tokio::io::copy(&mut from_kite, &mut to_phone) => {}
         }
     });
-    Ok(client)
+    Ok(crate::Stream::Memory(client))
 }
 
 /// Picks the iPhone to use: the one with this UDID, or the only one.

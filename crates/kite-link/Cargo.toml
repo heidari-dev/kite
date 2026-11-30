@@ -21,6 +21,7 @@ tokio = { version = "1.53", features = ["io-util", "macros", "net", "rt", "sync"
 zeroize = "1.9.1"
 
 [target.'cfg(windows)'.dependencies]
+kite-win = { path = "../kite-win" }
 # Starts the adb that ships with Kite.
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
