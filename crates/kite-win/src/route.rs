@@ -244,12 +244,11 @@ fn tunnel_interface_row(luid: u64, family: u16) -> MIB_IPINTERFACE_ROW {
         // IPv4 rejects `SitePrefixLength` above 32, including the NO_CHANGE sentinel.
         row.SitePrefixLength = 0;
     }
-    row.UseNeighborUnreachabilityDetection = false;
     row.DadTransmits = 0;
     row
 }
 
-fn disable_nud_and_dad(luid: u64, family: u16, optional: bool) -> io::Result<()> {
+fn disable_dad(luid: u64, family: u16, optional: bool) -> io::Result<()> {
     if optional {
         let mut probe = MIB_IPINTERFACE_ROW {
             InterfaceLuid: NET_LUID_LH { Value: luid },
@@ -283,9 +282,8 @@ fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
     check(unsafe { CreateIpNetEntry2(&net) })
 }
 
-/// Disables Neighbor Unreachability Detection and DAD on `luid` and installs a permanent neighbor
-/// entry for `gateway`, so Windows NCSI does not mark an L3 Wintun tunnel unreachable with ARP
-/// probes.
+/// Disables DAD on `luid` and installs a permanent neighbor entry for `gateway`, so Windows NCSI
+/// does not mark an L3 Wintun tunnel unreachable with ARP probes.
 pub fn tune_tunnel_interface(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
     let mut first = Ok(());
     let mut note = |r: io::Result<()>| {
@@ -293,8 +291,8 @@ pub fn tune_tunnel_interface(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
             first = r;
         }
     };
-    note(disable_nud_and_dad(luid, AF_INET, false));
-    note(disable_nud_and_dad(luid, AF_INET6, true));
+    note(disable_dad(luid, AF_INET, false));
+    note(disable_dad(luid, AF_INET6, true));
     note(set_permanent_neighbor(luid, gateway));
     first
 }
@@ -341,13 +339,12 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_interface_row_clears_nud_dad_and_keeps_ipv6_prefix_sentinel() {
+    fn tunnel_interface_row_clears_dad_and_keeps_ipv6_prefix_sentinel() {
         let v4 = tunnel_interface_row(1, AF_INET);
         assert_eq!(v4.Family, AF_INET);
         // SAFETY: `Value` is a plain `u64` view of `NET_LUID_LH` initialized in `tunnel_interface_row`.
         assert_eq!(unsafe { v4.InterfaceLuid.Value }, 1);
         assert_eq!(v4.SitePrefixLength, 0);
-        assert!(!v4.UseNeighborUnreachabilityDetection);
         assert_eq!(v4.DadTransmits, 0);
         assert_eq!(v4.MaxReassemblySize, u32::MAX);
 
@@ -356,7 +353,6 @@ mod tests {
         // SAFETY: `Value` is a plain `u64` view of `NET_LUID_LH` initialized in `tunnel_interface_row`.
         assert_eq!(unsafe { v6.InterfaceLuid.Value }, 2);
         assert_eq!(v6.SitePrefixLength, u32::MAX);
-        assert!(!v6.UseNeighborUnreachabilityDetection);
         assert_eq!(v6.DadTransmits, 0);
         assert_eq!(v6.MaxReassemblySize, u32::MAX);
     }
