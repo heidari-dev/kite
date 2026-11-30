@@ -386,7 +386,10 @@ phone iptables -Z
 # wg-quick's rules come before kite's; its own packets (mark 51820) fall through to kite's.
 rules=$(pc ip rule)
 wg_pref=$(awk -F: '/lookup 51820/ {print $1; exit}' <<<"$rules")
-[ -n "$wg_pref" ] && [ "$wg_pref" -lt 32760 ] || { printf '%s\n' "$rules" >&2; fail "wg-quick's rules are not before kite's"; }
+if [ -z "$wg_pref" ] || [ "$wg_pref" -ge 32760 ]; then
+  printf '%s\n' "$rules" >&2
+  fail "wg-quick's rules are not before kite's"
+fi
 route_out=$(pc ip route get "$HOST_IP" mark 51820)
 grep -q "dev kite0" <<<"$route_out" || { printf '%s\n' "$route_out" >&2; fail "the VPN's own packets would not go through the tunnel"; }
 [ "$(vpn_get)" = 10.99.0.2 ] || fail "the pc's traffic does not leave with the VPN's address"
