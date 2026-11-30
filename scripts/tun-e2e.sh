@@ -148,7 +148,7 @@ check_leaks() { [ "$(leaks)" = 0 ] || fail "$(leaks) packets left outside the tu
 
 # Another program's rule at kite's priority must survive every kite exit path.
 pc ip rule add pref 32760 lookup 52
-foreign_rule() { pc ip rule | grep -q "^32760:.*lookup 52"; }
+foreign_rule() { grep -q "^32760:.*lookup 52" <<<"$(pc ip rule)"; }
 
 phone "$BIN/relay-dev" "$RELAY" > "$BIN/relay.log" 2>&1 &
 pids+=($!)
@@ -168,7 +168,7 @@ start_kite() {
   kite_pid=$!
   for _ in $(seq 50); do
     # IPv6 rules are added last.
-    if pc ip -6 rule | grep -q "lookup 5300"; then
+    if grep -q "lookup 5300" <<<"$(pc ip -6 rule)"; then
       sleep 1
       return
     fi
@@ -188,11 +188,11 @@ for set in CapPrm CapEff CapAmb; do
   grep -q "^$set:\s*0000000000001000$" "/proc/$kite_pid/status" || fail "$set is not CAP_NET_ADMIN only"
 done
 "${as_nobody[@]}" -c "exec $BIN/kite restore" 2>/dev/null && fail "kite restore ran while kite was up"
-pc ip rule | grep -q "not from all fwmark" || fail "kite restore removed live rules"
+grep -q "not from all fwmark" <<<"$(pc ip rule)" || fail "kite restore removed live rules"
 echo "kite idle RSS: $(rss "$kite_pid")"
 # The rules come right before the main table's, and the default route has a gateway on kite0's /30.
-pc ip rule | grep -q "^32763:.*not from all fwmark 0x14b4 lookup 5300" || { pc ip rule >&2; fail "kite's rules are not at 32760 to 32763"; }
-pc ip route show table 5300 | grep -q "^default via 198.18.0.2 dev kite0" || { pc ip route show table 5300 >&2; fail "no default route through 198.18.0.2"; }
+grep -q "^32763:.*not from all fwmark 0x14b4 lookup 5300" <<<"$(pc ip rule)" || { pc ip rule >&2; fail "kite's rules are not at 32760 to 32763"; }
+grep -q "^default via 198.18.0.2 dev kite0" <<<"$(pc ip route show table 5300)" || { pc ip route show table 5300 >&2; fail "no default route through 198.18.0.2"; }
 
 echo "== TCP through the tunnel"
 pc curl -sS --max-time 20 https://1.1.1.1/cdn-cgi/trace | grep -q '^ip=' || fail "curl by address"
@@ -236,8 +236,8 @@ kill -TERM "$kite_pid"
 wait "$kite_pid" || fail "kite exited with an error on SIGTERM"
 kite_pid=
 if pc ip link show kite0 2>/dev/null; then fail "kite0 still exists"; fi
-if pc ip rule | grep -q "lookup 5300"; then fail "rules left after SIGTERM"; fi
-if pc ip -6 rule | grep -q "lookup 5300"; then fail "IPv6 rules left after SIGTERM"; fi
+if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after SIGTERM"; fi
+if grep -q "lookup 5300" <<<"$(pc ip -6 rule)"; then fail "IPv6 rules left after SIGTERM"; fi
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after SIGTERM"
 foreign_rule || fail "SIGTERM removed another program's rule"
 
@@ -247,7 +247,7 @@ kill -9 "$kite_pid"
 wait "$kite_pid" 2>/dev/null || true
 kite_pid=
 if pc ip link show kite0 2>/dev/null; then fail "kite0 survived SIGKILL"; fi
-pc ip rule | grep -q "lookup 5300" || fail "expected leftover rules after SIGKILL"
+grep -q "lookup 5300" <<<"$(pc ip rule)" || fail "expected leftover rules after SIGKILL"
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after SIGKILL"
 pc dig +short +time=5 +tries=1 @1.1.1.1 example.com A > /dev/null || fail "DNS broken after SIGKILL"
 # What a killed 0.1.0-rc.2 left: the same rules at 5300 to 5303.
@@ -256,8 +256,8 @@ pc ip rule add pref 5301 ipproto tcp dport 53 lookup 5300
 pc ip rule add pref 5302 lookup main suppress_prefixlength 0
 pc ip rule add pref 5303 not fwmark 5300 lookup 5300
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore"
-if pc ip rule | grep -q "lookup 5300"; then fail "rules left after kite restore"; fi
-if pc ip rule | grep -q "^530[0-3]:"; then fail "rules of an earlier version left after kite restore"; fi
+if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after kite restore"; fi
+if grep -q "^530[0-3]:" <<<"$(pc ip rule)"; then fail "rules of an earlier version left after kite restore"; fi
 foreign_rule || fail "kite restore removed another program's rule"
 
 echo "== kill switch: the link drops mid-download"
@@ -384,9 +384,14 @@ pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
 phone iptables -Z
 # wg-quick's rules come before kite's; its own packets (mark 51820) fall through to kite's.
-wg_pref=$(pc ip rule | awk -F: '/lookup 51820/ {print $1; exit}')
-[ "$wg_pref" -lt 32760 ] || { pc ip rule >&2; fail "wg-quick's rules are not before kite's"; }
-pc ip route get "$HOST_IP" mark 51820 | grep -q "dev kite0" || fail "the VPN's own packets would not go through the tunnel"
+rules=$(pc ip rule)
+wg_pref=$(awk -F: '/lookup 51820/ {print $1; exit}' <<<"$rules")
+if [ -z "$wg_pref" ] || [ "$wg_pref" -ge 32760 ]; then
+  printf '%s\n' "$rules" >&2
+  fail "wg-quick's rules are not before kite's"
+fi
+route_out=$(pc ip route get "$HOST_IP" mark 51820)
+grep -q "dev kite0" <<<"$route_out" || { printf '%s\n' "$route_out" >&2; fail "the VPN's own packets would not go through the tunnel"; }
 [ "$(vpn_get)" = 10.99.0.2 ] || fail "the pc's traffic does not leave with the VPN's address"
 [ "$(counter phone iptables OUTPUT 4)" -gt 0 ] || fail "the relay did not carry the VPN's packets"
 check_leaks "second VPN"
@@ -465,7 +470,7 @@ echo "daemon RSS with the tunnel up: $(rss "$daemon_pid")"
 kite_cli connect --tcp "$RELAY2" --tun "${sock[@]}" 2>/dev/null && fail "a second connect was accepted"
 kite_cli disconnect "${sock[@]}" || fail "kite disconnect"
 if pc ip link show kite0 2>/dev/null; then fail "kite0 still exists after disconnect"; fi
-if pc ip rule | grep -q "lookup 5300"; then fail "rules left after disconnect"; fi
+if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after disconnect"; fi
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after disconnect"
 kill -TERM "$daemon_pid"
 wait "$daemon_pid" || fail "the daemon exited with an error on SIGTERM"
@@ -520,7 +525,7 @@ echo "unit RSS with the tunnel up: $(rss "$unit_pid")"
 /usr/bin/kite disconnect || unit_fail "kite disconnect through the unit"
 systemctl stop kite || unit_fail "the unit did not stop cleanly"
 if pc ip link show kite0 2>/dev/null; then fail "kite0 still exists after the unit stopped"; fi
-if pc ip rule | grep -q "lookup 5300"; then fail "rules left after the unit stopped"; fi
+if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after the unit stopped"; fi
 unit_cleanup
 trap cleanup EXIT
 
