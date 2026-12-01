@@ -237,6 +237,26 @@ try {
     Assert-Open 'after disconnect'
     Write-Host 'clean after disconnect'
 
+    # A firewall owned by another program must still block the fallback connection when
+    # Kite loses its routes, and Kite's disconnect must leave the other firewall intact.
+    $externalBlock = "kite-smoke-external-$([guid]::NewGuid())"
+    try {
+        New-NetFirewallRule -Name $externalBlock -DisplayName $externalBlock -Direction Outbound `
+            -Action Block -RemoteAddress 1.1.1.1,8.8.8.8 -ErrorAction Stop | Out-Null
+        Assert-Blocked 'external firewall, Kite idle'
+        Kite @('connect', '--tcp', $relay, '--tun')
+        Assert-Up $false
+        Drop-TunnelRoutes
+        Assert-Blocked 'external firewall, Kite routes gone'
+        Kite @('disconnect')
+        Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
+        Assert-Clean 'after disconnect with external firewall'
+        Assert-Blocked 'external firewall after Kite disconnect'
+    } finally {
+        Remove-NetFirewallRule -Name $externalBlock -ErrorAction SilentlyContinue
+    }
+    Assert-Open 'after external firewall removal'
+
     # The kill switch: the phone goes away, the tunnel's routes go too, and nothing may leave.
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
     Assert-Up $true
