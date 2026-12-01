@@ -6,7 +6,6 @@ version = 2
 yanked = "deny"
 unmaintained = "workspace"
 ignore = [
-  { id = "RUSTSEC-2026-0620", reason = "snow 0.10 pins curve25519-dalek ^4.1.3; release builds use stable (no AVX-512 backend) and Noise uses X25519 only, which is unaffected" },
 ]
 
 [licenses]
