@@ -422,6 +422,18 @@ kite_pid=
 check_leaks "kite killed under a second VPN"
 pc wg-quick down "$WG_CONF" > /dev/null 2>&1 || true
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore after the second VPN"
+echo "== systemd-resolved hands DNS back after VPN changes"
+dns_opts=(--keep-in-foreground --no-resolv --no-hosts --bind-interfaces --except-interface=lo
+  --address=/test/192.0.2.53 --log-queries --log-facility=- --user=root)
+phone dnsmasq "${dns_opts[@]}" --interface=veth-down > "$BIN/lan-dns.log" 2>&1 &
+pids+=($!)
+dnsmasq "${dns_opts[@]}" --interface=wg-srv > "$BIN/vpn-dns.log" 2>&1 &
+pids+=($!)
+pc unshare --mount --propagation private --pid --fork --kill-child --mount-proc \
+  bash "$ROOT/scripts/tun-resolved.sh" "$BIN" "$RELAY" "$WG_CONF" || {
+    cat "$BIN/resolved-kite.log" "$BIN/lan-dns.log" "$BIN/vpn-dns.log" >&2
+    fail "resolver handoff"
+  }
 ip link del wg-srv
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after the second VPN"
 
