@@ -235,12 +235,13 @@ async fn resolvectl(args: &[&str]) -> io::Result<std::process::Output> {
 /// routing domain), kite0 leaves DNS to it, so resolved does not also send every name around it
 /// through the phone; kite0 takes DNS back when the VPN goes. A link without `~.` would share the
 /// names with the network card's link once kite0 stepped aside, so kite0 keeps DNS then. resolved
-/// is asked only while the link that carries the default route is new or not a VPN yet. A failure
+/// is asked again every FOLLOW interval on a known VPN because its DNS configuration can change
+/// without changing the interface or the route. A failure
 /// to look leaves the settings as they are, and is said once.
 async fn follow_dns(link: u32) {
     let mut ours = true;
     // The link that carries the default route and was found to be a VPN.
-    let mut vpn_link = None;
+    let mut vpn_link: Option<(u32, tokio::time::Instant)> = None;
     let mut said = false;
     loop {
         tokio::time::sleep(if ours { FOLLOW } else { FOLLOW_BACK }).await;
@@ -250,11 +251,18 @@ async fn follow_dns(link: u32) {
                 let dev = route::device_to(PROBE).await?;
                 let vpn = match dev {
                     Some(d) if d == link => false,
-                    Some(d) if vpn_link == Some(d) => true,
-                    Some(d) => takes_every_name(d).await?,
+                    Some(d) => match vpn_link {
+                        Some((known, checked)) if known == d && checked.elapsed() < FOLLOW => {
+                            return Ok(Some((known, checked)));
+                        }
+                        _ => takes_every_name(d).await?,
+                    },
                     None => false,
                 };
-                io::Result::Ok(dev.filter(|_| vpn))
+                io::Result::Ok(
+                    dev.filter(|_| vpn)
+                        .map(|d| (d, tokio::time::Instant::now())),
+                )
             }
             .await;
             let (found, failed) = match looked {
