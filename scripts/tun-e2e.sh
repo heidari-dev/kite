@@ -423,7 +423,7 @@ check_leaks "kite killed under a second VPN"
 pc wg-quick down "$WG_CONF" > /dev/null 2>&1 || true
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore after the second VPN"
 echo "== systemd-resolved hands DNS back after VPN changes"
-dns_opts=(--keep-in-foreground --no-resolv --no-hosts --bind-interfaces --except-interface=lo
+dns_opts=(--keep-in-foreground --pid-file= --no-resolv --no-hosts --bind-interfaces --except-interface=lo
   --address=/test/192.0.2.53 --log-queries --log-facility=- --user=root)
 phone dnsmasq "${dns_opts[@]}" --interface=veth-down > "$BIN/lan-dns.log" 2>&1 &
 pids+=($!)
