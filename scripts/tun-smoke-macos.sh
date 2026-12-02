@@ -8,7 +8,7 @@
 # of the network.
 #
 # It also tests the kill switch: with the tunnel's routes taken away, as if the device were gone, a
-# connection to 1.1.1.1 and a DNS query to 8.8.8.8 must fail while the kill switch is on and the
+# TCP connection to 1.0.0.1 and a DNS query to 8.8.8.8 must fail while the kill switch is on and the
 # relay is dead, and work again after disconnect. A daemon that is killed leaves the block up until
 # `kite restore`. It needs a working Internet connection for that, and pf must be as it was (off
 # or on) before and after.
@@ -26,6 +26,8 @@ set -euo pipefail
 KITE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 RELAY_DEV=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 RELAY=127.0.0.1:7000
+TCP_TARGET=1.0.0.1
+DNS_TARGET=8.8.8.8
 WORK=$(mktemp -d)
 SOCK=$WORK/kite.sock
 pids=""
@@ -33,7 +35,7 @@ pids=""
 fail() {
   local target
   echo "FAIL: $*" >&2
-  for target in 1.1.1.1 8.8.8.8; do
+  for target in "$TCP_TARGET" "$DNS_TARGET"; do
     echo "route to $target uses: $(route_device "$target" 2>/dev/null || true)" >&2
   done
   for log in "$WORK"/*.log; do
@@ -107,27 +109,27 @@ block return out quick on ! utun9 inet6 proto icmp6 all icmp6-type { 128, 129, 1
 block return out quick on ! utun9 proto { 4, 41, 47, 50, 51, 103, 112, 115, 132 } all
 RULES
 
-# Bind the firewall's TCP probe to the uplink even if the old service still affects socket routing.
-reach() { curl -sS -o /dev/null --connect-timeout 5 -m 8 --interface "if!$http_uplink" http://1.1.1.1/; }
+# Use a different address from the tunnel's resolver and its HTTP check. On macOS, nc -O -b uses
+# IP_BOUND_IF, so the test controls the interface and checks only the TCP handshake.
+reach() { LC_ALL=C /usr/bin/nc -n -z -v -O -G 5 -b "$tcp_uplink" "$TCP_TARGET" 443; }
 # An answer is an address: dig prints its errors ("no servers could be reached") on stdout too.
-reach_dns() { dig +time=3 +tries=1 +short @8.8.8.8 example.com 2>/dev/null | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'; }
+reach_dns() { dig +time=3 +tries=1 +short "@$DNS_TARGET" example.com 2>/dev/null | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'; }
 # What got out, and what pf did about it, for the log of a failure.
 explain_leak() {
-  echo "--- dig @8.8.8.8 example.com" >&2
-  dig +time=3 +tries=1 @8.8.8.8 example.com >&2 2>&1 || true
+  echo "--- dig @$DNS_TARGET example.com" >&2
+  dig +time=3 +tries=1 "@$DNS_TARGET" example.com >&2 2>&1 || true
   echo "--- pf rules of the kill switch, with counters" >&2
   pfctl -a com.apple/kite -s rules -v >&2 2>&1 || true
   pfctl -a com.apple/kite/block -s rules -v >&2 2>&1 || true
   echo "--- pf main ruleset" >&2
   pfctl -s rules >&2 2>&1 || true
-  echo "--- routes to 8.8.8.8" >&2
-  route -n get 8.8.8.8 >&2 2>&1 || true
+  echo "--- routes to $DNS_TARGET" >&2
+  route -n get "$DNS_TARGET" >&2 2>&1 || true
 }
-# Simulate a lost device while keeping the firewall and DNS state available for inspection.
+# Remove the tunnel routes while keeping the firewall and DNS state available for inspection.
 drop_routes() {
   local dev
   dev=$(tunnel_device)
-  if [ -n "$dev" ]; then ifconfig "$dev" down; fi
   scutil <<<'remove State:/Network/Service/kite/IPv4'
   [ -n "$dev" ] || return 0
   for half in 0.0.0.0/1 128.0.0.0/1; do route -n delete -inet "$half" -interface "$dev" >/dev/null 2>&1 || true; done
@@ -136,26 +138,25 @@ drop_routes() {
 # configd updates the primary route asynchronously. A blocked probe only tests pf once the uplink
 # route is back.
 uplink_routes() {
-  [ "$(route_device 1.1.1.1)" = "$http_uplink" ] &&
-    [ "$(route_device 8.8.8.8)" = "$dns_uplink" ]
+  [ "$(route_device "$TCP_TARGET")" = "$tcp_uplink" ] &&
+    [ "$(route_device "$DNS_TARGET")" = "$dns_uplink" ]
 }
 assert_open() {
   wait_for "the uplink routes ($1)" uplink_routes
-  reach || fail "$1: a connection to 1.1.1.1 does not get out"
-  reach_dns || fail "$1: a DNS query to 8.8.8.8 gets no answer"
+  reach || fail "$1: a connection to $TCP_TARGET does not get out"
+  reach_dns || fail "$1: a DNS query to $DNS_TARGET gets no answer"
 }
 assert_blocked() {
   wait_for "the uplink routes ($1)" uplink_routes
-  local code=0
-  reach 2>/dev/null || code=$?
-  case $code in
-    0) fail "$1: a connection to 1.1.1.1 got out of the computer" ;;
-    7 | 28) ;;
-    *) fail "$1: the uplink TCP probe ended with unexpected curl exit $code" ;;
+  local result
+  if result=$(reach 2>&1); then fail "$1: a connection to $TCP_TARGET got out of the computer"; fi
+  case $result in
+    *"failed: Connection refused"* | *"failed: Operation timed out"* | *"failed: Connection reset by peer"*) ;;
+    *) fail "$1: unexpected TCP probe result: $result" ;;
   esac
   if reach_dns; then
     explain_leak
-    fail "$1: a DNS query to 8.8.8.8 got out of the computer"
+    fail "$1: a DNS query to $DNS_TARGET got out of the computer"
   fi
 }
 
@@ -200,9 +201,9 @@ assert_clean() {
 
 resolves || fail "this machine cannot resolve names before the test"
 assert_clean "before the test"
-http_uplink=$(route_device 1.1.1.1) || fail "missing TCP probe route before the test"
-dns_uplink=$(route_device 8.8.8.8) || fail "missing DNS probe route before the test"
-if [ -z "$http_uplink" ] || [ -z "$dns_uplink" ]; then fail "missing uplink routes before the test"; fi
+tcp_uplink=$(route_device "$TCP_TARGET") || fail "missing TCP probe route before the test"
+dns_uplink=$(route_device "$DNS_TARGET") || fail "missing DNS probe route before the test"
+if [ -z "$tcp_uplink" ] || [ -z "$dns_uplink" ]; then fail "missing uplink routes before the test"; fi
 assert_open "before the test"
 
 start_relay() { # log name
