@@ -35,11 +35,18 @@ wait_for() {
 wait_for resolvectl dns veth-pc
 resolvectl dns veth-pc 10.200.0.1
 resolvectl default-route veth-pc yes
-query() { timeout 1 resolvectl query --type=A "$1.test." >/dev/null 2>&1 || true; }
+query() {
+  local name=$1
+  shift
+  timeout 2 resolvectl query "$@" --type=A "$name.test." >/dev/null 2>&1 || true
+}
 seen() { grep -Fq "query[A] $1.test" "$2"; }
 query control
 wait_for seen control "$bin/lan-dns.log"
 resolvectl dns veth-pc '[fd00:200::1]:1053'
+# Keep the IPv6 LAN resolver routable even when wg-quick tears down its routing rules.
+ip -6 rule add pref 100 to fd00:200::1/128 lookup main
+trap 'ip -6 rule del pref 100 to fd00:200::1/128 lookup main' EXIT
 query control-v6
 wait_for seen control-v6 "$bin/lan6-dns.log"
 resolvectl dns veth-pc 10.200.0.1
@@ -100,8 +107,11 @@ wait_for delegated
 kill -STOP "$kite_pid"
 wg-quick down "$wg_conf"
 query lost-link
-nft list chain inet independent_dns out | grep -Eq 'counter packets [1-9][0-9]* .*"LAN IPv6"'
-if seen lost-link "$bin/lan6-dns.log"; then
+query bound-v6 --interface=veth-pc
+rules=$(nft list chain inet independent_dns out)
+echo "$rules"
+grep -Eq 'counter packets [1-9][0-9]* .*"LAN IPv6"' <<<"$rules"
+if seen lost-link "$bin/lan6-dns.log" || seen bound-v6 "$bin/lan6-dns.log"; then
   echo "physical resolver received lost-link.test after the VPN link was removed" >&2
   exit 1
 fi
