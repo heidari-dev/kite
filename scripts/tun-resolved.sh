@@ -44,8 +44,8 @@ query control-v6
 wait_for seen control-v6 "$bin/lan6-dns.log"
 resolvectl dns veth-pc 10.200.0.1
 
-as_kite=(setpriv --reuid=kite --regid=kite --init-groups --bounding-set=-all,+net_admin
-  --inh-caps=-all,+net_admin --ambient-caps=-all,+net_admin --no-new-privs)
+as_kite=(setpriv --reuid=kite --regid=kite --init-groups "--bounding-set=-all,+net_admin"
+  "--inh-caps=-all,+net_admin" "--ambient-caps=-all,+net_admin" --no-new-privs)
 owns_dns() { resolvectl domain kite0 2>/dev/null | grep -Fq '~.'; }
 delegated() { ! owns_dns && resolvectl default-route kite0 | grep -qw no; }
 start() {
@@ -70,11 +70,13 @@ table inet independent_dns {
   chain out {
     type filter hook output priority 100; policy accept;
     oifname "kitewg0" meta l4proto { udp, tcp } th dport 53 counter drop
+    oifname "veth-pc" meta l4proto { udp, tcp } th dport 53 counter comment "LAN IPv4"
+    oifname "veth-pc" meta l4proto { udp, tcp } th dport 1053 counter comment "LAN IPv6"
   }
 }
 NFT
 query blocked-by-vpn
-nft list chain inet independent_dns out | grep -Eq 'counter packets [1-9][0-9]*'
+nft list chain inet independent_dns out | grep -Eq 'counter packets [1-9][0-9]* bytes [0-9]+ drop'
 if seen blocked-by-vpn "$bin/vpn-dns.log"; then exit 1; fi
 
 # Pause the client so the resolver can complete a lookup before Kite polls again.
@@ -83,6 +85,7 @@ resolvectl domain kitewg0 ''
 resolvectl default-route kitewg0 no
 resolvectl dns kitewg0 ''
 query lost-settings
+nft list chain inet independent_dns out | grep -Eq 'counter packets [1-9][0-9]* .*"LAN IPv4"'
 if seen lost-settings "$bin/lan-dns.log"; then
   echo "physical resolver received lost-settings.test while the VPN link remained up" >&2
   exit 1
@@ -97,6 +100,7 @@ wait_for delegated
 kill -STOP "$kite_pid"
 wg-quick down "$wg_conf"
 query lost-link
+nft list chain inet independent_dns out | grep -Eq 'counter packets [1-9][0-9]* .*"LAN IPv6"'
 if seen lost-link "$bin/lan6-dns.log"; then
   echo "physical resolver received lost-link.test after the VPN link was removed" >&2
   exit 1
@@ -130,3 +134,8 @@ for switch in off on; do
 done
 query after-restore
 wait_for seen after-restore "$bin/lan-dns.log"
+nft 'add table inet kite_resolved_locked { comment "independent firewall"; }'
+"${as_kite[@]}" "$bin/kite" restore
+nft list table inet kite_resolved_locked | grep -Fq 'independent firewall'
+nft delete table inet kite_resolved_locked
+echo "DNS handoff, independent firewall and crash cleanup passed"

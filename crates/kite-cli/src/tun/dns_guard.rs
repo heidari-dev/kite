@@ -99,12 +99,12 @@ pub(super) async fn restore() -> io::Result<()> {
     let lookup = async {
         let conn = Connection::<Nftables>::new()?;
         let removal = stale_removal(&conn).await?;
-        Ok((conn, removal))
+        Ok::<_, nlink::netlink::Error>((conn, removal))
     }
     .await;
     match lookup {
         // No nftables subsystem: there cannot be a guard from an earlier run.
-        Err(e) if matches!(nlink::netlink::Error::errno(&e), Some(2 | 93 | 95 | 97)) => Ok(()),
+        Err(e) if matches!(e.errno(), Some(2 | 93 | 95 | 97)) => Ok(()),
         Err(e) => Err(io::Error::other(e)),
         Ok((conn, Some(removal))) => removal.commit(&conn).await.map_err(io::Error::other),
         Ok((_, None)) => Ok(()),

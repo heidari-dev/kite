@@ -98,12 +98,8 @@ where
             "the tunnel ended; traffic stays blocked until `kite restore`",
         )));
     }
-    let routes = result.and(route::restore().await);
-    if guard.is_some() && kill_switch {
-        routes.and(dns_guard::restore().await)
-    } else {
-        routes
-    }
+    // tun2proxy has released the device. Reclaim the lock before touching shared state.
+    result.and(restore().await)
 }
 
 /// Creates the TUN device. It is not persistent, so the kernel removes it and its routes when this
@@ -121,10 +117,6 @@ pub async fn restore() -> io::Result<()> {
         p.ensure_root_privileges(false); // no addresses: the device only serves as the lock
     });
     let _lock = claim(cfg)?;
-    restore_settings().await
-}
-
-async fn restore_settings() -> io::Result<()> {
     let routes = route::restore().await;
     routes.and(dns_guard::restore().await)
 }
