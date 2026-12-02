@@ -9,7 +9,8 @@
 #
 # It also tests the kill switch: with the tunnel's routes taken away, as if the device were gone, a
 # TCP connection to 1.0.0.1 and a DNS query to 8.8.8.8 must fail while the kill switch is on and the
-# relay is dead, and work again after disconnect. A daemon that is killed leaves the block up until
+# relay is dead, and work again after disconnect. Without the switch, clean disconnect also restores
+# direct connectivity. A daemon that is killed leaves the block up until
 # `kite restore`. It needs a working Internet connection for that, and pf must be as it was (off
 # or on) before and after.
 #
@@ -149,18 +150,30 @@ assert_open() {
   reach || fail "$1: a connection to $TCP_TARGET does not get out"
   reach_dns || fail "$1: a DNS query to $DNS_TARGET gets no answer"
 }
+blocked_packets() {
+  pfctl -a com.apple/kite/block -s rules -v 2>/dev/null |
+    awk -v protocol="$1" '
+      $1 == "block" || $2 == "block" { selected = index($0, " proto " protocol " ") }
+      selected { for (i = 1; i < NF; i++) if ($i == "Packets:") total += $(i+1) }
+      END { print total+0 }
+    '
+}
 assert_blocked() {
   wait_for "the uplink routes ($1)" uplink_routes
-  local result
+  local result before
+  before=$(blocked_packets tcp) || fail "$1: cannot read TCP block counters"
   if result=$(reach 2>&1); then fail "$1: a connection to $TCP_TARGET got out of the computer"; fi
   case $result in
     *"failed: Connection refused"* | *"failed: Operation timed out"* | *"failed: Connection reset by peer"*) ;;
     *) fail "$1: unexpected TCP probe result: $result" ;;
   esac
+  [ "$(blocked_packets tcp)" -gt "$before" ] || fail "$1: pf matched no TCP packets"
+  before=$(blocked_packets udp) || fail "$1: cannot read UDP block counters"
   if reach_dns; then
     explain_leak
     fail "$1: a DNS query to $DNS_TARGET got out of the computer"
   fi
+  [ "$(blocked_packets udp)" -gt "$before" ] || fail "$1: pf matched no UDP packets"
 }
 
 is_up() {
@@ -245,13 +258,10 @@ pair relay
 kite connect --tcp "$RELAY" --tun
 assert_up
 kite status
-# Without the kill switch nothing stops a connection that does not use the tunnel's routes; this is
-# what the next part must see blocked.
-drop_routes
-assert_open "without the kill switch, tunnel routes gone"
-echo "uplink TCP and DNS work without the kill switch"
 kite disconnect
 assert_clean "after disconnect"
+assert_open "after disconnect without the kill switch"
+echo "uplink TCP and DNS work after disconnect without the kill switch"
 
 # The kill switch: the phone goes away, the tunnel's routes go too, and nothing may leave.
 kite connect --tcp "$RELAY" --tun --kill-switch
