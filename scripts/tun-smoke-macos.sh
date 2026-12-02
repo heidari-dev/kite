@@ -123,11 +123,11 @@ explain_leak() {
   echo "--- routes to 8.8.8.8" >&2
   route -n get 8.8.8.8 >&2 2>&1 || true
 }
-# As if the device were gone: the service and the routes of the tunnel off, the rest of the tunnel
-# as it was.
+# Simulate a lost device while keeping the firewall and DNS state available for inspection.
 drop_routes() {
   local dev
   dev=$(tunnel_device)
+  if [ -n "$dev" ]; then ifconfig "$dev" down; fi
   scutil <<<'remove State:/Network/Service/kite/IPv4'
   [ -n "$dev" ] || return 0
   for half in 0.0.0.0/1 128.0.0.0/1; do route -n delete -inet "$half" -interface "$dev" >/dev/null 2>&1 || true; done
