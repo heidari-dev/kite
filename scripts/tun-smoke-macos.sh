@@ -305,6 +305,8 @@ kill -9 "$daemon"
 wait "$daemon" 2>/dev/null || true
 sleep 2
 echo "after the kill: device=$(tunnel_device) resolver=$(dns_key && echo yes || echo no)"
+dns_key || fail "the tunnel resolver disappeared after the daemon was killed"
+drop_routes
 assert_blocked "after the daemon was killed with the kill switch on"
 "$KITE" restore || fail "kite restore failed"
 assert_clean "after kill and restore"
