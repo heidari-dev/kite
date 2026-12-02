@@ -107,8 +107,8 @@ block return out quick on ! utun9 inet6 proto icmp6 all icmp6-type { 128, 129, 1
 block return out quick on ! utun9 proto { 4, 41, 47, 50, 51, 103, 112, 115, 132 } all
 RULES
 
-# A connection and a DNS query that do not use the tunnel's routes, to servers outside this machine.
-reach() { curl -sS -o /dev/null --connect-timeout 5 -m 8 "$@" http://1.1.1.1/; }
+# Bind the firewall's TCP probe to the uplink even if the old service still affects socket routing.
+reach() { curl -sS -o /dev/null --connect-timeout 5 -m 8 --interface "if!$http_uplink" http://1.1.1.1/; }
 # An answer is an address: dig prints its errors ("no servers could be reached") on stdout too.
 reach_dns() { dig +time=3 +tries=1 +short @8.8.8.8 example.com 2>/dev/null | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'; }
 # What got out, and what pf did about it, for the log of a failure.
@@ -141,14 +141,18 @@ uplink_routes() {
 }
 assert_open() {
   wait_for "the uplink routes ($1)" uplink_routes
-  # The uplink can still refuse the first connection just after its routes return.
-  reach --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 15 ||
-    fail "$1: a connection to 1.1.1.1 does not get out"
+  reach || fail "$1: a connection to 1.1.1.1 does not get out"
   reach_dns || fail "$1: a DNS query to 8.8.8.8 gets no answer"
 }
 assert_blocked() {
   wait_for "the uplink routes ($1)" uplink_routes
-  if reach 2>/dev/null; then fail "$1: a connection to 1.1.1.1 got out of the computer"; fi
+  local code=0
+  reach 2>/dev/null || code=$?
+  case $code in
+    0) fail "$1: a connection to 1.1.1.1 got out of the computer" ;;
+    7 | 28) ;;
+    *) fail "$1: the uplink TCP probe ended with unexpected curl exit $code" ;;
+  esac
   if reach_dns; then
     explain_leak
     fail "$1: a DNS query to 8.8.8.8 got out of the computer"
@@ -239,6 +243,7 @@ kite status
 # what the next part must see blocked.
 drop_routes
 assert_open "without the kill switch, tunnel routes gone"
+echo "uplink TCP and DNS work without the kill switch"
 kite disconnect
 assert_clean "after disconnect"
 
