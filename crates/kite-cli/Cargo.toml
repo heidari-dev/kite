@@ -30,6 +30,7 @@ tun2proxy = { version = "0.8.7", default-features = false, features = ["udpgw"] 
 # Already in the tree through rtnetlink; reads the answer of a route lookup.
 futures-util = { version = "0.3", default-features = false }
 netlink-packet-route = "0.33"
+nlink = "0.33"
 rtnetlink = "0.23"
 
 [target.'cfg(windows)'.dependencies]

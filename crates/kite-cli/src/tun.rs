@@ -10,6 +10,8 @@ use std::time::Duration;
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
 
+mod dns_guard;
+
 pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
@@ -22,8 +24,7 @@ const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 /// An address whose route tells which link carries the default route now (a documentation range,
 /// never sent anywhere).
 const PROBE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
-/// How often kite0's DNS settings follow a second VPN coming; and going, while it is up: when it
-/// goes, names may reach the network card's link until kite0 takes them back.
+/// How often kite0 checks for a second VPN and takes DNS back after the VPN goes.
 const FOLLOW: Duration = Duration::from_secs(2);
 const FOLLOW_BACK: Duration = Duration::from_millis(250);
 const RESOLVECTL: &str = "/usr/bin/resolvectl";
@@ -61,25 +62,48 @@ where
     let device = claim(cfg)?;
     let link = device.tun_index().map_err(io::Error::other)?;
     let link = u32::try_from(link).map_err(io::Error::other)?;
-    route::restore().await?;
-    // Until setup is done an error is a failed start, not a lost tunnel: it restores as usual.
+    // Hold the netfilter socket until route cleanup has finished, including on startup errors.
+    let guard = if resolved_in_use().await? {
+        Some(dns_guard::install(resolver_uid().await?, kill_switch).await?)
+    } else {
+        dns_guard::restore().await?;
+        None
+    };
     let mut stopped = true;
-    let result = serve(
-        device,
-        link,
-        proxy,
-        kill_switch,
-        serve_link,
-        shutdown,
-        &mut stopped,
-    )
+    tokio::pin!(shutdown);
+    let result = async {
+        tokio::select! {
+            r = async {
+                route::restore().await?;
+                route::setup(link, kill_switch).await?;
+                if guard.is_some() { resolved(NAME, true).await?; }
+                io::Result::Ok(())
+            } => r?,
+            () = &mut shutdown => return Ok(()),
+        }
+        stopped = false;
+        serve(
+            device,
+            guard.as_ref().map(|_| link),
+            proxy,
+            serve_link,
+            shutdown,
+            &mut stopped,
+        )
+        .await
+    }
     .await;
     if kill_switch && !stopped {
         return result.and(Err(io::Error::other(
             "the tunnel ended; traffic stays blocked until `kite restore`",
         )));
     }
-    result.and(route::restore().await)
+    let routes = result.and(route::restore().await);
+    if guard.is_some() && kill_switch {
+        routes.and(dns_guard::restore().await)
+    } else {
+        routes
+    }
 }
 
 /// Creates the TUN device. It is not persistent, so the kernel removes it and its routes when this
@@ -97,14 +121,18 @@ pub async fn restore() -> io::Result<()> {
         p.ensure_root_privileges(false); // no addresses: the device only serves as the lock
     });
     let _lock = claim(cfg)?;
-    route::restore().await
+    restore_settings().await
+}
+
+async fn restore_settings() -> io::Result<()> {
+    let routes = route::restore().await;
+    routes.and(dns_guard::restore().await)
 }
 
 async fn serve<F, Fut>(
     device: tun::AsyncDevice,
-    link: u32,
+    dns_link: Option<u32>,
     proxy: SocketAddr,
-    kill_switch: bool,
     serve_link: F,
     shutdown: impl Future<Output = ()>,
     stopped: &mut bool,
@@ -113,25 +141,6 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
-    // Polled from the start, so a signal during setup still ends in a clean restore.
-    tokio::pin!(shutdown);
-    let mut uses_resolved = false;
-    tokio::select! {
-        r = async {
-            route::setup(link, kill_switch).await?;
-            uses_resolved = resolved_in_use().await?;
-            if uses_resolved {
-                resolved(NAME, true).await?;
-            }
-            io::Result::Ok(())
-        } => r?,
-        () = &mut shutdown => {
-            *stopped = true;
-            return Ok(());
-        }
-    }
-
-    *stopped = false;
     let proxy_url = format!("socks5://{proxy}");
     let mut args = Args::default();
     args.proxy(ProxyParameters::try_from(proxy_url.as_str()).map_err(io::Error::other)?)
@@ -165,7 +174,7 @@ where
             }
         },
         async {
-            if uses_resolved {
+            if let Some(link) = dns_link {
                 tokio::select! {
                     () = follow_dns(link) => {}
                     () = token.cancelled() => {}
@@ -219,7 +228,42 @@ async fn resolved(link: &str, on: bool) -> io::Result<()> {
 }
 
 async fn resolvectl(args: &[&str]) -> io::Result<std::process::Output> {
-    let run = tokio::process::Command::new(RESOLVECTL)
+    run_tool(RESOLVECTL, args).await
+}
+
+async fn resolver_uid() -> io::Result<u32> {
+    // Activate resolved on its system bus before asking the bus for the socket owner.
+    if !resolvectl(&["dns", NAME]).await?.status.success() {
+        return Err(io::Error::other(
+            "systemd-resolved could not inspect the tunnel link",
+        ));
+    }
+    let out = run_tool(
+        "/usr/bin/busctl",
+        &[
+            "--system",
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixUser",
+            "s",
+            "org.freedesktop.resolve1",
+        ],
+    )
+    .await?;
+    let uid = std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(|s| s.trim().strip_prefix("u "))
+        .and_then(|s| s.parse().ok());
+    uid.filter(|uid| out.status.success() && *uid != 0)
+        .ok_or_else(|| {
+            io::Error::other("systemd-resolved needs a dedicated user for DNS protection")
+        })
+}
+
+async fn run_tool(program: &str, args: &[&str]) -> io::Result<std::process::Output> {
+    let run = tokio::process::Command::new(program)
         .args(args)
         .env_clear()
         .stdin(Stdio::null())
@@ -227,7 +271,7 @@ async fn resolvectl(args: &[&str]) -> io::Result<std::process::Output> {
         .output();
     tokio::time::timeout(Duration::from_secs(5), run)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "resolvectl did not answer"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{program} did not answer")))?
 }
 
 /// While the tunnel runs on a host that resolves through systemd-resolved: while another link (a
@@ -235,12 +279,11 @@ async fn resolvectl(args: &[&str]) -> io::Result<std::process::Output> {
 /// routing domain), kite0 leaves DNS to it, so resolved does not also send every name around it
 /// through the phone; kite0 takes DNS back when the VPN goes. A link without `~.` would share the
 /// names with the network card's link once kite0 stepped aside, so kite0 keeps DNS then. resolved
-/// is asked only while the link that carries the default route is new or not a VPN yet. A failure
-/// to look leaves the settings as they are, and is said once.
+/// is checked periodically even if the VPN keeps the same device and route.
 async fn follow_dns(link: u32) {
     let mut ours = true;
     // The link that carries the default route and was found to be a VPN.
-    let mut vpn_link = None;
+    let mut vpn_link: Option<(u32, tokio::time::Instant)> = None;
     let mut said = false;
     loop {
         tokio::time::sleep(if ours { FOLLOW } else { FOLLOW_BACK }).await;
@@ -250,11 +293,20 @@ async fn follow_dns(link: u32) {
                 let dev = route::device_to(PROBE).await?;
                 let vpn = match dev {
                     Some(d) if d == link => false,
-                    Some(d) if vpn_link == Some(d) => true,
+                    Some(d)
+                        if vpn_link.is_some_and(|(known, checked)| {
+                            known == d && checked.elapsed() < FOLLOW
+                        }) =>
+                    {
+                        return Ok(vpn_link)
+                    }
                     Some(d) => takes_every_name(d).await?,
                     None => false,
                 };
-                io::Result::Ok(dev.filter(|_| vpn))
+                io::Result::Ok(
+                    dev.filter(|_| vpn)
+                        .map(|d| (d, tokio::time::Instant::now())),
+                )
             }
             .await;
             let (found, failed) = match looked {

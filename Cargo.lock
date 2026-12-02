@@ -2986,6 +2986,7 @@ dependencies = [
  "kite-relay",
  "kite-win",
  "netlink-packet-route",
+ "nlink",
  "rtnetlink",
  "socket2",
  "tokio",
@@ -3524,6 +3525,36 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "memoffset",
+]
+
+[[package]]
+name = "nlink"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a6d708883ef7398a884f7e52ed25274e0ed6b0dd592d54f67ff5668ed915997"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytes",
+ "libc",
+ "netlink-sys",
+ "nlink-macros",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "winnow",
+ "zerocopy",
+]
+
+[[package]]
+name = "nlink-macros"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca8bc59b997f2db60f4a51c0c09b8206472d20ed72d968114c6ee0dcf8cc7d6c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5577,6 +5608,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

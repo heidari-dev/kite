@@ -261,7 +261,8 @@ What it changes on the system, and nothing else:
   `hosts:` line of `/etc/nsswitch.conf`), the link `kite0` gets the DNS server 1.1.1.1, the `~.`
   routing domain and the default-route flag, through `resolvectl`. While a VPN started on top carries
   the default route and has DNS servers of its own, `kite0` loses the domain and the flag, so names
-  go to that VPN. Without root, resolved asks polkit; see [architecture.md](architecture.md) for a
+  go to that VPN. Kite blocks resolved on the physical network throughout the handoff. This needs
+  kernel nftables support and a dedicated account for resolved. Without root, resolved asks polkit; see [architecture.md](architecture.md) for a
   rule. Otherwise `/etc/resolv.conf` is not touched.
 
 DNS queries go to the relay as DNS over TCP, other UDP through the relay's UDP gateway. AAAA answers

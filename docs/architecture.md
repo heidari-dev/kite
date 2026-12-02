@@ -160,12 +160,15 @@ whether Kite runs or not.
 - With systemd-resolved, two links with the `~.` routing domain both get every query. While another
   link carries the default route and takes every name itself (DNS servers and `~.`, as wg-quick
   sets them), Kite takes `~.` and the default route flag off `kite0`, so names go to that VPN only.
-  Kite looks every two seconds, and every quarter second while the VPN is up: when the VPN goes,
-  names can reach the network card's resolver for that long, until `kite0` has `~.` back. A VPN
-  without `~.` leaves `kite0` as it is, so names go through the phone rather than to the LAN.
-- Kite adds no firewall rules on Linux, so a VPN's nftables or iptables kill switch keeps blocking
-  whatever it blocks. Kite's kill switch, the blackhole route in table 5300, also catches a VPN's
-  own packets when Kite dies, so they do not go out by the network card.
+  Kite rechecks the DNS settings even when the VPN keeps the same interface and route.
+- Before changing routes or resolver settings, Kite installs an nftables guard for the user
+  that owns systemd-resolved's bus name. The guard drops its packets on physical links for
+  IPv4 and IPv6, including DNS over TLS and custom ports. Loopback, TUN/TAP, WireGuard, XFRM
+  and VTI links continue through the other firewall chains. A lookup can time out during a
+  handoff. A VPN using another link type also loses DNS while Kite is active.
+- The guard needs the service's existing `CAP_NET_ADMIN`. Without the kill switch the kernel
+  releases it with Kite's netlink socket. With the kill switch a crash leaves the guard and
+  blackhole route in place until the next TUN session or `kite restore`.
 - Start the VPN after Kite: one started before has its rules after Kite's, and Kite takes its
   traffic. sing-box finds its outbound interface in the main table, where Kite's routes are not:
   set `default_interface` to `kite0`. Without systemd-resolved, a VPN's DNS server in

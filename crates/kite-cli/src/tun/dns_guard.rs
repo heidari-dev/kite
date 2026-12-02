@@ -1,0 +1,112 @@
+use nlink::netlink::nftables::{
+    BaseChain, Chain, CmpOp, Expr, Family, FilterHook, MetaKey, Priority, Register, Rule,
+    Transaction, Verdict, NFT_TABLE_F_OWNER,
+};
+use nlink::netlink::{Connection, Nftables};
+use std::io;
+
+const TABLE: &str = "kite_resolved";
+const LOCKED: &str = "kite_resolved_locked";
+const OWNER: &str = "Kite TUN resolver guard";
+const DNS: &str = "resolver";
+const ARPHRD_LOOPBACK: u16 = 772;
+
+fn matches(rule: Rule, key: MetaKey, bytes: Vec<u8>) -> Rule {
+    rule.expr(Expr::Meta {
+        dreg: Register::R0,
+        key,
+    })
+    .expr(Expr::Cmp {
+        sreg: Register::R0,
+        op: CmpOp::Eq,
+        data: bytes,
+    })
+}
+
+/// Keep the socket open for the lifetime of the TUN. Without the kill switch the kernel
+/// removes an owned table when that socket closes, even on SIGKILL.
+pub(super) async fn install(uid: u32, kill_switch: bool) -> io::Result<Connection<Nftables>> {
+    let conn = Connection::<Nftables>::new().map_err(io::Error::other)?;
+    let (table, flags) = if kill_switch {
+        (LOCKED, 0)
+    } else {
+        (TABLE, NFT_TABLE_F_OWNER)
+    };
+    let output = Chain::new(table, "out")
+        .map_err(io::Error::other)?
+        .family(Family::Inet)
+        .base(BaseChain::filter(FilterHook::Postrouting, Priority::SrcNat));
+    let dns = Chain::new(table, DNS)
+        .map_err(io::Error::other)?
+        .family(Family::Inet);
+    let resolver = matches(
+        Rule::new(table, "out").family(Family::Inet),
+        MetaKey::SkUid,
+        uid.to_ne_bytes().into(),
+    )
+    .try_jump(DNS)
+    .map_err(io::Error::other)?;
+    let rule = || Rule::new(table, DNS).family(Family::Inet);
+    let mut batch = stale_removal(&conn)
+        .await
+        .map_err(io::Error::other)?
+        .unwrap_or_else(|| conn.transaction())
+        .add_table_with_comment(table, Family::Inet, flags, Some(OWNER))
+        .add_chain(output)
+        .add_chain(dns)
+        .add_rule(resolver)
+        .add_rule(
+            matches(
+                rule(),
+                MetaKey::OifType,
+                ARPHRD_LOOPBACK.to_ne_bytes().into(),
+            )
+            .then(Verdict::Return),
+        );
+    // A physical link can also advertise ~. or win a route lookup. Only trust tunnel
+    // kinds supplied by the kernel. Return continues evaluation by other firewalls.
+    for kind in [c"tun", c"wireguard", c"xfrm", c"vti", c"vti6"] {
+        batch = batch.add_rule(
+            matches(rule(), MetaKey::OifKind, kind.to_bytes_with_nul().into())
+                .then(Verdict::Return),
+        );
+    }
+    batch
+        .add_rule(rule().drop())
+        .commit(&conn)
+        .await
+        .map_err(io::Error::other)?;
+    Ok(conn)
+}
+
+/// Replace an old kill-switch guard in the same transaction as the new guard.
+/// If another firewall replaces the table during inspection the kernel refuses the batch.
+async fn stale_removal(conn: &Connection<Nftables>) -> nlink::netlink::Result<Option<Transaction>> {
+    let generation = conn.generation().await?;
+    let ours = conn
+        .list_tables_in(Family::Inet)
+        .await?
+        .into_iter()
+        .any(|table| table.name == LOCKED && table.comment.as_deref() == Some(OWNER));
+    Ok(ours.then(|| {
+        conn.transaction()
+            .expect_generation(generation)
+            .del_table(LOCKED, Family::Inet)
+    }))
+}
+
+pub(super) async fn restore() -> io::Result<()> {
+    let lookup = async {
+        let conn = Connection::<Nftables>::new()?;
+        let removal = stale_removal(&conn).await?;
+        Ok((conn, removal))
+    }
+    .await;
+    match lookup {
+        // No nftables subsystem: there cannot be a guard from an earlier run.
+        Err(e) if matches!(nlink::netlink::Error::errno(&e), Some(2 | 93 | 95 | 97)) => Ok(()),
+        Err(e) => Err(io::Error::other(e)),
+        Ok((conn, Some(removal))) => removal.commit(&conn).await.map_err(io::Error::other),
+        Ok((_, None)) => Ok(()),
+    }
+}

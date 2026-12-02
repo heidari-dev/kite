@@ -423,15 +423,22 @@ check_leaks "kite killed under a second VPN"
 pc wg-quick down "$WG_CONF" > /dev/null 2>&1 || true
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore after the second VPN"
 echo "== systemd-resolved hands DNS back after VPN changes"
+systemd-sysusers "$ROOT/packaging/linux/kite.sysusers"
+phone ip -6 addr add fd00:200::1/64 dev veth-down nodad
+pc ip -6 addr add fd00:200::2/64 dev veth-pc nodad
 dns_opts=(--keep-in-foreground --pid-file= --no-resolv --no-hosts --bind-interfaces --except-interface=lo
   --address=/test/192.0.2.53 --log-queries --log-facility=- --user=root)
 phone dnsmasq "${dns_opts[@]}" --interface=veth-down > "$BIN/lan-dns.log" 2>&1 &
+pids+=($!)
+phone dnsmasq "${dns_opts[@]}" --interface=veth-down --port=1053 > "$BIN/lan6-dns.log" 2>&1 &
 pids+=($!)
 dnsmasq "${dns_opts[@]}" --interface=wg-srv > "$BIN/vpn-dns.log" 2>&1 &
 pids+=($!)
 pc unshare --mount --propagation private --pid --fork --kill-child --mount-proc \
   bash "$ROOT/scripts/tun-resolved.sh" "$BIN" "$RELAY" "$WG_CONF" || {
-    cat "$BIN/resolved-kite.log" "$BIN/lan-dns.log" "$BIN/vpn-dns.log" >&2
+    for log in resolved resolved-kite polkit lan-dns lan6-dns vpn-dns; do
+      if [[ -f $BIN/$log.log ]]; then tail -20 "$BIN/$log.log" >&2; fi
+    done
     fail "resolver handoff"
   }
 ip link del wg-srv
