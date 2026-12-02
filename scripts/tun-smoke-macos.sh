@@ -113,11 +113,14 @@ RULES
 # IP_BOUND_IF, so the test controls the interface and checks only the TCP handshake.
 reach() { LC_ALL=C /usr/bin/nc -n -z -v -O -G 5 -b "$tcp_uplink" "$TCP_TARGET" 443; }
 # An answer is an address: dig prints its errors ("no servers could be reached") on stdout too.
-reach_dns() { dig +time=3 +tries=1 +short "@$DNS_TARGET" example.com 2>/dev/null | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'; }
+reach_dns() {
+  dig -b "$dns_source" +time=3 +tries=1 +short "@$DNS_TARGET" example.com 2>/dev/null |
+    grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$'
+}
 # What got out, and what pf did about it, for the log of a failure.
 explain_leak() {
-  echo "--- dig @$DNS_TARGET example.com" >&2
-  dig +time=3 +tries=1 "@$DNS_TARGET" example.com >&2 2>&1 || true
+  echo "--- dig from the uplink to @$DNS_TARGET" >&2
+  dig -b "$dns_source" +time=3 +tries=1 "@$DNS_TARGET" example.com >&2 2>&1 || true
   echo "--- pf rules of the kill switch, with counters" >&2
   pfctl -a com.apple/kite -s rules -v >&2 2>&1 || true
   pfctl -a com.apple/kite/block -s rules -v >&2 2>&1 || true
@@ -204,6 +207,8 @@ assert_clean "before the test"
 tcp_uplink=$(route_device "$TCP_TARGET") || fail "missing TCP probe route before the test"
 dns_uplink=$(route_device "$DNS_TARGET") || fail "missing DNS probe route before the test"
 if [ -z "$tcp_uplink" ] || [ -z "$dns_uplink" ]; then fail "missing uplink routes before the test"; fi
+dns_source=$(ifconfig "$dns_uplink" inet | awk '/^[[:space:]]*inet / && !seen++ { print $2 }')
+[ -n "$dns_source" ] || fail "the DNS uplink has no IPv4 address"
 assert_open "before the test"
 
 start_relay() { # log name
