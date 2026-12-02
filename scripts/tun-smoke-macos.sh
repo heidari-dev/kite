@@ -196,7 +196,7 @@ resolves || fail "this machine cannot resolve names before the test"
 assert_clean "before the test"
 http_uplink=$(route_device 1.1.1.1) || fail "missing TCP probe route before the test"
 dns_uplink=$(route_device 8.8.8.8) || fail "missing DNS probe route before the test"
-[ -n "$http_uplink" ] && [ -n "$dns_uplink" ] || fail "missing uplink routes before the test"
+if [ -z "$http_uplink" ] || [ -z "$dns_uplink" ]; then fail "missing uplink routes before the test"; fi
 assert_open "before the test"
 
 start_relay() { # log name
