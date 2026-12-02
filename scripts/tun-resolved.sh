@@ -10,11 +10,14 @@ chown -R root:root "$XDG_CONFIG_HOME"
 
 # All resolver IPC, including the system bus and varlink, stays inside the fixture.
 mount -t tmpfs tmpfs /run
-mkdir -p /run/dbus /run/systemd/resolve
+mkdir -p /run/dbus
+install -d -o systemd-resolve -g systemd-resolve /run/systemd/resolve
 stub=$(readlink -m /etc/resolv.conf)
-if [[ $stub == /run/* ]]; then mkdir -p "$(dirname "$stub")"; touch "$stub"; fi
-echo 'nameserver 127.0.0.53' > "$bin/stub.conf"
-mount --bind "$bin/stub.conf" "$stub"
+if [[ $stub != /run/systemd/resolve/stub-resolv.conf ]]; then
+  if [[ $stub == /run/* ]]; then mkdir -p "$(dirname "$stub")"; touch "$stub"; fi
+  echo 'nameserver 127.0.0.53' > "$bin/stub.conf"
+  mount --bind "$bin/stub.conf" "$stub"
+fi
 dbus-daemon --system --fork --nopidfile
 /usr/lib/systemd/systemd-resolved > "$bin/resolved.log" 2>&1 &
 wait_for() {
