@@ -293,14 +293,12 @@ async fn follow_dns(link: u32) {
                 let dev = route::device_to(PROBE).await?;
                 let vpn = match dev {
                     Some(d) if d == link => false,
-                    Some(d)
-                        if vpn_link.is_some_and(|(known, checked)| {
-                            known == d && checked.elapsed() < FOLLOW
-                        }) =>
-                    {
-                        return Ok(vpn_link)
-                    }
-                    Some(d) => takes_every_name(d).await?,
+                    Some(d) => match vpn_link {
+                        Some((known, checked)) if known == d && checked.elapsed() < FOLLOW => {
+                            return Ok(Some((known, checked)));
+                        }
+                        _ => takes_every_name(d).await?,
+                    },
                     None => false,
                 };
                 io::Result::Ok(

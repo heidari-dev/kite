@@ -131,6 +131,10 @@ function Reach {
     $c = [Net.Sockets.TcpClient]::new()
     try { $c.ConnectAsync('1.1.1.1', 443).Wait(5000) -and $c.Connected } catch { $false } finally { $c.Dispose() }
 }
+function Reach-IPv6 {
+    $c = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)
+    try { $c.ConnectAsync('2606:4700:4700::1111', 443).Wait(5000) -and $c.Connected } catch { $false } finally { $c.Dispose() }
+}
 function Reach-Dns {
     [bool](Resolve-DnsName -Name example.com -Server 8.8.8.8 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)
 }
@@ -236,6 +240,31 @@ try {
     if ((Kite-Filters).Count -ne 0) { Fail 'filters are left after disconnect' }
     Assert-Open 'after disconnect'
     Write-Host 'clean after disconnect'
+
+    # A firewall owned by another program must still block the fallback connection when
+    # Kite loses its routes, and Kite's disconnect must leave the other firewall intact.
+    $externalBlock = "kite-smoke-external-$([guid]::NewGuid())"
+    $hasIPv6 = Reach-IPv6
+    try {
+        New-NetFirewallRule -Name $externalBlock -DisplayName $externalBlock -Direction Outbound `
+            -Action Block -RemoteAddress '1.1.1.1','8.8.8.8','2606:4700:4700::1111' -ErrorAction Stop | Out-Null
+        Assert-Blocked 'external firewall, Kite idle'
+        if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall with Kite idle' }
+        Kite @('connect', '--tcp', $relay, '--tun')
+        Assert-Up $false
+        Drop-TunnelRoutes
+        Assert-Blocked 'external firewall, Kite routes gone'
+        if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall after route loss' }
+        Kite @('disconnect')
+        Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
+        Assert-Clean 'after disconnect with external firewall'
+        Assert-Blocked 'external firewall after Kite disconnect'
+        if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall after disconnect' }
+    } finally {
+        Remove-NetFirewallRule -Name $externalBlock -ErrorAction SilentlyContinue
+    }
+    Assert-Open 'after external firewall removal'
+    if (-not $hasIPv6) { Write-Host 'external firewall: IPv6 probe skipped, no working baseline' }
 
     # The kill switch: the phone goes away, the tunnel's routes go too, and nothing may leave.
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')

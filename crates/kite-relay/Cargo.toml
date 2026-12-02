@@ -13,7 +13,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
 # std would pull in ring; the default resolver needs only these four.
-snow = { version = "0.10", default-features = false, features = ["use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom"] }
+snow = { version = "0.10.2", default-features = false, features = ["use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom"] }
 socket2 = "0.6"
 subtle = "2.6"
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
