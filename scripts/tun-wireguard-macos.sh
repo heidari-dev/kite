@@ -59,9 +59,11 @@ wait_for "the WireGuard peer" grep -q 'local WireGuard peer ready' "$work/peer.l
 pids+=("$!")
 "$KITE" daemon --socket "$socket" --state-dir "$work/state" >"$work/daemon.log" 2>&1 &
 pids+=("$!")
-wait_for "the pairing code" pairing_code
 wait_for "the Kite daemon" test -S "$socket"
-kite pair --tcp 127.0.0.1:7000 < <(awk '/^pairing code / { code=$3 } END { print code }' "$work/relay.log")
+kite pair --tcp 127.0.0.1:7000 < <(
+  wait_for "the pairing code" pairing_code
+  awk '/^pairing code / { code=$3 } END { print code }' "$work/relay.log"
+)
 kite connect --tcp 127.0.0.1:7000 --tun
 wait_for "the WireGuard endpoint route via Kite" ready
 kite_dev=$(tunnel_device)
