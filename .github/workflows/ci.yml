@@ -15,16 +15,17 @@ jobs:
         with:
           go-version: '1.24.4'
           cache: false
-      - run: cargo build --locked -p kite-cli --bin kite
-      - name: Build the loopback-only relay fixture
-        run: KITE_MACOS_LOCAL_WIREGUARD=1 cargo build --locked -p kite-relay --example relay-dev
       - name: Build the pinned WireGuard fixture
         run: |
-          cp scripts/macos-wireguard-peer.go "$RUNNER_TEMP/main.go"
-          cd "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/kite-wireguard"
+          cp scripts/macos-wireguard-peer.go "$RUNNER_TEMP/kite-wireguard/main.go"
+          cd "$RUNNER_TEMP/kite-wireguard"
           go mod init example.test/kite-wireguard
           go mod edit -require=golang.zx2c4.com/wireguard@v0.0.0-20250521234502-f333402bd9cb
           go mod tidy
-          go build -o wireguard-peer main.go
+          go build -o "$RUNNER_TEMP/wireguard-peer" main.go
+      - run: cargo build --locked -p kite-cli --bin kite
+      - name: Build the loopback-only relay fixture
+        run: KITE_MACOS_LOCAL_WIREGUARD=1 cargo build --locked -p kite-relay --example relay-dev
       - name: Test WireGuard through Full mode
         run: sudo bash scripts/tun-wireguard-macos.sh target/debug/kite target/debug/examples/relay-dev "$RUNNER_TEMP/wireguard-peer"
