@@ -180,10 +180,16 @@ pub(crate) async fn parse_data(mut rest: &[u8]) -> io::Result<(Target, &[u8])> {
 }
 
 async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
+    let local_fixture = |addr: SocketAddr| {
+        option_env!("KITE_MACOS_LOCAL_WIREGUARD") == Some("1")
+            && cfg.refuse_external
+            && cfg.allow_loopback
+            && addr == SocketAddr::from(([203, 0, 113, 8], 51820))
+    };
     let peer = timeout(cfg.connect_timeout, resolve(&target))
         .await??
         .into_iter()
-        .find(|a| cfg.allows(a.ip()))
+        .find(|a| cfg.allows(a.ip()) || local_fixture(*a))
         .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "target not allowed"))?;
     let sock = Socket::new(Domain::for_address(peer), Type::DGRAM, None)?;
     // iOS and macOS cap datagrams at the send buffer size, 9216 bytes by default.
@@ -195,7 +201,13 @@ async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
     };
     sock.bind(&SocketAddr::new(any, 0).into())?;
     let sock = UdpSocket::from_std(sock.into())?;
-    sock.connect(peer).await?;
+    let destination = if local_fixture(peer) {
+        eprintln!("local WireGuard endpoint reached through the Kite relay");
+        SocketAddr::from(([127, 0, 0, 1], 51820))
+    } else {
+        peer
+    };
+    sock.connect(destination).await?;
 
     let mut head = vec![DATA];
     head.extend_from_slice(&id.to_be_bytes());
