@@ -490,6 +490,20 @@ kite_cli connect --tcp "$RELAY2" --tun "${sock[@]}" 2>/dev/null && fail "a secon
 kite_cli disconnect "${sock[@]}" || fail "kite disconnect"
 if pc ip link show kite0 2>/dev/null; then fail "kite0 still exists after disconnect"; fi
 if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after disconnect"; fi
+for cycle in 1 2 3 4 5; do
+  kite_cli connect --tcp "$RELAY2" --tun "${sock[@]}" || fail "reconnect $cycle"
+  for _ in $(seq 100); do
+    grep -q 'lookup 5300' <<<"$(pc ip -6 rule)" && break
+    sleep 0.05
+  done
+  grep -q 'lookup 5300' <<<"$(pc ip -6 rule)" || fail "routing never started on cycle $cycle"
+  kite_cli disconnect "${sock[@]}" || fail "disconnect $cycle"
+  if pc ip link show kite0 2>/dev/null; then fail "kite0 left after cycle $cycle"; fi
+  for family in -4 -6; do
+    if grep -q 'lookup 5300' <<<"$(pc ip "$family" rule)"; then fail "$family rules left after cycle $cycle"; fi
+  done
+done
+echo "five immediate TUN reconnects passed"
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after disconnect"
 kill -TERM "$daemon_pid"
 wait "$daemon_pid" || fail "the daemon exited with an error on SIGTERM"

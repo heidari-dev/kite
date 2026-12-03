@@ -5,8 +5,11 @@ use crate::route;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
 
@@ -62,6 +65,7 @@ where
     let device = claim(cfg)?;
     let link = device.tun_index().map_err(io::Error::other)?;
     let link = u32::try_from(link).map_err(io::Error::other)?;
+    let device = Arc::new(Mutex::new(device));
     // Hold the netfilter socket until route cleanup has finished, including on startup errors.
     let guard = if resolved_in_use().await? {
         Some(dns_guard::install(resolver_uid().await?, kill_switch).await?)
@@ -83,7 +87,7 @@ where
         }
         stopped = false;
         serve(
-            device,
+            Pin::new(device.clone().lock_owned().await),
             guard.as_ref().map(|_| link),
             proxy,
             serve_link,
@@ -93,13 +97,22 @@ where
         .await
     }
     .await;
+    // ipstack aborts its device task on drop. The task can still own the TUN until
+    // the executor polls it again. Keep the original claim across this handoff and cleanup.
+    let released = wait_for_device(&device).await;
     if kill_switch && !stopped {
         return result.and(Err(io::Error::other(
             "the tunnel ended; traffic stays blocked until `kite restore`",
         )));
     }
-    // tun2proxy has released the device. Reclaim the lock before touching shared state.
-    result.and(restore().await)
+    result.and(released).and(restore_settings().await)
+}
+
+async fn wait_for_device<T>(device: &Mutex<T>) -> io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), device.lock())
+        .await
+        .map(drop)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TUN worker did not stop"))
 }
 
 /// Creates the TUN device. It is not persistent, so the kernel removes it and its routes when this
@@ -117,12 +130,16 @@ pub async fn restore() -> io::Result<()> {
         p.ensure_root_privileges(false); // no addresses: the device only serves as the lock
     });
     let _lock = claim(cfg)?;
+    restore_settings().await
+}
+
+async fn restore_settings() -> io::Result<()> {
     let routes = route::restore().await;
     routes.and(dns_guard::restore().await)
 }
 
 async fn serve<F, Fut>(
-    device: tun::AsyncDevice,
+    device: Pin<OwnedMutexGuard<tun::AsyncDevice>>,
     dns_link: Option<u32>,
     proxy: SocketAddr,
     serve_link: F,
@@ -368,6 +385,20 @@ fn uses_resolved(resolv_conf: &str, nsswitch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{after_link, uses_resolved};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn aborting_the_worker_does_not_immediately_release_its_device() {
+        let device = super::Arc::new(super::Mutex::new(()));
+        let claim = device.clone().lock_owned().await;
+        let worker = tokio::spawn(async move {
+            let _claim = claim;
+            std::future::pending::<()>().await;
+        });
+        worker.abort();
+        assert!(device.try_lock().is_err());
+        super::wait_for_device(&device).await.unwrap();
+        assert!(worker.await.unwrap_err().is_cancelled());
+    }
 
     #[test]
     fn reads_the_dns_settings_of_a_link() {

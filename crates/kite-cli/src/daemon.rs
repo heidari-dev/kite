@@ -497,7 +497,15 @@ impl Daemon {
     /// Takes the tunnel down, and with it the routes it set up, and waits for that. Whoever asks
     /// while another disconnect is still running waits for it too.
     async fn disconnect(&self) -> Response {
-        let stop = self.inner().session.as_mut().and_then(|a| a.stop.take());
+        let (stop, stopping_tun) = {
+            let mut inner = self.inner();
+            let session = inner.session.as_mut();
+            let stopping_tun = session
+                .as_ref()
+                .filter(|a| cfg!(target_os = "linux") && a.mode == Mode::Tun && !a.idle())
+                .map(|a| a.shared.clone());
+            (session.and_then(|a| a.stop.take()), stopping_tun)
+        };
         if let Some(stop) = stop {
             let _ = stop.send(());
         }
@@ -520,6 +528,8 @@ impl Daemon {
             if let Err(e) = crate::tun::restore().await {
                 return Response::err(e.to_string());
             }
+        } else if let Some(error) = stopping_tun.and_then(|shared| shared.snapshot().error) {
+            return Response::err(error);
         }
         Response::ok()
     }
