@@ -18,6 +18,7 @@
 # is what a second VPN looks at to find its way out, and the kill switch must hold no pass rule: a
 # block in another anchor (a second VPN's kill switch, stood in for by an anchor of the test) must
 # still stop traffic into the tunnel while the kill switch is on.
+# An isolated Ethernet pair provides a local IPv6 UDP probe with and without each firewall.
 #
 # Usage: sudo bash scripts/tun-smoke-macos.sh path/to/kite path/to/relay-dev
 # It changes this machine's routes, DNS settings and pf rules while it runs, and puts them back.
@@ -35,6 +36,7 @@ pids=""
 v6_sender=
 v6_peer=
 v6_capture=
+pf_enabled_for_test=false
 
 fail() {
   local target
@@ -51,15 +53,21 @@ fail() {
 
 cleanup() {
   set +e
-  if [ -n "$v6_capture" ]; then kill "$v6_capture" 2>/dev/null; fi
+  if [ -n "$v6_capture" ]; then
+    kill "$v6_capture" 2>/dev/null
+    wait "$v6_capture" 2>/dev/null
+  fi
   for pid in $pids; do kill -9 "$pid" 2>/dev/null; done
   "$KITE" restore 2>/dev/null
   pfctl -a com.apple/zzz-kite-test -F rules 2>/dev/null
+  if "$pf_enabled_for_test"; then pfctl -d >/dev/null 2>&1; fi
   if [ -n "$v6_sender" ]; then ifconfig "$v6_sender" destroy; fi
   if [ -n "$v6_peer" ]; then ifconfig "$v6_peer" destroy; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 kite() { "$KITE" "$@" --socket "$SOCK"; }
 # Read the whole status first: grep -q stops at the first match, and under pipefail the
@@ -158,8 +166,8 @@ assert_open() {
 }
 blocked_packets() {
   pfctl -a com.apple/kite/block -s rules -v 2>/dev/null |
-    awk -v protocol="$1" '
-      $1 == "block" || $2 == "block" { selected = index($0, " proto " protocol " ") }
+    awk -v rule="${2:+$2 }proto $1" '
+      $1 == "block" || $2 == "block" { selected = index($0, " " rule " ") }
       selected { for (i = 1; i < NF; i++) if ($i == "Packets:") total += $(i+1) }
       END { print total+0 }
     '
@@ -183,11 +191,13 @@ PY
     wait_for "the IPv6 UDP packet" grep -q 'UDP, length 21' "$capture"
   else
     sleep 1
-    if grep -q 'UDP, length 21' "$capture"; then fail "IPv6 UDP reached the peer ($expected)"; fi
   fi
   kill "$v6_capture"
   wait "$v6_capture" 2>/dev/null || true
   v6_capture=
+  if [ "$expected" != open ] && grep -q 'UDP, length 21' "$capture"; then
+    fail "IPv6 UDP reached the peer ($expected)"
+  fi
   echo "local IPv6 UDP: $expected"
 }
 assert_blocked() {
@@ -260,7 +270,7 @@ v6_peer=$(ifconfig feth create)
 ifconfig "$v6_sender" peer "$v6_peer"
 ifconfig "$v6_sender" up
 ifconfig "$v6_peer" up
-ifconfig "$v6_sender" inet6 -ifdisabled
+ifconfig "$v6_sender" inet6 -ifdisabled -dad
 ifconfig "$v6_sender" inet6 fd42:6b69:7465::1/64 alias
 local_ipv6_probe open
 
@@ -334,9 +344,9 @@ grep -q 'block return out quick on ! utun' <<<"$(block_rules)" || fail "the kill
 if grep -q '^pass' <<<"$(anchor_rules; block_rules)"; then fail "the kill switch has a pass rule"; fi
 drop_routes
 assert_blocked "kill switch on, relay gone"
-before_v6=$(blocked_packets udp)
+before_v6=$(blocked_packets udp inet6)
 local_ipv6_probe "blocked by Kite after relay loss"
-[ "$(blocked_packets udp)" -gt "$before_v6" ] || fail "pf matched no IPv6 probe with the kill switch on"
+[ "$(blocked_packets udp inet6)" -gt "$before_v6" ] || fail "pf matched no IPv6 probe with the kill switch on"
 echo "kill switch: nothing gets out while the relay is gone"
 kite disconnect
 assert_clean "after disconnect with the kill switch"
@@ -348,7 +358,10 @@ start_relay relay2
 pair relay2
 
 # A firewall the user switched on stays on, with its own rules intact.
-if [ "$PF_BEFORE" != Enabled ]; then pfctl -e >/dev/null 2>&1 || true; fi
+if [ "$PF_BEFORE" != Enabled ]; then
+  pf_enabled_for_test=true
+  pfctl -e >/dev/null 2>&1
+fi
 pfctl -a com.apple/zzz-kite-test -f - <<RULES
 block drop out quick inet proto tcp from any to 192.0.2.1 port 80
 block drop out quick on $v6_sender inet6 proto udp from any to ff02::114 port 54321
@@ -364,7 +377,10 @@ wait_for "the tunnel to be removed" gone
 [ "$(pf_status)" = Enabled ] || fail "kite switched off a firewall that was on"
 [ "$(independent_rules)" = "$rules_before" ] || fail "disconnect changed the independent anchor"
 local_ipv6_probe "blocked by the independent anchor after disconnect"
-if [ "$PF_BEFORE" != Enabled ]; then pfctl -d >/dev/null 2>&1 || true; fi
+if "$pf_enabled_for_test"; then
+  pfctl -d >/dev/null 2>&1
+  pf_enabled_for_test=false
+fi
 wait_for "names to resolve again" resolves
 echo "pf stays on when it was on"
 
