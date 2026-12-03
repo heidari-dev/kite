@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -19,6 +20,7 @@ import (
 )
 
 type localBind struct {
+	mu     sync.Mutex
 	socket *net.UDPConn
 }
 
@@ -27,7 +29,9 @@ func (b *localBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	b.mu.Lock()
 	b.socket = socket
+	b.mu.Unlock()
 	receive := func(packets [][]byte, sizes []int, endpoints []conn.Endpoint) (int, error) {
 		n, addr, err := socket.ReadFromUDPAddrPort(packets[0])
 		if err != nil {
@@ -41,6 +45,8 @@ func (b *localBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 }
 
 func (b *localBind) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.socket == nil {
 		return nil
 	}
@@ -50,15 +56,21 @@ func (b *localBind) Close() error {
 }
 
 func (*localBind) SetMark(uint32) error { return nil }
-func (*localBind) BatchSize() int { return 1 }
+func (*localBind) BatchSize() int       { return 1 }
 func (*localBind) ParseEndpoint(address string) (conn.Endpoint, error) {
 	return (&conn.StdNetBind{}).ParseEndpoint(address)
 }
 
 func (b *localBind) Send(packets [][]byte, endpoint conn.Endpoint) error {
 	address := endpoint.(*conn.StdNetEndpoint).AddrPort
+	b.mu.Lock()
+	socket := b.socket
+	b.mu.Unlock()
+	if socket == nil {
+		return net.ErrClosed
+	}
 	for _, packet := range packets {
-		if _, err := b.socket.WriteToUDPAddrPort(packet, address); err != nil {
+		if _, err := socket.WriteToUDPAddrPort(packet, address); err != nil {
 			return err
 		}
 	}

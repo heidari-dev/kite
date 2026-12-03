@@ -23,7 +23,8 @@ jobs:
           cp scripts/macos-wireguard-peer.go "$RUNNER_TEMP/main.go"
           cd "$RUNNER_TEMP"
           go mod init example.test/kite-wireguard
-          go get golang.zx2c4.com/wireguard/tun/netstack@v0.0.0-20250521234502-f333402bd9cb
+          go mod edit -require=golang.zx2c4.com/wireguard@v0.0.0-20250521234502-f333402bd9cb
+          go mod tidy
           go build -o wireguard-peer main.go
       - name: Test WireGuard through Full mode
         run: sudo bash scripts/tun-wireguard-macos.sh target/debug/kite target/debug/examples/relay-dev "$RUNNER_TEMP/wireguard-peer"
