@@ -35,6 +35,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FakeVpn -and (Get-NetAdapter -Name kite-test-peer -IncludeHidden -ErrorAction SilentlyContinue)) {
+    throw 'test adapter kite-test-peer already exists'
+}
 $Kite = (Resolve-Path $Kite).Path
 $RelayDev = (Resolve-Path $RelayDev).Path
 
@@ -137,6 +140,18 @@ function Reach-IPv6 {
 }
 function Reach-Dns {
     [bool](Resolve-DnsName -Name example.com -Server 8.8.8.8 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)
+}
+function Reach-LocalIPv6 {
+    $udp = [Net.Sockets.UdpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)
+    try {
+        $udp.Client.ReceiveTimeout = 1500
+        $udp.Connect([Net.IPAddress]::Parse('fd42:192::2'), 4192)
+        $nonce = [guid]::NewGuid().ToByteArray()
+        $null = $udp.Send($nonce, $nonce.Length)
+        $sender = [Net.IPEndPoint]::new([Net.IPAddress]::IPv6Any, 0)
+        $reply = $udp.Receive([ref]$sender)
+        [Convert]::ToBase64String($reply) -eq [Convert]::ToBase64String($nonce)
+    } catch [Net.Sockets.SocketException] { $false } finally { $udp.Dispose() }
 }
 # As if the adapter were gone: the routes of the tunnel off, the rest of the tunnel as it was.
 function Drop-TunnelRoutes {
@@ -245,26 +260,42 @@ try {
     # Kite loses its routes, and Kite's disconnect must leave the other firewall intact.
     $externalBlock = "kite-smoke-external-$([guid]::NewGuid())"
     $hasIPv6 = Reach-IPv6
+    if ($FakeVpn) {
+        $peer = Start-Logged (Resolve-Path $FakeVpn).Path @((Join-Path (Split-Path $Kite) 'wintun.dll'), '--ipv6-peer') 'ipv6-peer'
+        Wait-For 'local IPv6 adapter' { Get-NetAdapter -Name kite-test-peer -ErrorAction SilentlyContinue }
+        New-NetIPAddress -InterfaceAlias kite-test-peer -IPAddress 'fd42:192::1' -PrefixLength 64 -PolicyStore ActiveStore | Out-Null
+        Wait-For 'local IPv6 UDP response before blocking' { Reach-LocalIPv6 }
+        Write-Host 'local IPv6 peer answered before blocking'
+    }
     try {
         New-NetFirewallRule -Name $externalBlock -DisplayName $externalBlock -Direction Outbound `
-            -Action Block -RemoteAddress '1.1.1.1','8.8.8.8','2606:4700:4700::1111' -ErrorAction Stop | Out-Null
+            -Action Block -RemoteAddress '1.1.1.1','8.8.8.8','2606:4700:4700::1111','fd42:192::2' -ErrorAction Stop | Out-Null
         Assert-Blocked 'external firewall, Kite idle'
+        if ($FakeVpn -and (Reach-LocalIPv6)) { Fail 'local IPv6 escaped the independent block while idle' }
         if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall with Kite idle' }
         Kite @('connect', '--tcp', $relay, '--tun')
         Assert-Up $false
+        if ($FakeVpn -and (Reach-LocalIPv6)) { Fail 'local IPv6 escaped the independent block while connected' }
         Drop-TunnelRoutes
         Assert-Blocked 'external firewall, Kite routes gone'
+        if ($FakeVpn -and (Reach-LocalIPv6)) { Fail 'local IPv6 escaped the independent block after route loss' }
         if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall after route loss' }
         Kite @('disconnect')
         Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
         Assert-Clean 'after disconnect with external firewall'
         Assert-Blocked 'external firewall after Kite disconnect'
+        if ($FakeVpn -and (Reach-LocalIPv6)) { Fail 'local IPv6 escaped the independent block after disconnect' }
         if ($hasIPv6 -and (Reach-IPv6)) { Fail 'IPv6 escaped the external firewall after disconnect' }
     } finally {
         Remove-NetFirewallRule -Name $externalBlock -ErrorAction SilentlyContinue
     }
     Assert-Open 'after external firewall removal'
-    if (-not $hasIPv6) { Write-Host 'external firewall: IPv6 probe skipped, no working baseline' }
+    if ($FakeVpn) {
+        Wait-For 'local IPv6 UDP response after rule removal' { Reach-LocalIPv6 }
+        Write-Host 'local IPv6 block held while idle, connected, after route loss and after disconnect; echo restored'
+        Stop-Process -Id $peer.Id -Force
+    }
+    if (-not $hasIPv6) { Write-Host 'external firewall: public IPv6 probe skipped, no working baseline' }
 
     # The kill switch: the phone goes away, the tunnel's routes go too, and nothing may leave.
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
