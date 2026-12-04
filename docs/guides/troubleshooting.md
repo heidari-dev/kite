@@ -40,8 +40,9 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 
 ## Pairing fails
 
-- **The code is wrong or expired.** Codes last two minutes. Tap Pair a computer again and start over.
-  After five wrong tries the phone refuses pairing for a minute.
+- **The code is wrong or expired.** Codes last two minutes. Reopen pairing with
+  **Computers > Add computer** on Android or **Pair a computer** on iPhone. After five wrong tries
+  the phone refuses pairing for a minute.
 - **The code does not match even though you typed it right.** Something may be sitting between the
   two devices. Stop, move to a network you trust, or use a USB cable.
 - **The fingerprints differ.** Tap Don't allow. Another device reached the phone first.

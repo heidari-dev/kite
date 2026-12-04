@@ -262,14 +262,14 @@ pub fn setup(v: &View, link: Link, serial: Option<&str>, wifi_error: &str) -> Op
                 text: if paired {
                     "This computer is paired with the phone."
                 } else {
-                    "Approve on the phone and enter its 6-digit code here."
+                    "On Android, tap Computers > Add computer. On iPhone, tap Pair a computer. Then pair here."
                 }
                 .into(),
                 done: paired,
             },
             Step {
                 title: "Connect",
-                text: "Press the kite to connect.".into(),
+                text: "Click Connect after pairing.".into(),
                 done: false,
             },
         ],

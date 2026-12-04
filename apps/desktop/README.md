@@ -37,8 +37,9 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the service is not
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
-administrator. Choose Pair a phone and approve Windows consent. A separate Kite pairing window
-shows the fingerprint and takes the code. The settings file is `%APPDATA%\kite\desktop.json`.
+administrator. Open pairing on the phone first. Then choose Pair a phone on the computer and
+approve Windows consent. A separate Kite pairing window shows the fingerprint and takes the code.
+If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
 `ksni` is only for Linux). Windows 11 puts a new icon in the overflow flyout of the taskbar; drag
@@ -47,7 +48,7 @@ Reduced motion ("Animation effects" off) and text scaling ("Make text bigger") a
 
 ## Look and feel
 
-Press the kite to connect or disconnect. A clear sky shows an active connection and a grey sky shows
+Use the Connect or Disconnect button. A clear sky shows an active connection and a grey sky shows
 that the connection is down. The clouds drift on the same timer as the kite. With the window hidden
 or minimized, both pause and resume from where they were. Reduced motion keeps the sky still.
 
