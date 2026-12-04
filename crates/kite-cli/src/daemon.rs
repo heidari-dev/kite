@@ -840,7 +840,10 @@ mod tests {
                     pairing.open();
                 }
                 let (stream, _) = listener.accept().await.unwrap();
-                assert!(pair::accept(stream, &key, &pairing).await.is_err());
+                assert!(pair::accept(stream, &key, &pairing)
+                    .await
+                    .unwrap()
+                    .is_none());
                 assert!(pairing.request().is_none());
             }
         });
@@ -948,7 +951,9 @@ mod tests {
             while let Ok((stream, _)) = relay.accept().await {
                 let (phone, pairing) = (phone.clone(), pairing.clone());
                 tokio::spawn(async move {
-                    let s = kite_relay::pair::accept(stream, &phone, &pairing).await?;
+                    let Some(s) = kite_relay::pair::accept(stream, &phone, &pairing).await? else {
+                        return Ok(());
+                    };
                     kite_relay::pair::serve(s, kite_relay::Config::default(), &pairing).await
                 });
             }

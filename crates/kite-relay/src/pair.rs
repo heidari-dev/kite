@@ -390,9 +390,9 @@ pub fn fingerprint(key: &[u8; KEY_LEN]) -> Option<String> {
     )
 }
 
-/// Phone side: runs the handshake, pairs an unknown computer if allowed, and returns the session
-/// to pass to [`crate::serve`]. An unknown computer that may not pair gets an error.
-pub async fn accept<T>(io: T, key: &StaticKey, pairing: &Pairing) -> io::Result<Session<T>>
+/// Phone side: runs the handshake and returns a session for a tunnel, or `None` after handling a
+/// discovery probe or pairing. An unknown computer that may not pair gets an error.
+pub async fn accept<T>(io: T, key: &StaticKey, pairing: &Pairing) -> io::Result<Option<Session<T>>>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
@@ -404,7 +404,7 @@ pub async fn accept_android_usb<T>(
     io: T,
     key: &StaticKey,
     pairing: &Pairing,
-) -> io::Result<Session<T>>
+) -> io::Result<Option<Session<T>>>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
@@ -416,7 +416,7 @@ async fn accept_on<T>(
     key: &StaticKey,
     pairing: &Pairing,
     usb: bool,
-) -> io::Result<Session<T>>
+) -> io::Result<Option<Session<T>>>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
@@ -428,12 +428,12 @@ where
             PROBE_READY
         };
         send(&mut s, &[response]).await?;
-        return Err(io::Error::other("discovery completed without a tunnel"));
+        return Ok(None);
     }
     let display = usb && peer.purpose == Purpose::UsbDisplay;
     if !display && pairing.knows(&peer.key) {
         send(&mut s, &[OK]).await?;
-        return Ok(s);
+        return Ok(Some(s));
     }
     let mut slot = match pairing.begin(display) {
         Ok(slot) => slot,
@@ -461,7 +461,7 @@ where
         }
         slot.store(peer.key)?;
         send(&mut s, &[OK]).await?;
-        return Ok(s);
+        return Ok(None);
     }
     let left = slot.expires.saturating_duration_since(Instant::now());
     // The code stays hidden until the user has allowed this computer, so one that reaches the
@@ -498,7 +498,7 @@ where
     // Stored only once OK is out, so a failed send cannot leave the phone half paired.
     send(&mut s, &[OK]).await?;
     slot.store(peer.key)?;
-    Ok(s)
+    Ok(None)
 }
 
 async fn receive_usb_consent<T>(s: &mut Session<T>, slot: &Slot<'_>) -> io::Result<()>
@@ -858,7 +858,7 @@ mod tests {
                 accept_android_usb(android, &phone, &pairing)
             );
             assert_eq!(reply.unwrap(), available);
-            assert!(tunnel.is_err());
+            assert!(tunnel.unwrap().is_none());
             assert!(pairing.usb_request().is_none());
             {
                 let state = pairing.lock();
@@ -892,11 +892,7 @@ mod tests {
         let task = {
             let pairing = pairing.clone();
             let phone = phone.clone();
-            tokio::spawn(async move {
-                accept_android_usb(android, &phone, &pairing)
-                    .await
-                    .map(drop)
-            })
+            tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
         };
         let attempt = start_usb_display(desktop, &computer).await.unwrap();
         let (_, code) = attempt.displayed_code().unwrap();
@@ -909,7 +905,7 @@ mod tests {
             .confirm_display(Instant::now() + CODE_LIFETIME)
             .await
             .unwrap();
-        task.await.unwrap().unwrap();
+        assert!(task.await.unwrap().unwrap().is_none());
         assert_eq!(paired, phone.public().unwrap());
         assert_eq!(pairing.peers(), vec![peer]);
     }
@@ -1030,7 +1026,7 @@ mod tests {
             let (near, far) = duplex(64 * 1024);
             let (key, p) = (pk.clone(), pairing.clone());
             let task = tokio::spawn(async move {
-                let s = accept(far, &key, &p).await?;
+                let s = accept(far, &key, &p).await?.expect("paired tunnel");
                 serve(s, crate::Config::default(), &p).await
             });
             let session = connect(near, ck, &[pk.public().unwrap()]).await.unwrap();
