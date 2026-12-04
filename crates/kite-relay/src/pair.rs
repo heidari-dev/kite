@@ -607,7 +607,8 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         assert!(task.await.unwrap().is_err());
         let (io, task) = phone(&pairing, &pk);
-        assert!(connect(io, &stranger, &[phone_key]).await.is_err());
+        let error = connect(io, &stranger, &[phone_key]).await.unwrap_err();
+        assert_eq!(error.to_string(), "the phone refused this computer");
         assert!(task.await.unwrap().is_err());
         assert_eq!(pairing.peers().len(), 1);
 
@@ -616,6 +617,9 @@ mod tests {
         let (io, task) = phone(&pairing, &pk);
         let attempt = start(io, &stranger).await.unwrap();
         attempt.finish(&allow(&pairing).await).await.unwrap();
+        task.await.unwrap().unwrap();
+        let (io, task) = phone(&pairing, &pk);
+        connect(io, &stranger, &[phone_key]).await.unwrap();
         task.await.unwrap().unwrap();
         assert_eq!(pairing.peers().len(), 2);
         assert!(pairing.remove(&stranger.public().unwrap()));

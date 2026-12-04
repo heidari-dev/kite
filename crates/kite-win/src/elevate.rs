@@ -14,6 +14,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+pub const PAIRED_EXIT_CODE: u32 = 0x4B495445;
+
 fn program_files() -> io::Result<PathBuf> {
     let mut path = null_mut();
     // SAFETY: the folder ID and writable output pointer are valid. The shell owns allocation.
@@ -45,8 +47,9 @@ fn installed_desktop(base: &Path, current: &Path) -> io::Result<PathBuf> {
 }
 
 /// Opens Windows consent for the installed desktop executable and waits for its dialog to close.
+/// Returns true only if the dialog reports a completed pairing.
 /// Call on a worker thread. Arguments must already be validated by the caller.
-pub fn run_installed_pairing(args: &str) -> io::Result<()> {
+pub fn run_installed_pairing(args: &str) -> io::Result<bool> {
     let exe = installed_desktop(&program_files()?, &std::env::current_exe()?).map_err(|_| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -106,8 +109,8 @@ pub fn run_installed_pairing(args: &str) -> io::Result<()> {
         // SAFETY: the process has terminated and the output is a writable u32.
         if unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) } == 0 {
             Err(io::Error::last_os_error())
-        } else if exit_code == 0 {
-            Ok(())
+        } else if exit_code == 0 || exit_code == PAIRED_EXIT_CODE {
+            Ok(exit_code == PAIRED_EXIT_CODE)
         } else {
             Err(io::Error::other(
                 "The pairing window could not complete its startup",

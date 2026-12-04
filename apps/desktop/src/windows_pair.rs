@@ -4,6 +4,7 @@ use crate::daemon::{call, CallError};
 use crate::ui::{AppWindow, PairWindow};
 use crate::worker::{Cmd, COMMAND_WAIT, NO_FINGERPRINT};
 use kite_ipc::{Request, Transport, DEFAULT_SOCKET};
+use kite_win::elevate::{run_installed_pairing, PAIRED_EXIT_CODE};
 use slint::{ComponentHandle, PlatformError};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -65,31 +66,53 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) {
         let Some(transport) = crate::with_state(|state| crate::transport(state, false)) else {
             return;
         };
-        let Some(args) = arguments(&transport) else {
-            ui.set_pair_elevation_note("Check the selected phone address and try again.".into());
-            return;
-        };
-
-        ui.set_pair_elevation_note("".into());
-        ui.set_pair_elevating(true);
-        let (handle, cmds) = (ui.as_weak(), cmds.clone());
-        let started = std::thread::Builder::new()
-            .name("kite-consent".into())
-            .spawn(move || {
-                let result = kite_win::elevate::run_installed_pairing(&args);
-                let _ = handle.upgrade_in_event_loop(move |ui| {
-                    ui.set_pair_elevating(false);
-                    if let Err(error) = result {
-                        ui.set_pair_elevation_note(error.to_string().into());
-                    }
-                    let _ = cmds.send(Cmd::Refresh);
-                });
-            });
-        if started.is_err() {
-            ui.set_pair_elevating(false);
-            ui.set_pair_elevation_note("Could not open the pairing window.".into());
-        }
+        start(&ui, &cmds, &transport, None);
     });
+}
+
+pub fn recover(ui: &AppWindow, cmds: &UnboundedSender<Cmd>, request: Request) {
+    if let Request::Connect { transport, .. } = &request {
+        start(ui, cmds, transport, Some(request.clone()));
+    }
+}
+
+fn start(
+    ui: &AppWindow,
+    cmds: &UnboundedSender<Cmd>,
+    transport: &Transport,
+    retry: Option<Request>,
+) {
+    if ui.get_pair_elevating() {
+        return;
+    }
+    let Some(args) = arguments(transport) else {
+        ui.set_pair_elevation_note("Check the selected phone address and try again.".into());
+        return;
+    };
+    ui.set_pair_elevation_note("".into());
+    ui.set_pair_elevating(true);
+    let (handle, cmds) = (ui.as_weak(), cmds.clone());
+    let started = std::thread::Builder::new()
+        .name("kite-consent".into())
+        .spawn(move || {
+            let result = run_installed_pairing(&args);
+            let _ = handle.upgrade_in_event_loop(move |ui| {
+                ui.set_pair_elevating(false);
+                let cmd = match result {
+                    Ok(true) => retry.map_or(Cmd::Refresh, Cmd::RetryConnect),
+                    Ok(false) => Cmd::Refresh,
+                    Err(error) => {
+                        ui.set_pair_elevation_note(error.to_string().into());
+                        Cmd::Refresh
+                    }
+                };
+                let _ = cmds.send(cmd);
+            });
+        });
+    if started.is_err() {
+        ui.set_pair_elevating(false);
+        ui.set_pair_elevation_note("Could not open the pairing window.".into());
+    }
 }
 
 pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
@@ -167,7 +190,11 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
         })
         .map_err(|error| PlatformError::Other(error.to_string()))?;
 
-    ui.run()
+    ui.run()?;
+    if ui.get_finished() {
+        std::process::exit(PAIRED_EXIT_CODE as i32);
+    }
+    Ok(())
 }
 
 async fn exchange(
@@ -264,6 +291,26 @@ mod tests {
             })
             .await,
             Err("Administrator required".into())
+        );
+        assert!(seen.try_recv().is_ok());
+        assert!(seen.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn closing_the_code_window_does_not_confirm_pairing() {
+        let start = Response {
+            fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
+            ..Response::ok()
+        };
+        let (path, mut seen) = fake("pair-closed", vec![start.line()]);
+        let (tx, rx) = channel(1);
+        assert_eq!(
+            exchange(&path, Transport::Usb { serial: None }, rx, move |_| {
+                drop(tx);
+                true
+            })
+            .await,
+            Ok(false)
         );
         assert!(seen.try_recv().is_ok());
         assert!(seen.try_recv().is_err());
