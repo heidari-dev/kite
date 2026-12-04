@@ -10,7 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -85,6 +89,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     init {
         clipChildren = false
+        setWillNotDraw(false)
         // The status text beside it says the same, so a screen reader skips the picture.
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         LayoutInflater.from(context).inflate(R.layout.view_kite, this, true)
@@ -126,6 +131,35 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     private var scrolledAway = false
     private var wasActive = false
     private val rect = Rect()
+    private val scenePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var cloudPhase = 0.26f
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        val flying = state == State.CONNECTED
+        scenePaint.color = when {
+            night -> Color.rgb(27, 44, 71)
+            flying -> Color.rgb(169, 214, 249)
+            else -> Color.rgb(210, 221, 228)
+        }
+        canvas.drawRoundRect(0f, 0f, w, h, w * .07f, w * .07f, scenePaint)
+        scenePaint.color = if (night) Color.rgb(48, 73, 60) else Color.rgb(149, 175, 127)
+        canvas.drawRoundRect(0f, h * .77f, w, h, w * .06f, w * .06f, scenePaint)
+        scenePaint.color = Color.argb(if (night) 45 else 135, 255, 255, 255)
+        drawCloud(canvas, cloudPhase, h * .21f, w)
+        drawCloud(canvas, (cloudPhase + .53f) % 1f, h * .43f, w * .77f)
+    }
+
+    private fun drawCloud(canvas: Canvas, phase: Float, y: Float, scale: Float) {
+        val extent = scale * .24f
+        val x = (width + extent) * phase - extent
+        canvas.drawOval(x, y, x + extent, y + scale * .062f, scenePaint)
+        canvas.drawOval(x + extent * .29f, y - scale * .028f, x + extent * .76f, y + scale * .047f, scenePaint)
+    }
 
     private val active get() = started && screenOn && isAttachedToWindow && !covered && !scrolledAway
 
@@ -176,6 +210,10 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         val dt = if (lastFrame == 0L) M.FRAME_MS else (nanos - lastFrame) / 1_000_000f
         if (dt >= M.FRAME_MS - 3f) {
             lastFrame = nanos
+            if (state == State.CONNECTED) {
+                cloudPhase = (cloudPhase + dt / 24000f) % 1f
+                invalidate()
+            }
             val ease = rateGoal - rateNow
             if (ease != 0f) {
                 rateNow += ease * min(1f, dt / M.RATE_EASE_MS)
@@ -255,6 +293,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     /** What the link is doing now. The last call wins; the same target twice does nothing. */
     fun setTarget(target: State) {
+        val previous = state
         when (target) {
             State.CONNECTED -> go(Event.READY)
             State.CONNECTING -> {
@@ -265,6 +304,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             State.ERROR -> go(Event.FAIL)
             State.DROPPED -> go(Event.LOST)
         }
+        if (state != previous) invalidate()
     }
 
     override fun onAttachedToWindow() {
@@ -386,6 +426,8 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         cancelAnimations()
         unschedule()
         if (state == State.DROPPED) state = State.DISCONNECTED
+        if (reduced) cloudPhase = .26f
+        invalidate()
         if (px > 0f) {
             showLayers(state)
             art.alpha = 1f

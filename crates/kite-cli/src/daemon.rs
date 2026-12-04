@@ -12,7 +12,9 @@ use crate::auto::{self, Last};
 use crate::session::{self, Params, Shared};
 use crate::store::{hex, Store};
 use crate::Transport;
-use kite_ipc::{read_line, Device, Mode, Request, Response, State, Stats, Status, MAX_REQUEST};
+use kite_ipc::{
+    read_line, Device, DisplayPairing, Mode, Request, Response, State, Stats, Status, MAX_REQUEST,
+};
 use kite_relay::pair::{self, PairAttempt};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -135,10 +137,7 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
         let response = match Request::parse(&line) {
             Ok(req) => {
                 log(&req);
-                let privileged = matches!(
-                    req,
-                    Request::PairStart { .. } | Request::Pair { .. } | Request::RemovePeer { .. }
-                );
+                let privileged = changes_trust(&req);
                 let admin = privileged && admin();
                 timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
                     .await
@@ -151,6 +150,17 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
             _ => return,
         }
     }
+}
+
+fn changes_trust(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::PairStart { .. }
+            | Request::Pair { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayAnswer { .. }
+            | Request::RemovePeer { .. }
+    )
 }
 
 /// Requests that change something go to the system log, without keys, codes, addresses or the
@@ -176,6 +186,8 @@ fn log(req: &Request) {
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
+        Request::PairDisplayStart { .. } => "pair_display_start".into(),
+        Request::PairDisplayAnswer { .. } => "pair_display_answer".into(),
         Request::RemovePeer { .. } => "remove_peer".into(),
         _ => return,
     };
@@ -241,12 +253,7 @@ impl Daemon {
     }
 
     async fn handle(&self, req: Request, admin: bool) -> Response {
-        if !admin
-            && matches!(
-                req,
-                Request::PairStart { .. } | Request::Pair { .. } | Request::RemovePeer { .. }
-            )
-        {
+        if !admin && changes_trust(&req) {
             return Response::err(if cfg!(windows) {
                 "changing the paired phones needs an administrator; run this from an administrator prompt"
             } else {
@@ -292,7 +299,13 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
-            Request::PairStart { transport } => self.pair_start(transport.into()).await,
+            Request::PairStart { transport } => self.pair_start(transport.into(), false).await,
+            Request::PairDisplayStart { serial } => {
+                self.pair_start(Transport::Usb(serial), true).await
+            }
+            Request::PairDisplayAnswer { attempt, allow } => {
+                self.pair_display_answer(attempt, allow).await
+            }
             Request::Pair { code } => self.pair(&code).await,
             Request::Peers {} => match self.store.phones() {
                 Ok(phones) => peers(phones.iter().map(|k| hex(k)).collect()),
@@ -534,7 +547,7 @@ impl Daemon {
         Response::ok()
     }
 
-    async fn pair_start(&self, transport: Transport) -> Response {
+    async fn pair_start(&self, transport: Transport, display: bool) -> Response {
         {
             let mut inner = self.inner();
             if inner.closing {
@@ -553,11 +566,12 @@ impl Daemon {
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
-            let attempt = pair::start(
-                crate::dial(&transport, false, &self.store.adb_key_path()).await?,
-                &key,
-            )
-            .await?;
+            let stream = crate::dial(&transport, false, &self.store.adb_key_path()).await?;
+            let attempt = if display {
+                pair::start_usb_display(stream, &key).await?
+            } else {
+                pair::start(stream, &key).await?
+            };
             Ok((attempt, name))
         })
         .await
@@ -570,10 +584,14 @@ impl Daemon {
         let mut inner = self.inner();
         match attempt {
             Ok((attempt, name)) => {
+                let display_pairing = attempt
+                    .displayed_code()
+                    .map(|(attempt, code)| DisplayPairing { attempt, code });
                 inner.pairing =
                     Pairing::Waiting(Box::new(attempt), Instant::now() + pair::CODE_LIFETIME);
                 Response {
                     fingerprint: Some(name),
+                    display_pairing,
                     ..Response::ok()
                 }
             }
@@ -588,7 +606,8 @@ impl Daemon {
     async fn pair(&self, code: &str) -> Response {
         let attempt = {
             let mut inner = self.inner();
-            if !matches!(inner.pairing, Pairing::Waiting(..)) {
+            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id().is_none())
+            {
                 return Response::err("no pairing is waiting for a code; start one first");
             }
             match std::mem::take(&mut inner.pairing) {
@@ -596,7 +615,42 @@ impl Daemon {
                 _ => return Response::err("the pairing expired; start a new one"),
             }
         };
-        match attempt.finish(code).await {
+        self.store_pair_result(attempt.finish(code).await)
+    }
+
+    async fn pair_display_answer(&self, id: u64, allow: bool) -> Response {
+        let (attempt, deadline) = {
+            let mut inner = self.inner();
+            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id() == Some(id))
+            {
+                return Response::err(
+                    "This pairing has ended. Close this window and click Connect again.",
+                );
+            }
+            let Pairing::Waiting(attempt, deadline) = std::mem::take(&mut inner.pairing) else {
+                return Response::err("No USB pairing is in progress.");
+            };
+            if !allow {
+                return Response::ok();
+            }
+            if Instant::now() >= deadline {
+                return Response::err(
+                    "The code expired. Close this window and click Connect again.",
+                );
+            }
+            inner.pairing = Pairing::Starting;
+            (attempt, deadline)
+        };
+        // Leave time to clear the in-flight marker before the IPC request times out.
+        let deadline = deadline.min(Instant::now() + PAIR_START_TIMEOUT);
+        let result = attempt.confirm_display(deadline).await;
+        let response = self.store_pair_result(result);
+        self.inner().pairing = Pairing::None;
+        response
+    }
+
+    fn store_pair_result(&self, result: io::Result<[u8; 32]>) -> Response {
+        match result {
             Ok(phone) => match self.store.add_phone(phone) {
                 Ok(()) => peers(vec![hex(&phone)]),
                 Err(e) => Response::err(e.to_string()),

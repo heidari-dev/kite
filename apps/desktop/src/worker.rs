@@ -261,7 +261,9 @@ pub async fn run(
 fn pairing_refused(message: &str) -> bool {
     matches!(
         message,
-        "the phone refused this computer" | "the phone does not know this computer; run kite pair"
+        "the phone refused this computer"
+            | "the phone is not paired with this computer"
+            | "the phone does not know this computer; run kite pair"
     )
 }
 

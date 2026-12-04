@@ -74,7 +74,17 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) {
                 }
                 return None;
             }
-            crate::transport(state, false).map(|transport| (transport, None))
+            crate::transport(state, false).map(|transport| {
+                let retry = (ui.get_main_pair() && matches!(transport, Transport::Usb { .. }))
+                    .then(|| Request::Connect {
+                        transport: transport.clone(),
+                        mode: state.settings.mode,
+                        kill_switch: state.settings.kill_switch
+                            && state.settings.mode == kite_ipc::Mode::Tun,
+                        listen: None,
+                    });
+                (transport, retry)
+            })
         });
         if let Some((transport, retry)) = target {
             start(&ui, &commands, &transport, retry);
@@ -114,11 +124,27 @@ fn start(
                 ui.set_pair_elevating(false);
                 let cmd = match result {
                     Ok(true) => {
-                        let retry = retry.filter(|request| {
-                            crate::with_state(|s| s.view.recovery_request() == Some(request))
-                        });
-                        if let Some(request) = retry {
-                            if cmds.send(Cmd::RetryConnect(request)).is_ok() {
+                        if let Some(request @ Request::Connect { .. }) = retry {
+                            let command = crate::with_state(|s| {
+                                if s.view.recovery_request() == Some(&request) {
+                                    return Cmd::RetryConnect(request);
+                                }
+                                let Request::Connect {
+                                    transport,
+                                    mode,
+                                    kill_switch,
+                                    ..
+                                } = request
+                                else {
+                                    unreachable!()
+                                };
+                                Cmd::Connect {
+                                    transport,
+                                    mode,
+                                    kill_switch,
+                                }
+                            });
+                            if cmds.send(command).is_ok() {
                                 crate::with_state(|s| {
                                     s.action_pending = Some(crate::Action::Connect)
                                 });
@@ -203,21 +229,51 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
         .spawn(move || {
             // The helper always uses the service pipe, including in debug builds.
             let socket = Path::new(DEFAULT_SOCKET);
-            let result = rt.block_on(exchange(socket, transport, code_rx, |fingerprint| {
-                handle
-                    .upgrade_in_event_loop(move |ui| {
-                        ui.set_message("".into());
-                        ui.set_fingerprint(fingerprint.into());
-                    })
-                    .is_ok()
-            }));
+            let display = match &transport {
+                Transport::Usb { serial } => Some(serial.clone()),
+                _ => None,
+            };
+            let usb = display.is_some();
+            let result = if let Some(serial) = display {
+                rt.block_on(exchange_display(
+                    socket,
+                    serial,
+                    code_rx,
+                    |code, is_display| {
+                        handle
+                            .upgrade_in_event_loop(move |ui| {
+                                if is_display {
+                                    ui.set_message("Enter this code in Kite on your phone.".into());
+                                    ui.set_display_code(code.into());
+                                } else {
+                                    ui.set_message("".into());
+                                    ui.set_fingerprint(code.into());
+                                }
+                            })
+                            .is_ok()
+                    },
+                ))
+            } else {
+                rt.block_on(exchange(socket, transport, code_rx, |fingerprint| {
+                    handle
+                        .upgrade_in_event_loop(move |ui| {
+                            ui.set_message("".into());
+                            ui.set_fingerprint(fingerprint.into());
+                        })
+                        .is_ok()
+                }))
+            };
             let _ = handle.upgrade_in_event_loop(move |ui| {
                 ui.set_pending(false);
                 ui.set_fingerprint("".into());
+                ui.set_display_code("".into());
                 match result {
                     Ok(true) => {
                         ui.set_finished(true);
                         ui.set_message("Phone paired.".into());
+                        if usb {
+                            let _ = slint::quit_event_loop();
+                        }
                     }
                     Ok(false) => {}
                     Err(error) => ui.set_message(error.into()),
@@ -248,16 +304,54 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
     Ok(())
 }
 
+async fn exchange_display(
+    socket: &Path,
+    serial: Option<String>,
+    mut codes: Receiver<String>,
+    show_code: impl FnOnce(String, bool) -> bool,
+) -> Result<bool, String> {
+    let reply = call(socket, &Request::PairDisplayStart { serial }, COMMAND_WAIT)
+        .await
+        .map_err(message)?;
+    let Some(pairing) = reply.display_pairing else {
+        return exchange_legacy_code(socket, reply.fingerprint, codes, |fingerprint| {
+            show_code(fingerprint, false)
+        })
+        .await;
+    };
+    let proceed = show_code(pairing.code, true)
+        && matches!(
+            tokio::time::timeout(Duration::from_secs(120), codes.recv()).await,
+            Ok(Some(_))
+        );
+    let request = Request::PairDisplayAnswer {
+        attempt: pairing.attempt,
+        allow: proceed,
+    };
+    let reply = call(socket, &request, Duration::from_secs(125))
+        .await
+        .map_err(message)?;
+    Ok(proceed && reply.peers.is_some_and(|peers| !peers.is_empty()))
+}
+
 async fn exchange(
     socket: &Path,
     transport: Transport,
-    mut codes: Receiver<String>,
+    codes: Receiver<String>,
     show_fingerprint: impl FnOnce(String) -> bool,
 ) -> Result<bool, String> {
     let start = Request::PairStart { transport };
     let reply = call(socket, &start, COMMAND_WAIT).await.map_err(message)?;
-    let fingerprint = reply
-        .fingerprint
+    exchange_legacy_code(socket, reply.fingerprint, codes, show_fingerprint).await
+}
+
+async fn exchange_legacy_code(
+    socket: &Path,
+    fingerprint: Option<String>,
+    mut codes: Receiver<String>,
+    show_fingerprint: impl FnOnce(String) -> bool,
+) -> Result<bool, String> {
+    let fingerprint = fingerprint
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| NO_FINGERPRINT.to_string())?;
     if !show_fingerprint(fingerprint) {

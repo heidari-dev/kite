@@ -712,7 +712,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             if recovery {
                 "Pair again"
             } else if pair_next {
-                "Pair a phone"
+                "Connect"
             } else {
                 card.label
             }

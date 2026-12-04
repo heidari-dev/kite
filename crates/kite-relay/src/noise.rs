@@ -88,6 +88,7 @@ pub struct Peer {
     pub key: [u8; KEY_LEN],
     /// Noise handshake hash. Both ends hold the same value only if nobody sits in between.
     pub hash: [u8; 32],
+    pub(crate) usb_display_pairing: bool,
 }
 
 /// Runs the handshake as initiator (the computer). `verify` sees the responder's static key
@@ -97,7 +98,7 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
     F: FnOnce(&[u8; KEY_LEN]) -> bool,
 {
-    timed(handshake(io, key, Some(verify))).await
+    timed(handshake(io, key, Some(verify), false)).await
 }
 
 /// Runs the handshake as responder (the phone). The caller decides what to do with the
@@ -106,7 +107,22 @@ pub async fn accept<T>(io: T, key: &StaticKey) -> io::Result<(Session<T>, Peer)>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    timed(handshake(io, key, None::<fn(&[u8; KEY_LEN]) -> bool>)).await
+    timed(handshake(
+        io,
+        key,
+        None::<fn(&[u8; KEY_LEN]) -> bool>,
+        false,
+    ))
+    .await
+}
+
+const USB_DISPLAY_PAIRING: &[u8] = b"kite usb display pairing v1";
+
+pub(crate) async fn connect_usb_pairing<T>(io: T, key: &StaticKey) -> io::Result<(Session<T>, Peer)>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    timed(handshake(io, key, Some(|_: &[u8; KEY_LEN]| true), true)).await
 }
 
 async fn timed<R>(f: impl std::future::Future<Output = io::Result<R>>) -> io::Result<R> {
@@ -120,6 +136,7 @@ async fn handshake<T, F>(
     mut io: T,
     key: &StaticKey,
     mut verify: Option<F>,
+    usb_display: bool,
 ) -> io::Result<(Session<T>, Peer)>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -137,16 +154,25 @@ where
     .map_err(noise_err)?;
     let mut msg = [0u8; MAX_HANDSHAKE];
     let mut payload = [0u8; MAX_HANDSHAKE];
+    let mut usb_display_pairing = false;
     // -> e; <- e, ee, s, es; -> s, se
     for step in 0..3 {
         if (step % 2 == 0) == initiator {
-            let len = hs.write_message(&[], &mut msg).map_err(noise_err)?;
+            let outgoing = if initiator && step == 2 && usb_display {
+                USB_DISPLAY_PAIRING
+            } else {
+                &[]
+            };
+            let len = hs.write_message(outgoing, &mut msg).map_err(noise_err)?;
             write_frame(&mut io, &msg[..len]).await?;
         } else {
             let len = read_frame(&mut io, &mut msg).await?;
-            // Our payloads are empty; a peer's goes into the bounded buffer and is dropped.
-            hs.read_message(&msg[..len], &mut payload)
+            let payload_len = hs
+                .read_message(&msg[..len], &mut payload)
                 .map_err(noise_err)?;
+            if !initiator && step == 2 {
+                usb_display_pairing = payload.get(..payload_len) == Some(USB_DISPLAY_PAIRING);
+            }
             if let Some(verify) = verify.take() {
                 if !verify(&remote_static(&hs)?) {
                     return Err(io::Error::new(
@@ -159,6 +185,7 @@ where
     }
     let peer = Peer {
         key: remote_static(&hs)?,
+        usb_display_pairing,
         hash: hs
             .get_handshake_hash()
             .try_into()
