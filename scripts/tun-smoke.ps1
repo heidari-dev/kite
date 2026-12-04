@@ -31,10 +31,12 @@ param(
     [Parameter(Mandatory = $true)][string]$Kite,
     [Parameter(Mandatory = $true)][string]$RelayDev,
     [string]$FakeVpn,
-    [switch]$Service
+    [switch]$Service,
+    [switch]$WireGuard
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WireGuard -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $FakeVpn -or $Service)) { throw 'requires a disposable CI runner and test peer' }
 if ($FakeVpn -and (Get-NetAdapter -Name kite-test-peer -IncludeHidden -ErrorAction SilentlyContinue)) {
     throw 'test adapter kite-test-peer already exists'
 }
@@ -53,6 +55,7 @@ $relay = '127.0.0.1:7000'
 $procs = @()
 
 function Fail([string]$Message) {
+    if ($WireGuard) { throw "FAIL: $Message" }
     foreach ($log in Get-ChildItem $work -Filter *.log -ErrorAction SilentlyContinue) {
         Write-Host "--- $($log.Name)"
         Get-Content $log.FullName
@@ -214,6 +217,11 @@ try {
     }
 
     Pair 'relay'
+
+    if ($WireGuard) {
+        & (Join-Path $PSScriptRoot 'wireguard-kill-switch.ps1')
+        return
+    }
 
     # A clean disconnect takes everything away.
     Kite @('connect', '--tcp', $relay, '--tun')
