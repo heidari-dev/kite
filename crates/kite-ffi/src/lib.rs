@@ -280,7 +280,7 @@ impl Shared {
         // Unknown computers stop here, unless pairing is open.
         let session = kite_relay::pair::accept(stream, &self.key, &self.pairing).await;
         drop(ticket);
-        let Ok(session) = session else {
+        let Ok(Some(session)) = session else {
             return;
         };
         let Some(_slot) = self.counters.admit() else {
@@ -301,7 +301,7 @@ impl Shared {
             counters: self.counters.clone(),
         };
         // Unpaired computers stop here, unless pairing is open.
-        let Ok(session) =
+        let Ok(Some(session)) =
             kite_relay::pair::accept_android_usb(stream, &self.key, &self.pairing).await
         else {
             return;
@@ -917,11 +917,24 @@ mod tests {
         assert_eq!(relay.stats().tunnels, 0);
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let phone_public = phone.public().unwrap();
         assert_eq!(
             attempt.confirm_display(deadline).await.unwrap(),
-            phone.public().unwrap()
+            phone_public
         );
         assert_eq!(relay.peers(), vec![computer.public().unwrap().to_vec()]);
+        assert_eq!(relay.stats().tunnels, 0);
+
+        let _tunnel = pair::connect(dial(&name).await, &computer, &[phone_public])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while relay.stats().tunnels == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("paired tunnel was not counted");
     }
 
     #[cfg(target_os = "linux")]
