@@ -176,31 +176,26 @@ component Btn inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> enabled: true;
     in property <bool> selected: false;
-    in property <bool> power: false;
     in property <bool> quiet: false;
-    in property <KiteFrame> kite;
     /// Read after the label when the button gets focus.
     in property <string> description;
-    /// What a screen reader says instead of the text, when the state belongs to it.
-    in property <string> spoken;
     callback clicked();
     callback revealed(length, length);
     public function take-focus() { fs.focus(); }
 
     min-height: 44px;
-    border-radius: root.power ? self.width / 2 : 8px;
-    border-width: root.power ? 2px : (root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px));
-    border-color: root.power && root.enabled ? Theme.kite-ink : (root.selected ? Theme.primary : Theme.line);
-    background: root.power ? (ta.pressed ? Theme.surface.with-alpha(0.88)
-        : ta.has-hover ? Theme.surface.with-alpha(0.72) : Theme.surface.with-alpha(0.56))
-        : !root.enabled ? Theme.line.with-alpha(0.2)
+    border-radius: 8px;
+    border-width: root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px);
+    border-color: root.selected ? Theme.primary : Theme.line;
+    background: !root.enabled ? Theme.line.with-alpha(0.2)
+        : ta.pressed ? (root.primary ? Theme.primary-hover : Theme.text.with-alpha(0.12))
         : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
         : root.selected ? Theme.primary.with-alpha(0.14)
         : ta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
     animate background { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
     accessible-role: AccessibleRole.button;
-    accessible-label: root.spoken == "" ? root.text : root.spoken;
+    accessible-label: root.text;
     accessible-description: root.description;
     accessible-enabled: root.enabled;
     accessible-checked: root.selected;
@@ -227,25 +222,19 @@ component Btn inherits Rectangle {
             return reject;
         }
     }
-    if root.power: KiteStage {
-        width: 112px;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        f: root.kite;
-    }
-    if !root.power: HorizontalLayout {
+    HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         Text {
             text: root.text;
+            accessible-role: AccessibleRole.none;
             font-size: (root.primary ? 16px : 14px) * Theme.text-scale;
             font-weight: root.primary || root.selected ? 700 : 500;
             color: !root.enabled ? Theme.muted
                 : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
             horizontal-alignment: center;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
         }
     }
     if root.enabled && fs.has-focus: Rectangle {
@@ -459,6 +448,7 @@ component Cloud inherits Path {
 }
 
 component Sky inherits Rectangle {
+    accessible-role: AccessibleRole.none;
     in property <bool> clear;
     in property <float> phase;
 
@@ -746,6 +736,10 @@ export component PairWindow inherits Window {
     min-height: 216px;
     background: Theme.bg;
 
+    property <bool> dark-caption: Theme.dark;
+    callback caption-theme-changed();
+    changed dark-caption => { root.caption-theme-changed(); }
+
     in property <string> fingerprint;
     in property <string> message: "Open Kite on your phone and look for the pairing request.";
     in property <bool> pending;
@@ -785,9 +779,13 @@ export component AppWindow inherits Window {
     icon: @image-url("../../../assets/brand/app-icon.svg");
     preferred-width: 408px;
     preferred-height: 544px;
-    min-width: 328px;
-    min-height: 320px;
+    min-width: 296px;
+    min-height: 248px;
     background: Theme.bg;
+
+    property <bool> dark-caption: Theme.dark;
+    callback caption-theme-changed();
+    changed dark-caption => { root.caption-theme-changed(); }
 
     // The daemon cannot be used: this is all there is to show.
     in property <string> blocker;
@@ -800,6 +798,7 @@ export component AppWindow inherits Window {
     in property <string> details;
     in property <string> action-label;
     in property <bool> action-enabled;
+    in property <string> action-pending;
     // The main button pairs instead of connecting: the phone is there and only the pairing is left.
     in property <bool> main-pair;
     // Empty unless something is missing before Connect can work; then there are three.
@@ -833,6 +832,8 @@ export component AppWindow inherits Window {
     in-out property <string> pair-elevation-note;
 
     callback action();
+    callback kite-visibility-changed();
+    changed show-kite => { root.kite-visibility-changed(); }
     callback select-phone(int);
     callback set-wifi(bool);
     callback set-wifi-addr(string);
@@ -858,7 +859,9 @@ export component AppWindow inherits Window {
     property <bool> copied: false;
     property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
 
-    property <bool> pair-status-under-options: root.options-open && !root.main-pair && root.pair-step == 0;
+    property <bool> show-action: root.blocker == "" && root.pair-step == 0;
+    out property <bool> show-kite: sky.absolute-position.y + sky.height > sv.absolute-position.y
+        && sky.absolute-position.y < sv.absolute-position.y + sv.height;
     property <string> pair-status: root.pair-elevating ? "Approve the Windows prompt, then continue in the Kite pairing window."
         : root.pair-elevation-note != "" ? root.pair-elevation-note
         : root.pair-pending
@@ -890,37 +893,33 @@ export component AppWindow inherits Window {
     }
 
     sv := ScrollView {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height - (root.show-action ? footer.height : 0px);
         content-width: self.width;
+        horizontal-scrollbar-policy: always-off;
+
+        changed content-height => {
+            self.content-y = max(self.content-y, min(0px, self.height - self.content-height));
+        }
 
         VerticalLayout {
             padding: 16px;
             spacing: 16px;
             alignment: start;
 
-            Sky {
-                height: 176px;
+            sky := Sky {
+                height: clamp(sv.height * 0.43, 112px, 152px);
                 clear: root.kind == Kind.connected;
-                phase: root.kind == Kind.connected && !Theme.reduced-motion ? root.cloud-phase : 0.26;
+                phase: Theme.reduced-motion ? 0.26 : root.cloud-phase;
 
-                power := Btn {
+                KiteStage {
+                    width: min(120px, parent.height - 16px);
+                    height: self.width;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    width: 136px;
-                    height: self.width;
-                    text: root.action-label;
-                    power: true;
-                    kite: root.kite;
-                    enabled: root.blocker == "" && root.pair-step == 0 && !root.pair-pending && !root.pair-elevating && root.action-enabled;
-                    spoken: root.action-label + ", " + root.headline;
-                    description: root.detail;
-                    revealed(y, h) => { root.reveal(y, h); }
-                    clicked => {
-                        if root.main-pair {
-                            root.pair-start();
-                        } else {
-                            root.action();
-                        }
-                    }
+                    f: root.kite;
                 }
             }
 
@@ -935,14 +934,6 @@ export component AppWindow inherits Window {
                     font-size: 24px * Theme.text-scale;
                     font-weight: 700;
                     color: Theme.text;
-                }
-                if root.blocker == "" && root.pair-step == 0: Text {
-                    text: root.pair-pending || root.pair-elevating ? "Starting pairing…" : root.action-label;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                    font-size: 16px * Theme.text-scale;
-                    font-weight: 700;
-                    color: root.action-enabled ? Theme.primary : Theme.muted;
                 }
                 if root.blocker == "" && root.locked && root.summary-name != "": Text {
                     text: root.summary-name + " · " + root.summary-meta;
@@ -1013,8 +1004,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.blocker == "" && !root.pair-status-under-options
-                && root.pair-step < 2 && root.pair-status != "": Note {
+            if root.blocker == "" && root.pair-step < 2 && root.pair-status != "": Note {
                 text: root.pair-status;
             }
 
@@ -1238,14 +1228,45 @@ export component AppWindow inherits Window {
                 if !root.main-pair: VerticalLayout {
                     spacing: 8px;
                     Heading { text: "Pairing"; }
-                    if root.pair-status != "": Note { text: root.pair-status; }
                     Btn {
                         text: "Pair a phone";
-                        enabled: root.pair-enabled && !root.pair-pending && !root.pair-elevating;
+                        enabled: root.pair-enabled && root.action-pending == "" && !root.pair-pending && !root.pair-elevating;
                         quiet: true;
                         clicked => { root.pair-start(); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
+                }
+            }
+        }
+    }
+
+    footer := Rectangle {
+        visible: root.show-action;
+        y: root.height - self.height;
+        width: root.width;
+        height: max(72px, power.preferred-height + 24px);
+        background: Theme.bg;
+
+        Rectangle {
+            height: 1px;
+            y: 0px;
+            background: Theme.line.with-alpha(0.5);
+        }
+        power := Btn {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            height: parent.height - 24px;
+            primary: true;
+            text: root.pair-pending || root.pair-elevating ? "Starting pairing"
+                : root.action-pending != "" ? root.action-pending : root.action-label;
+            enabled: root.show-action && root.action-enabled && root.action-pending == ""
+                && !root.pair-pending && !root.pair-elevating;
+            clicked => {
+                if root.main-pair {
+                    root.pair-start();
+                } else {
+                    root.action();
                 }
             }
         }

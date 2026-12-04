@@ -338,12 +338,16 @@ impl Kite {
         self.reduced = reduced;
         self.swap = None;
         self.art.set(1.0);
-        if reduced {
-            self.rest(self.state);
-        } else if self.state == Show::Connected {
-            self.loops(0.0);
-        } else if self.state == Show::Connecting {
-            self.wobble.start(0.0);
+        if self.state == Show::Dropped {
+            self.state = Show::Disconnected;
+        }
+        self.rest(self.state);
+        if !reduced {
+            match self.state {
+                Show::Connected => self.loops(0.0),
+                Show::Connecting => self.wobble.start(0.0),
+                _ => {}
+            }
         }
     }
 
@@ -943,5 +947,17 @@ mod tests {
         k.set_reduced(true);
         assert!(!k.animating());
         assert!(near(k.frame().points[0], (38.0, 1.0)));
+    }
+
+    #[test]
+    fn turning_reduced_motion_on_during_a_drop_settles_without_more_frames() {
+        let mut k = Kite::new();
+        k.show(Show::Connected);
+        run(&mut k, 1000.0);
+        k.show(Show::Dropped);
+        run(&mut k, 100.0);
+        k.set_reduced(true);
+        assert!(!k.animating());
+        assert!(near(k.frame().points[3], (20.0, 50.0)));
     }
 }

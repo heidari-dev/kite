@@ -81,7 +81,7 @@ pub fn phones_note(v: &View) -> String {
 
 /// What the kite shows: the same story as the icon, but a link that is being retried is the fall
 /// of a dropped link.
-pub fn kite_state(v: &View) -> Show {
+pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
     if v.unreachable.is_some() || v.failure().is_some() {
         return Show::Error;
     }
@@ -89,6 +89,7 @@ pub fn kite_state(v: &View) -> Show {
         Some(State::Connected) => Show::Connected,
         Some(State::Connecting) => Show::Connecting,
         Some(State::Reconnecting) => Show::Dropped,
+        Some(State::Idle) if previous == Some(State::Connected) && !stopping => Show::Dropped,
         _ => Show::Disconnected,
     }
 }
@@ -148,7 +149,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             },
         ),
         Some(State::Connecting) => Card {
-            label: "Cancel",
+            label: "Cancel connection",
             ..busy("Connecting", if v.slow { SLOW_HINT } else { "" })
         },
         Some(State::Reconnecting) => busy(
@@ -412,7 +413,10 @@ mod tests {
         assert_eq!(c.icon, Icon::Disconnected);
 
         let c = card(&view(Some(State::Connecting), None), Mode::Tun, USB);
-        assert_eq!((c.action, c.label), (Action::Disconnect, "Cancel"));
+        assert_eq!(
+            (c.action, c.label),
+            (Action::Disconnect, "Cancel connection")
+        );
 
         // The daemon runs full mode (see `view`), whatever the window's choice says.
         let c = card(&view(Some(State::Connected), None), Mode::Proxy, USB);
@@ -430,8 +434,11 @@ mod tests {
 
     #[test]
     fn the_kite_shows_the_same_story_as_the_icon() {
-        let show = |state, error| kite_state(&view(state, error));
-        assert_eq!(kite_state(&View::default()), Show::Disconnected);
+        let show = |state, error| kite_state(&view(state, error), None, false);
+        assert_eq!(
+            kite_state(&View::default(), None, false),
+            Show::Disconnected
+        );
         assert_eq!(show(Some(State::Idle), None), Show::Disconnected);
         assert_eq!(show(Some(State::Connecting), None), Show::Connecting);
         assert_eq!(show(Some(State::Connected), None), Show::Connected);
@@ -442,7 +449,16 @@ mod tests {
             unreachable: Some("gone".into()),
             ..View::default()
         };
-        assert_eq!(kite_state(&down), Show::Error);
+        assert_eq!(kite_state(&down, None, false), Show::Error);
+        let idle = view(Some(State::Idle), None);
+        assert_eq!(
+            kite_state(&idle, Some(State::Connected), false),
+            Show::Dropped
+        );
+        assert_eq!(
+            kite_state(&idle, Some(State::Connected), true),
+            Show::Disconnected
+        );
     }
 
     #[test]

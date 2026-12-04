@@ -44,6 +44,7 @@ struct State {
     /// What is typed in the address field; only a clean one is saved or sent.
     wifi_text: String,
     view: View,
+    action_pending: Option<Action>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<PhoneRow>>,
     /// The setup steps and the chips of a running link, kept for the same reason.
@@ -54,6 +55,8 @@ struct State {
     motion_reduced: bool,
     /// The window is open; the kite only gets frames then.
     open: bool,
+    #[cfg(windows)]
+    fitted: bool,
     /// When the last frame was drawn.
     last: Instant,
     /// `--reduced-motion`: the reduced variant whatever the system says.
@@ -76,7 +79,7 @@ const CLOUD_REST: f32 = 0.26;
 /// The kite's frames go to the window only while it is open and something moves; at rest and
 /// with the window closed no timer runs and nothing wakes up.
 fn pace(ui: &AppWindow) {
-    let run = with_state(|s| s.open && s.kite.animating());
+    let run = ui.get_show_kite() && with_state(|s| s.open && s.kite.animating());
     if !run {
         TICK.with(Timer::stop);
         return;
@@ -288,6 +291,7 @@ fn main() -> Result<(), slint::PlatformError> {
         settings_path,
         picked: None,
         view: View::default(),
+        action_pending: None,
         phones: phones.clone(),
         steps: steps.clone(),
         chips: chips.clone(),
@@ -295,6 +299,8 @@ fn main() -> Result<(), slint::PlatformError> {
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
         motion_reduced: reduced,
         open: false,
+        #[cfg(windows)]
+        fitted: false,
         last: Instant::now(),
         reduced,
     }));
@@ -329,6 +335,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     let pair_answered = with_state(|s| {
                         let answered =
                             view.pair_answers != s.view.pair_answers || view.unreachable.is_some();
+                        if s.kite.show(present::kite_state(
+                            &view,
+                            s.view.state(),
+                            s.action_pending == Some(Action::Disconnect),
+                        )) && !s.open
+                        {
+                            s.kite.settle();
+                        }
+                        if view.action_answers != s.view.action_answers
+                            || view.unreachable.is_some()
+                        {
+                            s.action_pending = None;
+                        }
                         s.view = view;
                         answered
                     });
@@ -418,6 +437,13 @@ fn show(
         read_system_prefs(ui);
     }
     let shown = ui.show();
+    #[cfg(windows)]
+    if shown.is_ok() {
+        if !with_state(|s| std::mem::replace(&mut s.fitted, true)) {
+            kite_win::prefs::fit_window_to_work_area(&ui.window().window_handle());
+        }
+        apply_caption(ui.window(), &ui.global::<Theme>());
+    }
     if shown.is_err() {
         with_state(|s| s.open = false);
         TICK.with(Timer::stop);
@@ -425,7 +451,31 @@ fn show(
     shown
 }
 
+#[cfg(windows)]
+fn apply_caption(window: &slint::Window, theme: &Theme<'_>) {
+    fn rgb(color: slint::Color) -> [u8; 3] {
+        [color.red(), color.green(), color.blue()]
+    }
+
+    kite_win::prefs::theme_caption(
+        &window.window_handle(),
+        theme.get_dark(),
+        rgb(theme.get_bg()),
+        rgb(theme.get_text()),
+    );
+}
+
 fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<AtomicBool>) {
+    #[cfg(windows)]
+    {
+        let handle = ui.as_weak();
+        ui.on_caption_theme_changed(move || {
+            if let Some(ui) = handle.upgrade() {
+                apply_caption(ui.window(), &ui.global::<Theme>());
+            }
+        });
+    }
+
     // Closing the window hides it; the tray keeps the program alive.
     let v = visible.clone();
     ui.window().on_close_requested(move || {
@@ -442,15 +492,24 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         }
     };
 
-    let c = cmds.clone();
-    ui.on_action(move || act(&c));
-    let c = cmds.clone();
     let handle = ui.as_weak();
-    tray.on_toggle(move || {
-        if handle.upgrade().is_some_and(|ui| !ui.get_pair_elevating()) {
-            act(&c);
+    ui.on_kite_visibility_changed(move || {
+        if let Some(ui) = handle.upgrade() {
+            pace(&ui);
         }
     });
+
+    let (handle, c, r) = (ui.as_weak(), cmds.clone(), redraw.clone());
+    let action = move || {
+        if let Some(ui) = handle.upgrade() {
+            if !ui.get_pair_elevating() && !ui.get_pair_pending() && ui.get_pair_step() == 0 {
+                act(&c);
+                r();
+            }
+        }
+    };
+    ui.on_action(action.clone());
+    tray.on_toggle(action);
 
     let (r, ui_weak, c, v) = (redraw.clone(), ui.as_weak(), cmds.clone(), visible.clone());
     tray.on_open(move || {
@@ -601,21 +660,30 @@ fn remember(s: &State) {
     }
 }
 
-/// The big button and the tray's first item do the same.
+/// The window and tray share one in-flight request.
 fn act(cmds: &UnboundedSender<Cmd>) {
-    let cmd = with_state(
-        |s| match present::card(&s.view, s.settings.mode, link(s, true)).action {
-            Action::Disconnect => Some(Cmd::Disconnect),
-            Action::Connect => transport(s, true).map(|transport| Cmd::Connect {
-                transport,
-                mode: s.settings.mode,
-                kill_switch: s.settings.kill_switch,
-            }),
-        },
-    );
-    if let Some(cmd) = cmd {
-        let _ = cmds.send(cmd);
-    }
+    with_state(|s| {
+        let card = present::card(&s.view, s.settings.mode, link(s, true));
+        if s.action_pending.is_some() || !card.enabled || s.view.unreachable.is_some() {
+            return;
+        }
+        let cmd = match card.action {
+            Action::Disconnect => Cmd::Disconnect,
+            Action::Connect => {
+                let Some(transport) = transport(s, true) else {
+                    return;
+                };
+                Cmd::Connect {
+                    transport,
+                    mode: s.settings.mode,
+                    kill_switch: s.settings.kill_switch,
+                }
+            }
+        };
+        if cmds.send(cmd).is_ok() {
+            s.action_pending = Some(card.action);
+        }
+    });
 }
 
 fn render(ui: &AppWindow, tray: &Tray) {
@@ -649,6 +717,15 @@ fn render(ui: &AppWindow, tray: &Tray) {
             .into(),
         );
         ui.set_action_enabled(card.enabled || pair_next);
+        ui.set_action_pending(
+            match s.action_pending {
+                Some(Action::Connect) => "Connecting",
+                Some(Action::Disconnect) if v.state() == Some(Tunnel::Connecting) => "Cancelling",
+                Some(Action::Disconnect) => "Disconnecting",
+                None => "",
+            }
+            .into(),
+        );
         ui.set_current_step(setup.as_ref().map_or(0, |su| su.current() as i32));
         sync(
             &s.steps,
@@ -723,14 +800,13 @@ fn render(ui: &AppWindow, tray: &Tray) {
             }
             .into(),
         );
-        tray.set_toggle_enabled(card.enabled);
+        tray.set_toggle_enabled(
+            card.enabled && s.action_pending.is_none() && v.unreachable.is_none(),
+        );
         // The speed is only polled while the window is open.
         let rate = (s.open && card.icon == Icon::Connected).then(|| v.up.saturating_add(v.down));
         tray.set_status(present::tray_line(v, link(s, true), rate).into());
 
-        if s.kite.show(present::kite_state(v)) && !s.open {
-            s.kite.settle();
-        }
         if card.icon == Icon::Connected {
             s.kite
                 .throughput(v.up.saturating_add(v.down) as f32 * 8.0 / 1e6);
