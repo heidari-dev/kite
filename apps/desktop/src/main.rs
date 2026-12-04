@@ -310,6 +310,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
     let (ui_weak, tray_weak) = (ui.as_weak(), tray.as_weak());
     let seen = visible.clone();
+    #[cfg(windows)]
+    let recovery_cmds = cmds.downgrade();
     std::thread::Builder::new()
         .name("kite-worker".into())
         .spawn(move || {
@@ -318,8 +320,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 .build()
                 .expect("the tokio runtime starts");
             let publish = move |view: View| {
+                #[cfg(windows)]
+                let recovery_cmds = recovery_cmds.clone();
                 let (ui, tray) = (ui_weak.clone(), tray_weak.clone());
                 let _ = slint::invoke_from_event_loop(move || {
+                    #[cfg(windows)]
+                    let recovery = view.recovery.clone();
                     let pair_answered = with_state(|s| {
                         let answered =
                             view.pair_answers != s.view.pair_answers || view.unreachable.is_some();
@@ -331,6 +337,12 @@ fn main() -> Result<(), slint::PlatformError> {
                             ui.set_pair_pending(false);
                         }
                         render(&ui, &tray);
+                        #[cfg(windows)]
+                        if let (Some(request), Some(recovery_cmds)) =
+                            (recovery, recovery_cmds.upgrade())
+                        {
+                            windows_pair::recover(&ui, &recovery_cmds, request);
+                        }
                     }
                 });
             };
@@ -433,7 +445,12 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     let c = cmds.clone();
     ui.on_action(move || act(&c));
     let c = cmds.clone();
-    tray.on_toggle(move || act(&c));
+    let handle = ui.as_weak();
+    tray.on_toggle(move || {
+        if handle.upgrade().is_some_and(|ui| !ui.get_pair_elevating()) {
+            act(&c);
+        }
+    });
 
     let (r, ui_weak, c, v) = (redraw.clone(), ui.as_weak(), cmds.clone(), visible.clone());
     tray.on_open(move || {

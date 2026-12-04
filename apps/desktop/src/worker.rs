@@ -32,6 +32,8 @@ pub enum Cmd {
         mode: Mode,
         kill_switch: bool,
     },
+    #[cfg(windows)]
+    RetryConnect(Request),
     Disconnect,
     /// "Connect when the phone is plugged in", which the daemon keeps.
     SetAutoConnect {
@@ -55,6 +57,8 @@ impl std::fmt::Debug for Cmd {
         match self {
             Self::Pair { .. } => f.write_str("Pair { code: .. }"),
             Self::Connect { mode, .. } => write!(f, "Connect {{ mode: {mode:?}, .. }}"),
+            #[cfg(windows)]
+            Self::RetryConnect(_) => f.write_str("RetryConnect { .. }"),
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
@@ -93,6 +97,8 @@ pub struct View {
     pub up: u64,
     pub down: u64,
     pub pair: Pair,
+    #[cfg(windows)]
+    pub recovery: Option<Request>,
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
     /// The daemon refused the last command; its words.
@@ -182,6 +188,8 @@ struct Worker {
     socket: PathBuf,
     view: View,
     meter: Meter,
+    #[cfg(windows)]
+    pending_connect: Option<Request>,
     slow_at: Option<Instant>,
     /// When the last `PairStart` was answered.
     pair_at: Option<Instant>,
@@ -200,14 +208,7 @@ pub async fn run(
     visible: Arc<AtomicBool>,
     publish: impl Fn(View),
 ) {
-    let mut w = Worker {
-        socket,
-        view: View::default(),
-        meter: Meter::default(),
-        slow_at: None,
-        pair_at: None,
-        connecting_at: None,
-    };
+    let mut w = Worker::new(socket);
     let mut shown = None;
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
@@ -231,6 +232,19 @@ pub async fn run(
 }
 
 impl Worker {
+    fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            view: View::default(),
+            meter: Meter::default(),
+            #[cfg(windows)]
+            pending_connect: None,
+            slow_at: None,
+            pair_at: None,
+            connecting_at: None,
+        }
+    }
+
     async fn ask(&mut self, req: Request, wait: Duration) -> Option<kite_ipc::Response> {
         match call(&self.socket, &req, wait).await {
             Ok(r) => Some(r),
@@ -260,9 +274,26 @@ impl Worker {
                     kill_switch: kill_switch && mode == Mode::Tun,
                     listen: None,
                 };
+                #[cfg(windows)]
+                {
+                    if self.ask(req.clone(), COMMAND_WAIT).await.is_some() {
+                        self.pending_connect = Some(req);
+                    }
+                }
+                #[cfg(not(windows))]
+                self.ask(req, COMMAND_WAIT).await;
+            }
+            #[cfg(windows)]
+            Cmd::RetryConnect(req) => {
+                self.slow_at = None;
+                self.meter.reset();
                 self.ask(req, COMMAND_WAIT).await;
             }
             Cmd::Disconnect => {
+                #[cfg(windows)]
+                {
+                    self.pending_connect = None;
+                }
                 self.ask(Request::Disconnect {}, COMMAND_WAIT).await;
             }
             Cmd::SetAutoConnect { on } => {
@@ -323,7 +354,15 @@ impl Worker {
     /// Reads the daemon. With the window closed only the state is asked for.
     async fn poll(&mut self, open: bool) {
         self.view.unreachable = None;
+        #[cfg(windows)]
+        {
+            self.view.recovery = None;
+        }
         let Some(r) = self.ask(Request::Status {}, POLL_WAIT).await else {
+            #[cfg(windows)]
+            {
+                self.pending_connect = None;
+            }
             if self.view.unreachable.is_some() {
                 self.view = View {
                     unreachable: self.view.unreachable.take(),
@@ -336,6 +375,20 @@ impl Worker {
             return;
         };
         self.view.status = r.status;
+        #[cfg(windows)]
+        if self.view.state() != Some(State::Connecting) {
+            let pending = self.pending_connect.take();
+            // The service exposes the relay refusal in Status.error, including on older installs.
+            if matches!(
+                self.view.failure(),
+                Some(
+                    "the phone refused this computer"
+                        | "the phone does not know this computer; run kite pair"
+                )
+            ) {
+                self.view.recovery = pending;
+            }
+        }
         self.connecting_at = match self.view.state() {
             Some(State::Connecting) => self.connecting_at.or_else(|| Some(Instant::now())),
             _ => None,
@@ -451,14 +504,7 @@ mod tests {
     }
 
     fn worker(socket: PathBuf) -> Worker {
-        Worker {
-            socket,
-            view: View::default(),
-            meter: Meter::default(),
-            slow_at: None,
-            pair_at: None,
-            connecting_at: None,
-        }
+        Worker::new(socket)
     }
 
     fn status(state: State, error: Option<&str>) -> Status {
@@ -808,5 +854,107 @@ mod tests {
         ] {
             assert_eq!(format_rate(n), text);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod recovery_tests {
+    use super::*;
+    use crate::daemon::tests::fake;
+    use kite_ipc::Response;
+
+    fn status(state: State, error: Option<&str>) -> Vec<u8> {
+        Response {
+            status: Some(Status {
+                state,
+                transport: Some("usb".into()),
+                mode: Some(Mode::Tun),
+                kill_switch: true,
+                error: error.map(str::to_owned),
+                pairing: false,
+                auto_connect: false,
+            }),
+            ..Response::ok()
+        }
+        .line()
+    }
+
+    #[tokio::test]
+    async fn manual_connect_offers_pairing_once_and_retry_keeps_the_request() {
+        let stale = || status(State::Idle, Some("the phone refused this computer"));
+        let (socket, mut seen) = fake(
+            "stale-retry",
+            vec![
+                Response::ok().line(),
+                status(State::Connecting, None),
+                stale(),
+                stale(),
+                Response::ok().line(),
+                stale(),
+            ],
+        );
+        let mut worker = Worker::new(socket);
+        let transport = Transport::Usb {
+            serial: Some("phone".into()),
+        };
+        let request = Request::Connect {
+            transport: transport.clone(),
+            mode: Mode::Tun,
+            kill_switch: true,
+            listen: None,
+        };
+        worker
+            .command(Cmd::Connect {
+                transport,
+                mode: Mode::Tun,
+                kill_switch: true,
+            })
+            .await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker.poll(false).await;
+        assert_eq!(worker.view.recovery, Some(request.clone()));
+        let retry = worker.view.recovery.take().unwrap();
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker.command(Cmd::RetryConnect(retry)).await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+
+        let mut connects = Vec::new();
+        while let Ok(line) = seen.try_recv() {
+            let req = Request::parse(line.trim_end().as_bytes()).unwrap();
+            if matches!(req, Request::Connect { .. }) {
+                connects.push(req);
+            }
+        }
+        assert_eq!(connects, [request.clone(), request]);
+    }
+
+    #[tokio::test]
+    async fn other_failures_and_background_refusals_do_not_offer_pairing() {
+        let (socket, _) = fake(
+            "no-recovery",
+            vec![
+                status(State::Idle, Some("the phone refused this computer")),
+                Response::ok().line(),
+                status(State::Idle, Some("the phone did not answer")),
+                status(State::Idle, Some("the phone refused this computer")),
+            ],
+        );
+        let mut worker = Worker::new(socket);
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker
+            .command(Cmd::Connect {
+                transport: Transport::Usb { serial: None },
+                mode: Mode::Proxy,
+                kill_switch: false,
+            })
+            .await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
     }
 }
