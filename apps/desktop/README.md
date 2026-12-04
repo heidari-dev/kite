@@ -17,9 +17,10 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
   phone, share and pairing settings are under Options.
 - The daemon must be running and your user must be in the `kite` group. If not, the window says what
   to do.
-- Pairing a phone changes where all of your traffic can go, so the daemon allows it only for root
-  and its own user. As a member of the `kite` group the app shows the daemon's refusal; pair with
-  `sudo kite pair --usb` instead (or `--wifi`, if the phone shares over WiFi).
+- Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its
+  own user to pair. When authorized, compare the fingerprint on both screens, allow the request on
+  the phone and enter its 6-digit code in the app. The Linux packages provide no graphical
+  elevation for pairing. The CLI's existing administrator pairing path remains available.
 - The phone is reached by USB or over WiFi. For WiFi, Share over WiFi must be on in the phone app and
   both must be on the same WiFi or hotspot. Type the phone's address, or leave it empty to find it
   automatically. The kill switch needs an IP address there, not a name.
@@ -36,8 +37,9 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the service is not
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
-administrator, so pair from an administrator prompt with `kite pair --usb` (or `--wifi`). The
-settings file is `%APPDATA%\kite\desktop.json`.
+administrator. Open pairing on the phone first. Then choose Pair a phone on the computer and
+approve Windows consent. A separate Kite pairing window shows the fingerprint and takes the code.
+If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
 `ksni` is only for Linux). Windows 11 puts a new icon in the overflow flyout of the taskbar; drag
@@ -45,6 +47,10 @@ it out to keep it visible.
 Reduced motion ("Animation effects" off) and text scaling ("Make text bigger") are read from Windows settings each time the window opens; `--reduced-motion` forces the first.
 
 ## Look and feel
+
+Use the Connect or Disconnect button. A clear sky shows an active connection and a grey sky shows
+that the connection is down. The clouds drift on the same timer as the kite. With the window hidden
+or minimized, both pause and resume from where they were. Reduced motion keeps the sky still.
 
 The kite follows [docs/design/motion.md](../../docs/design/motion.md). With the window closed to
 the tray, at rest and in reduced motion nothing is scheduled. Reduced motion is read from GNOME's

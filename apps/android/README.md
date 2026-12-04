@@ -43,14 +43,22 @@ upgrading the plugin.
 
 ## Try it
 
-Install the APK, open Kite and tap Start sharing. The first time, tap Pair a computer and, on the
-computer with USB debugging allowed, run `kite pair --usb`. The phone asks whether to allow the
-computer and shows its fingerprint, which `kite pair` printed too; tap Allow, then type the code
-the phone shows. Paired computers are listed on the screen and can be removed there. Then:
+Install the APK, open Kite and tap **Start sharing**. For USB, enable USB debugging in Android's
+Developer options, connect with a USB data cable, and approve Android's debugging prompt for
+your computer. **USB setup** in Kite shows these steps.
+
+On the phone, tap **Add computer** under **Computers** to open pairing for two minutes. Choose
+**Pair a phone** in Kite on the computer or run `kite pair --usb`. Compare the fingerprints on
+both devices, tap **Allow** on the phone if they match, then enter the code on the computer.
+Connect from Kite on the computer or run:
 
 ```
 kite connect --usb
 ```
+
+The phone shows how many computers are connected. Tap **Stop sharing** to disconnect them.
+Previously paired computers can reconnect after sharing starts again. Remove a computer from
+**Computers** to require pairing again.
 
 Share over WiFi (off by default) also makes the relay listen on TCP port 47810 of the phone's
 WiFi, hotspot and ethernet addresses, and announce `_kite._tcp` while it does. It never listens on
@@ -63,7 +71,8 @@ stays in Android Keystore; the paired computers' public keys are stored next to 
 
 ## The screen
 
-One column: the kite, a line saying what it is doing, the live speed, Start or Stop, and pairing.
+The screen shows sharing status, live speed while connected, and a Computers section for pairing
+and removal. Start and Stop use the same bottom button.
 The kite follows [docs/design/motion.md](../../docs/design/motion.md): each layer is a vector
 drawable in its own `ImageView` (`res/layout/view_kite.xml`), moved with property animators, and
 the numbers live in `KiteMotion.kt`. It rests while sharing is off, leans back and wobbles while it
@@ -72,6 +81,16 @@ throughput, and falls and shows a badge when the relay cannot start. The loops r
 callback at most 30 times a second and stop when the app is not in front or the screen is off.
 With animations turned off in the system settings (animator duration scale 0) it fades between
 states instead of moving. Light and dark follow the system.
+
+To check first run on a test phone:
+
+1. With a fresh install, check that **Start sharing** is the only primary action. Start sharing and check
+   that **USB setup** explains USB debugging, the data cable and Android's trust prompt.
+2. Try pairing before tapping **Add computer**. Kite should show no approval prompt. Open
+   pairing and try again. Deny the request and verify that no code appears. Retry, compare the
+   fingerprints, allow the request and complete pairing with the displayed code.
+3. Connect and check the connected count. Stop and start sharing, then reconnect from the same
+   computer without pairing again. Check that the **Share over WiFi** setting persists.
 
 ## Screenshots
 

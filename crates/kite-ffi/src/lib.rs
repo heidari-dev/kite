@@ -165,6 +165,25 @@ impl Relay {
         self.pairing.pairing_code()
     }
 
+    /// Allows new USB code requests while the Android sharing screen is in front.
+    pub fn set_usb_pairing_foreground(&self, foreground: bool) {
+        self.pairing.set_usb_foreground(foreground);
+    }
+
+    pub fn usb_pairing_request(&self) -> Option<UsbPairingRequest> {
+        let (id, key, verified) = self.pairing.usb_request()?;
+        Some(UsbPairingRequest {
+            id,
+            fingerprint: kite_relay::pair::fingerprint(&key)?,
+            verified,
+        })
+    }
+
+    /// True for a match, false for a wrong code, None if the attempt has ended.
+    pub fn answer_usb_pairing(&self, id: u64, code: Option<String>) -> Option<bool> {
+        self.pairing.answer_usb(id, code.as_deref())
+    }
+
     /// Public keys of the paired computers; the app stores them for the next start.
     pub fn peers(&self) -> Vec<Vec<u8>> {
         self.pairing.peers().iter().map(|k| k.to_vec()).collect()
@@ -206,6 +225,13 @@ impl Drop for Relay {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[derive(uniffi::Record)]
+pub struct UsbPairingRequest {
+    pub id: u64,
+    pub fingerprint: String,
+    pub verified: bool,
 }
 
 #[derive(Default)]
@@ -254,7 +280,7 @@ impl Shared {
         // Unknown computers stop here, unless pairing is open.
         let session = kite_relay::pair::accept(stream, &self.key, &self.pairing).await;
         drop(ticket);
-        let Ok(session) = session else {
+        let Ok(Some(session)) = session else {
             return;
         };
         let Some(_slot) = self.counters.admit() else {
@@ -275,7 +301,9 @@ impl Shared {
             counters: self.counters.clone(),
         };
         // Unpaired computers stop here, unless pairing is open.
-        let Ok(session) = kite_relay::pair::accept(stream, &self.key, &self.pairing).await else {
+        let Ok(Some(session)) =
+            kite_relay::pair::accept_android_usb(stream, &self.key, &self.pairing).await
+        else {
             return;
         };
         let Some(_slot) = self.counters.admit() else {
@@ -721,6 +749,15 @@ mod tests {
         let port = free_port();
         relay.share_wifi_on(vec![ip.to_string()], port).unwrap();
 
+        let probe = || async {
+            let stream = tokio::net::TcpStream::connect((ip, port)).await.unwrap();
+            pair::probe(stream).await.unwrap()
+        };
+        assert_eq!(probe().await, pair::PhoneAvailability::Ready);
+        relay.open_pairing();
+        assert_eq!(probe().await, pair::PhoneAvailability::PairRequested);
+        assert_eq!(relay.stats().tunnels, 0);
+
         let stream = tokio::net::TcpStream::connect((ip, port)).await.unwrap();
         let session = pair::connect(stream, &computer, &[phone_public]).await;
         assert!(session.is_ok(), "paired computer refused");
@@ -836,6 +873,68 @@ mod tests {
         let _waiting = dial(&name).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(relay.stats().tunnels, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn android_usb_requests_a_code_before_starting_a_tunnel() {
+        let name = name("display");
+        let phone = StaticKey::generate().unwrap();
+        let computer = StaticKey::generate().unwrap();
+        let relay = Relay::start(name.clone(), phone.as_bytes().to_vec(), vec![]).unwrap();
+        relay.set_usb_pairing_foreground(true);
+
+        assert_eq!(
+            pair::probe(dial(&name).await).await.unwrap(),
+            pair::PhoneAvailability::Ready
+        );
+        relay.open_pairing();
+        assert_eq!(
+            pair::probe(dial(&name).await).await.unwrap(),
+            pair::PhoneAvailability::PairRequested
+        );
+        assert_eq!(relay.stats().tunnels, 0);
+
+        let attempt = pair::start_usb_display(dial(&name).await, &computer)
+            .await
+            .unwrap();
+        let (_, code) = attempt.displayed_code().unwrap();
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(request) = relay.usb_pairing_request() {
+                    break request;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no USB pairing request");
+
+        assert!(!request.verified);
+        assert_eq!(relay.stats().tunnels, 0);
+        assert_eq!(relay.answer_usb_pairing(request.id, Some(code)), Some(true));
+        assert!(relay.peers().is_empty());
+        assert_eq!(relay.stats().tunnels, 0);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let phone_public = phone.public().unwrap();
+        assert_eq!(
+            attempt.confirm_display(deadline).await.unwrap(),
+            phone_public
+        );
+        assert_eq!(relay.peers(), vec![computer.public().unwrap().to_vec()]);
+        assert_eq!(relay.stats().tunnels, 0);
+
+        let _tunnel = pair::connect(dial(&name).await, &computer, &[phone_public])
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while relay.stats().tunnels == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("paired tunnel was not counted");
     }
 
     #[cfg(target_os = "linux")]

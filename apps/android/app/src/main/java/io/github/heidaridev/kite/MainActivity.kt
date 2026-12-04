@@ -7,7 +7,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +19,7 @@ import android.text.format.Formatter
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -36,7 +36,7 @@ class MainActivity : Activity() {
     private lateinit var speed: TextView
     private lateinit var toggle: Button
     private lateinit var pair: Button
-    private lateinit var steps: View
+    private lateinit var usbHelp: Button
     private lateinit var detailsToggle: Button
     private lateinit var errorDetails: TextView
     private lateinit var pairing: TextView
@@ -44,11 +44,13 @@ class MainActivity : Activity() {
     private lateinit var wifi: Switch
     private lateinit var wifiLine: TextView
     private lateinit var computersTitle: TextView
+    private lateinit var noComputers: TextView
     private lateinit var computers: LinearLayout
     private var listed: List<ByteArray> = emptyList()
     private var asking: AlertDialog? = null
     private var asked: String? = null
     private var battery: AlertDialog? = null
+    private var usbGuide: AlertDialog? = null
     private var removing: AlertDialog? = null
     private var showDetails = false
     private var openedAt = 0L
@@ -85,14 +87,21 @@ class MainActivity : Activity() {
         speed = findViewById(R.id.speed)
         toggle = findViewById(R.id.toggle)
         pair = findViewById(R.id.pair)
-        steps = findViewById(R.id.steps)
+        usbHelp = findViewById(R.id.usb_help)
         detailsToggle = findViewById(R.id.details_toggle)
         errorDetails = findViewById(R.id.error_details)
         pairing = findViewById(R.id.pairing)
         codeView = findViewById(R.id.code)
         wifi = findViewById(R.id.wifi)
+        val advanced = findViewById<View>(R.id.advanced_settings)
+        findViewById<Button>(R.id.advanced).setOnClickListener {
+            val show = advanced.visibility != View.VISIBLE
+            advanced.visibility = if (show) View.VISIBLE else View.GONE
+            (it as Button).setText(if (show) R.string.hide_advanced else R.string.advanced)
+        }
         wifiLine = findViewById(R.id.wifi_line)
         computersTitle = findViewById(R.id.computers_title)
+        noComputers = findViewById(R.id.no_computers)
         computers = findViewById(R.id.computers)
         fitToScreen()
         wifi.isChecked = WifiShare.enabled(this)
@@ -109,14 +118,11 @@ class MainActivity : Activity() {
             showDetails = !showDetails
             show()
         }
-        findViewById<View>(R.id.step2).findViewById<TextView>(R.id.step_link).apply {
-            text = getString(R.string.developer_options)
-            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-            setOnClickListener { openDeveloperOptions() }
-        }
+        usbHelp.setOnClickListener { showUsbGuide() }
         pair.setOnClickListener {
+            val relay = RelayService.relay?.takeIf { RelayService.serving } ?: return@setOnClickListener
             try {
-                RelayService.relay?.openPairing()
+                relay.openPairing()
                 openedAt = SystemClock.elapsedRealtime()
                 show()
             } catch (e: IllegalStateException) {
@@ -133,7 +139,6 @@ class MainActivity : Activity() {
         val column = minOf(metrics.widthPixels, (480 * dp).toInt())
         findViewById<View>(R.id.content).layoutParams.width = column
         findViewById<View>(R.id.bar).layoutParams.width = column
-        // The steps and the buttons need the room; a small phone gets a small kite.
         val side = minOf(column - (48 * dp).toInt(), (metrics.heightPixels * 0.26f).toInt(), (200 * dp).toInt())
         kite.layoutParams.width = side
         kite.layoutParams.height = side
@@ -156,10 +161,13 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        RelayService.relay?.setUsbPairingForeground(false)
+        usbDialog?.dismiss()
         handler.removeCallbacksAndMessages(null)
         // The request stays pending on the phone; it is asked again when the app is back.
         asking?.dismiss()
         battery?.dismiss()
+        usbGuide?.dismiss()
         removing?.dismiss()
         super.onPause()
     }
@@ -210,6 +218,16 @@ class MainActivity : Activity() {
             }
             .setNegativeButton(R.string.not_now) { _, _ -> answered() }
             .setOnDismissListener { battery = null }
+            .show()
+    }
+
+    private fun showUsbGuide() {
+        usbGuide = AlertDialog.Builder(this)
+            .setTitle(R.string.usb_help)
+            .setMessage(R.string.usb_steps)
+            .setPositiveButton(R.string.developer_options) { _, _ -> openDeveloperOptions() }
+            .setNegativeButton(android.R.string.ok, null)
+            .setOnDismissListener { usbGuide = null }
             .show()
     }
 
@@ -271,8 +289,59 @@ class MainActivity : Activity() {
         }
     }
 
+    private var usbDialog: AlertDialog? = null
+    private var usbAttempt: ULong? = null
+
+    private fun showUsbCode(relay: Relay, id: ULong) {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            hint = getString(R.string.usb_code_hint)
+            filterTouchesWhenObscured = true
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.usb_code_title)
+            .setMessage(R.string.usb_code_message)
+            .setView(input)
+            .setPositiveButton(R.string.allow, null)
+            .setNegativeButton(R.string.cancel) { _, _ -> relay.answerUsbPairing(id, null) }
+            .setOnCancelListener { relay.answerUsbPairing(id, null) }
+            .setOnDismissListener { usbDialog = null }
+            .create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            filterTouchesWhenObscured = true
+            setOnClickListener {
+                val code = input.text.toString()
+                if (code.length == 6) {
+                    if (relay.answerUsbPairing(id, code) == true) {
+                        dialog.dismiss()
+                    } else {
+                        input.error = getString(R.string.usb_code_invalid)
+                    }
+                } else {
+                    input.error = getString(R.string.usb_code_hint)
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).filterTouchesWhenObscured = true
+        usbDialog = dialog
+    }
+
     private fun show() {
-        val relay = RelayService.relay
+        val serving = RelayService.serving
+        val relay = if (serving) RelayService.relay else null
+        relay?.setUsbPairingForeground(true)
+        val usbRequest = relay?.usbPairingRequest()
+        if (usbRequest?.id != usbAttempt) {
+            usbDialog?.dismiss()
+            usbAttempt = usbRequest?.id
+        }
+        if (relay != null && usbRequest != null && !usbRequest.verified && usbDialog == null) {
+            usbGuide?.dismiss()
+            showUsbCode(relay, usbRequest.id)
+        }
         val shown = try {
             relay?.let { Triple(it.stats(), it.pairingCode(), it.pairingRequest()) }
         } catch (e: IllegalStateException) {
@@ -283,13 +352,18 @@ class MainActivity : Activity() {
         val request = shown?.third
         // The request ended (answered elsewhere, expired, hung up) or is another computer now.
         if (request != asked) asking?.dismiss()
-        if (relay != null && request != null && asking == null) ask(relay, request)
-        showComputers(RelayService.paired)
+        if (relay != null && request != null && asking == null) {
+            usbGuide?.dismiss()
+            ask(relay, request)
+        }
+        val peers = RelayService.paired
+        showComputers(peers)
+        computersTitle.visibility = if (stats != null || peers.isNotEmpty()) View.VISIBLE else View.GONE
+        noComputers.visibility = if (stats != null && peers.isEmpty()) View.VISIBLE else View.GONE
         measure(stats)
 
         val tunnels = stats?.tunnels?.toInt() ?: 0
         val error = if (stats == null) RelayService.error else null
-        val serving = RelayService.serving
         kite.setTarget(
             when {
                 error != null -> KiteView.State.ERROR
@@ -311,7 +385,7 @@ class MainActivity : Activity() {
         detail.update(
             when {
                 error != null -> getString(R.string.error_plain)
-                stats == null -> if (serving) "" else getString(R.string.hint_stopped)
+                stats != null && tunnels == 0 -> getString(R.string.hint_waiting)
                 else -> ""
             },
         )
@@ -322,8 +396,8 @@ class MainActivity : Activity() {
         toggle.update(getString(if (error != null) R.string.try_again else if (serving) R.string.stop else R.string.start))
         // Filled is the next step; stopping is not one, so it is an outline.
         toggle.look(filled = !serving)
-        pair.look(filled = RelayService.paired.isEmpty())
-        pair.visibility = if (stats == null) View.GONE else View.VISIBLE
+        pair.visibility = if (stats == null || code != null) View.GONE else View.VISIBLE
+        usbHelp.visibility = if (stats != null && tunnels == 0) View.VISIBLE else View.GONE
 
         // The hint lasts as long as the relay keeps pairing open, or until the code has come and gone.
         if (code != null) sawCode = true else if (sawCode) { sawCode = false; openedAt = 0L }
@@ -336,10 +410,6 @@ class MainActivity : Activity() {
                 else -> ""
             },
         )
-        // While a pairing is open its hint and code are the point; the steps make room.
-        val guide = error == null && tunnels == 0 && code == null && !open
-        steps.visibility = if (guide) View.VISIBLE else View.GONE
-        if (guide) showSteps(serving, RelayService.paired.isNotEmpty())
         val wifiError = WifiShare.error
         val wifiUp = WifiShare.listening
         wifiLine.update(
@@ -355,37 +425,6 @@ class MainActivity : Activity() {
         codeView.update(code?.chunked(3)?.joinToString(" ") ?: "")
         // A screen reader would read "123 456" as two numbers.
         codeView.contentDescription = code?.toList()?.joinToString(" ")
-    }
-
-    /** The first-run card: the step to do now is marked, a finished one has a tick. */
-    private fun showSteps(serving: Boolean, hasComputer: Boolean) {
-        val now = if (serving) 1 else 0
-        step(R.id.step1, 0, now, serving, R.string.step_start, getString(R.string.step_start_text))
-        step(R.id.step2, 1, now, false, R.string.step_plug, getString(R.string.step_plug_text))
-        step(
-            R.id.step3, 2, now, false, R.string.step_open,
-            getString(if (hasComputer) R.string.step_open_paired else R.string.step_open_text),
-        )
-        // Only the step to do now has the link: it is of no use before the phone is sharing.
-        findViewById<View>(R.id.step2).findViewById<TextView>(R.id.step_link).visibility =
-            if (now == 1) View.VISIBLE else View.GONE
-    }
-
-    private fun step(id: Int, index: Int, now: Int, done: Boolean, title: Int, text: String) {
-        val row = findViewById<View>(id)
-        val current = index == now
-        val name = getString(title)
-        row.findViewById<TextView>(R.id.step_title).update(name)
-        row.findViewById<TextView>(R.id.step_text).update(text)
-        row.findViewById<TextView>(R.id.marker).apply {
-            update(if (done) "\u2713" else (index + 1).toString())
-            setBackgroundResource(if (done) R.drawable.bg_marker_done else if (current) R.drawable.bg_marker_current else R.drawable.bg_marker)
-            setTextColor(getColor(if (done) R.color.kite_bg else R.color.kite_text))
-        }
-        row.setBackgroundResource(if (current) R.drawable.bg_step_current else R.drawable.bg_step)
-        val description = getString(R.string.step_description, index + 1, name, text) +
-            (if (done) " " + getString(R.string.step_done) else if (current) " " + getString(R.string.step_current) else "")
-        if (row.contentDescription?.toString() != description) row.contentDescription = description
     }
 
     /** Filled for the next step, an outline otherwise; set only when it changes, which keeps the ripple. */
@@ -429,7 +468,6 @@ class MainActivity : Activity() {
         if (keys.size == listed.size && keys.zip(listed).all { (a, b) -> a.contentEquals(b) }) return
         listed = keys
         computers.removeAllViews()
-        computersTitle.visibility = if (keys.isEmpty()) View.GONE else View.VISIBLE
         for (key in keys) {
             val name = fingerprint(key) ?: "?"
             val row = layoutInflater.inflate(R.layout.item_computer, computers, false)
