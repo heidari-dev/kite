@@ -17,10 +17,16 @@
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>
     <string name="usb_help">USB setup</string>
-    <string name="usb_steps">1. Enable Developer options in Android Settings if they are hidden. On most phones, tap Build number seven times in About phone.\n\n2. Turn on USB debugging in Developer options. Connect with a USB data cable and approve the Android prompt only for a computer you trust.\n\n3. For a new computer, tap Add computer here, then Pair a phone in Kite on the computer (or run kite pair --usb). Compare the fingerprints before approving and enter the code shown here.\n\n4. Connect from Kite on the computer or run kite connect --usb.</string>
+    <string name="usb_steps">Enable USB debugging in Developer options and connect with a USB data cable. Approve the Android prompt only for a computer you trust. Keep Kite open while sharing, then click Connect in Kite on your computer. If Kite shows a code on the computer, enter it here.</string>
     <string name="developer_options">Open Developer options</string>
     <string name="speeds">Down %1$s, up %2$s</string>
     <string name="pair">Add computer</string>
+    <string name="advanced">Advanced settings</string>
+    <string name="hide_advanced">Hide advanced settings</string>
+    <string name="usb_code_title">Connect to this computer</string>
+    <string name="usb_code_message">Enter the code shown in Kite on your computer.</string>
+    <string name="usb_code_hint">6-digit code</string>
+    <string name="usb_code_invalid">The code did not match or has expired. Try again on your computer.</string>
     <string name="pairing_open">Pairing is open for two minutes. Choose Pair a phone in Kite on your computer or run kite pair --usb.</string>
     <string name="pairing_type">Type this code on the computer.</string>
     <string name="channel_name">Sharing</string>

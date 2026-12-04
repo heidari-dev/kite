@@ -165,6 +165,25 @@ impl Relay {
         self.pairing.pairing_code()
     }
 
+    /// Allows new USB code requests while the Android sharing screen is in front.
+    pub fn set_usb_pairing_foreground(&self, foreground: bool) {
+        self.pairing.set_usb_foreground(foreground);
+    }
+
+    pub fn usb_pairing_request(&self) -> Option<UsbPairingRequest> {
+        let (id, key, verified) = self.pairing.usb_request()?;
+        Some(UsbPairingRequest {
+            id,
+            fingerprint: kite_relay::pair::fingerprint(&key)?,
+            verified,
+        })
+    }
+
+    /// True for a match, false for a wrong code, None if the attempt has ended.
+    pub fn answer_usb_pairing(&self, id: u64, code: Option<String>) -> Option<bool> {
+        self.pairing.answer_usb(id, code.as_deref())
+    }
+
     /// Public keys of the paired computers; the app stores them for the next start.
     pub fn peers(&self) -> Vec<Vec<u8>> {
         self.pairing.peers().iter().map(|k| k.to_vec()).collect()
@@ -206,6 +225,13 @@ impl Drop for Relay {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[derive(uniffi::Record)]
+pub struct UsbPairingRequest {
+    pub id: u64,
+    pub fingerprint: String,
+    pub verified: bool,
 }
 
 #[derive(Default)]
@@ -275,7 +301,9 @@ impl Shared {
             counters: self.counters.clone(),
         };
         // Unpaired computers stop here, unless pairing is open.
-        let Ok(session) = kite_relay::pair::accept(stream, &self.key, &self.pairing).await else {
+        let Ok(session) =
+            kite_relay::pair::accept_android_usb(stream, &self.key, &self.pairing).await
+        else {
             return;
         };
         let Some(_slot) = self.counters.admit() else {

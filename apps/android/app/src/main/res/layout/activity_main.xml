@@ -161,6 +161,22 @@
             android:textColor="@color/kite_button"
             android:visibility="gone" />
 
+        <Button
+            android:id="@+id/advanced"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="@string/advanced"
+            android:textAllCaps="false"
+            android:textColor="@color/kite_button" />
+
+        <LinearLayout
+            android:id="@+id/advanced_settings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
         <Switch
             android:id="@+id/wifi"
             android:layout_width="match_parent"
@@ -185,6 +201,7 @@
             android:textIsSelectable="true"
             android:textSize="16sp"
             android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>
 

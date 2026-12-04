@@ -262,7 +262,7 @@ pub fn setup(v: &View, link: Link, serial: Option<&str>, wifi_error: &str) -> Op
                 text: if paired {
                     "This computer is paired with the phone."
                 } else {
-                    "On Android, tap Computers > Add computer. On iPhone, tap Pair a computer. Then pair here."
+                    "On Android, open Kite and start sharing. On iPhone, tap Pair a computer."
                 }
                 .into(),
                 done: paired,

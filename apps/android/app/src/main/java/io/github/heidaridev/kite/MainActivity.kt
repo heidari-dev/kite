@@ -19,6 +19,7 @@ import android.text.format.Formatter
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -92,6 +93,12 @@ class MainActivity : Activity() {
         pairing = findViewById(R.id.pairing)
         codeView = findViewById(R.id.code)
         wifi = findViewById(R.id.wifi)
+        val advanced = findViewById<View>(R.id.advanced_settings)
+        findViewById<Button>(R.id.advanced).setOnClickListener {
+            val show = advanced.visibility != View.VISIBLE
+            advanced.visibility = if (show) View.VISIBLE else View.GONE
+            (it as Button).setText(if (show) R.string.hide_advanced else R.string.advanced)
+        }
         wifiLine = findViewById(R.id.wifi_line)
         computersTitle = findViewById(R.id.computers_title)
         noComputers = findViewById(R.id.no_computers)
@@ -154,6 +161,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        RelayService.relay?.setUsbPairingForeground(false)
+        usbDialog?.dismiss()
         handler.removeCallbacksAndMessages(null)
         // The request stays pending on the phone; it is asked again when the app is back.
         asking?.dismiss()
@@ -280,9 +289,59 @@ class MainActivity : Activity() {
         }
     }
 
+    private var usbDialog: AlertDialog? = null
+    private var usbAttempt: ULong? = null
+
+    private fun showUsbCode(relay: Relay, id: ULong) {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            hint = getString(R.string.usb_code_hint)
+            filterTouchesWhenObscured = true
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.usb_code_title)
+            .setMessage(R.string.usb_code_message)
+            .setView(input)
+            .setPositiveButton(R.string.allow, null)
+            .setNegativeButton(R.string.cancel) { _, _ -> relay.answerUsbPairing(id, null) }
+            .setOnCancelListener { relay.answerUsbPairing(id, null) }
+            .setOnDismissListener { usbDialog = null }
+            .create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            filterTouchesWhenObscured = true
+            setOnClickListener {
+                val code = input.text.toString()
+                if (code.length == 6) {
+                    if (relay.answerUsbPairing(id, code) == true) {
+                        dialog.dismiss()
+                    } else {
+                        input.error = getString(R.string.usb_code_invalid)
+                    }
+                } else {
+                    input.error = getString(R.string.usb_code_hint)
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).filterTouchesWhenObscured = true
+        usbDialog = dialog
+    }
+
     private fun show() {
         val serving = RelayService.serving
         val relay = if (serving) RelayService.relay else null
+        relay?.setUsbPairingForeground(true)
+        val usbRequest = relay?.usbPairingRequest()
+        if (usbRequest?.id != usbAttempt) {
+            usbDialog?.dismiss()
+            usbAttempt = usbRequest?.id
+        }
+        if (relay != null && usbRequest != null && !usbRequest.verified && usbDialog == null) {
+            usbGuide?.dismiss()
+            showUsbCode(relay, usbRequest.id)
+        }
         val shown = try {
             relay?.let { Triple(it.stats(), it.pairingCode(), it.pairingRequest()) }
         } catch (e: IllegalStateException) {

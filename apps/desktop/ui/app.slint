@@ -474,6 +474,14 @@ component Sky inherits Rectangle {
         height: 30px;
         opacity: root.clear ? (Theme.dark ? 0.16 : 0.52) : 0.17;
     }
+    Rectangle {
+        y: root.height - self.height;
+        height: 23%;
+        border-radius: 12px;
+        background: Theme.dark
+            ? @linear-gradient(180deg, #274237 0%, #162a24 100%)
+            : @linear-gradient(180deg, #9fb88c 0%, #789761 100%);
+    }
 }
 
 /// One of the three steps of the first run: done, the one to do now, or still to come.
@@ -741,6 +749,7 @@ export component PairWindow inherits Window {
     changed dark-caption => { root.caption-theme-changed(); }
 
     in property <string> fingerprint;
+    in property <string> display-code;
     in property <string> message: "Open Kite on your phone and look for the pairing request.";
     in property <bool> pending;
     in property <bool> finished;
@@ -757,7 +766,19 @@ export component PairWindow inherits Window {
 
             Heading { text: "Pair a phone"; }
             if root.message != "": Note { text: root.message; }
-            if root.fingerprint != "" && !root.finished: PairForm {
+            if root.display-code != "" && !root.finished: Text {
+                text: root.display-code;
+                color: Theme.text;
+                font-size: 32px * Theme.text-scale;
+                horizontal-alignment: center;
+            }
+            if root.display-code != "" && !root.finished: Btn {
+                text: "Confirm after entering the code";
+                primary: true;
+                enabled: !root.pending;
+                clicked => { root.submit(root.display-code); }
+            }
+            if root.display-code == "" && root.fingerprint != "" && !root.finished: PairForm {
                 fingerprint: root.fingerprint;
                 pending: root.pending;
                 code-valid(code) => { root.code-valid(code) }
@@ -1279,7 +1300,7 @@ export component AppWindow inherits Window {
                 text: root.elevation-feedback;
             }
             if root.pair-again && !root.pairing-in-progress: Note {
-                text: "On the phone, open Kite and tap Computers > Add computer first.";
+                text: "Open Kite on the phone and start sharing.";
             }
             HorizontalLayout {
                 spacing: 8px;

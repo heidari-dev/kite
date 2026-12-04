@@ -75,6 +75,15 @@ pub enum Request {
     Pair {
         code: String,
     },
+    /// Requests desktop-displayed pairing on USB. Older phones still use PairStart semantics.
+    PairDisplayStart {
+        serial: Option<String>,
+    },
+    /// Approves or cancels exactly the attempt returned to the elevated pairing window.
+    PairDisplayAnswer {
+        attempt: u64,
+        allow: bool,
+    },
     /// The public keys of the paired phones.
     Peers {},
     /// Forgets the phone whose key starts with `key`.
@@ -136,6 +145,11 @@ impl Request {
                 }
             }
             Self::PairStart { transport } => check_transport(transport)?,
+            Self::PairDisplayStart { serial } => {
+                check_transport(&Transport::Usb {
+                    serial: serial.clone(),
+                })?;
+            }
             Self::Pair { code } if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) => {
                 return bad("code");
             }
@@ -227,6 +241,18 @@ pub struct Device {
     pub state: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayPairing {
+    pub attempt: u64,
+    pub code: String,
+}
+
+impl std::fmt::Debug for DisplayPairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DisplayPairing(..)")
+    }
+}
+
 /// The answer to one request. Only the field that belongs to the command is set. Unknown fields are
 /// ignored, so an older client keeps working with a newer daemon (requests stay strict).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +272,8 @@ pub struct Response {
     /// This computer's key as the phone shows it, from `PairStart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_pairing: Option<DisplayPairing>,
 }
 
 impl Response {
