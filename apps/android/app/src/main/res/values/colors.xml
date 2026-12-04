@@ -11,7 +11,6 @@
     <color name="kite_error">#B63E1C</color>
     <color name="kite_surface">#FFFFFF</color>
     <color name="kite_line">#7C828D</color>
-    <color name="kite_step_current">#EDD8CB</color>
     <color name="kite_ripple">#33FFFFFF</color>
     <color name="kite_ripple_outline">#29B63E1C</color>
 </resources>
