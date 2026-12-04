@@ -43,7 +43,7 @@ Windows asks for administrator permission.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
+2. In Kite on the phone, open **Computers** and tap **Add computer**. Pairing stays open for two minutes.
 3. On the computer, open **Kite** from the Start menu (its icon sits in the tray; Windows 11 hides
    new icons behind the arrow at the right of the taskbar) and click **Pair a phone**. Say yes to
    the permission question.
@@ -54,6 +54,10 @@ Windows asks for administrator permission.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
 the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.
+
+If Connect shows **Pair again**, open **Computers > Add computer** on the phone first. Then click
+**Pair again** on the computer and finish pairing. Kite retries the original connection.
+Click **Cancel** to dismiss the offer. Disconnect before pairing while a connection is active.
 
 ## 6. Connect
 

@@ -58,22 +58,36 @@ fn arguments(transport: &Transport) -> Option<String> {
 
 pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) {
     let handle = ui.as_weak();
-    let cmds = cmds.clone();
+    let commands = cmds.clone();
     ui.on_pair_start(move || {
         let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_elevating()) else {
             return;
         };
-        let Some(transport) = crate::with_state(|state| crate::transport(state, false)) else {
-            return;
-        };
-        start(&ui, &cmds, &transport, None);
+        let target = crate::with_state(|state| {
+            if !state.view.can_pair() || state.action_pending.is_some() {
+                return None;
+            }
+            if ui.get_pair_again() {
+                let request = state.view.recovery_request()?;
+                if let Request::Connect { transport, .. } = request {
+                    return Some((transport.clone(), Some(request.clone())));
+                }
+                return None;
+            }
+            crate::transport(state, false).map(|transport| (transport, None))
+        });
+        if let Some((transport, retry)) = target {
+            start(&ui, &commands, &transport, retry);
+        }
     });
-}
-
-pub fn recover(ui: &AppWindow, cmds: &UnboundedSender<Cmd>, request: Request) {
-    if let Request::Connect { transport, .. } = &request {
-        start(ui, cmds, transport, Some(request.clone()));
-    }
+    let handle = ui.as_weak();
+    let commands = cmds.clone();
+    ui.on_dismiss_recovery(move || {
+        if let Some(ui) = handle.upgrade() {
+            ui.set_pair_elevation_note("".into());
+        }
+        let _ = commands.send(Cmd::DismissRecovery);
+    });
 }
 
 fn start(
@@ -99,11 +113,33 @@ fn start(
             let _ = handle.upgrade_in_event_loop(move |ui| {
                 ui.set_pair_elevating(false);
                 let cmd = match result {
-                    Ok(true) => retry.map_or(Cmd::Refresh, Cmd::RetryConnect),
-                    Ok(false) => Cmd::Refresh,
+                    Ok(true) => {
+                        let retry = retry.filter(|request| {
+                            crate::with_state(|s| s.view.recovery_request() == Some(request))
+                        });
+                        if let Some(request) = retry {
+                            if cmds.send(Cmd::RetryConnect(request)).is_ok() {
+                                crate::with_state(|s| {
+                                    s.action_pending = Some(crate::Action::Connect)
+                                });
+                                ui.set_action_pending("Connecting".into());
+                            }
+                            return;
+                        }
+                        ui.set_pair_elevation_note("Phone paired.".into());
+                        Cmd::Refresh
+                    }
+                    Ok(false) => {
+                        ui.set_pair_elevation_note("Pairing closed.".into());
+                        Cmd::DismissRecovery
+                    }
                     Err(error) => {
                         ui.set_pair_elevation_note(error.to_string().into());
-                        Cmd::Refresh
+                        if error.kind() == std::io::ErrorKind::Interrupted {
+                            Cmd::DismissRecovery
+                        } else {
+                            Cmd::Refresh
+                        }
                     }
                 };
                 let _ = cmds.send(cmd);

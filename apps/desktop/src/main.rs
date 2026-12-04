@@ -316,8 +316,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
     let (ui_weak, tray_weak) = (ui.as_weak(), tray.as_weak());
     let seen = visible.clone();
-    #[cfg(windows)]
-    let recovery_cmds = cmds.downgrade();
     std::thread::Builder::new()
         .name("kite-worker".into())
         .spawn(move || {
@@ -326,12 +324,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 .build()
                 .expect("the tokio runtime starts");
             let publish = move |view: View| {
-                #[cfg(windows)]
-                let recovery_cmds = recovery_cmds.clone();
                 let (ui, tray) = (ui_weak.clone(), tray_weak.clone());
                 let _ = slint::invoke_from_event_loop(move || {
-                    #[cfg(windows)]
-                    let recovery = view.recovery.clone();
                     let pair_answered = with_state(|s| {
                         let answered =
                             view.pair_answers != s.view.pair_answers || view.unreachable.is_some();
@@ -356,12 +350,6 @@ fn main() -> Result<(), slint::PlatformError> {
                             ui.set_pair_pending(false);
                         }
                         render(&ui, &tray);
-                        #[cfg(windows)]
-                        if let (Some(request), Some(recovery_cmds)) =
-                            (recovery, recovery_cmds.upgrade())
-                        {
-                            windows_pair::recover(&ui, &recovery_cmds, request);
-                        }
                     }
                 });
             };
@@ -502,7 +490,9 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     let (handle, c, r) = (ui.as_weak(), cmds.clone(), redraw.clone());
     let action = move || {
         if let Some(ui) = handle.upgrade() {
-            if !ui.get_pair_elevating() && !ui.get_pair_pending() && ui.get_pair_step() == 0 {
+            if ui.get_locked()
+                || (!ui.get_pair_elevating() && !ui.get_pair_pending() && ui.get_pair_step() == 0)
+            {
                 act(&c);
                 r();
             }
@@ -583,7 +573,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_pending()) else {
             return;
         };
-        if let Some(transport) = with_state(|s| transport(s, false)) {
+        if let Some(transport) = with_state(|s| {
+            (s.view.can_pair() && s.action_pending.is_none())
+                .then(|| transport(s, false))
+                .flatten()
+        }) {
             ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
@@ -664,7 +658,11 @@ fn remember(s: &State) {
 fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
         let card = present::card(&s.view, s.settings.mode, link(s, true));
-        if s.action_pending.is_some() || !card.enabled || s.view.unreachable.is_some() {
+        if s.action_pending.is_some()
+            || !card.enabled
+            || s.view.unreachable.is_some()
+            || s.view.recovery_request().is_some()
+        {
             return;
         }
         let cmd = match card.action {
@@ -703,20 +701,24 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_kind(kind);
         // First run: the card says "Set up Kite", and once the phone is there the main button pairs.
         let guide = setup.as_ref().filter(|_| card.icon != Icon::Error);
+        let recovery = v.recovery_request().is_some();
         let pair_next = setup.as_ref().is_some_and(|su| su.pair_next);
         ui.set_headline(guide.map_or(card.headline, |_| "Set up Kite").into());
         ui.set_detail(guide.map_or(card.detail.as_str(), |su| su.detail()).into());
         ui.set_details(card.details.clone().into());
-        ui.set_main_pair(pair_next);
+        ui.set_main_pair(pair_next || recovery);
+        ui.set_pair_again(recovery);
         ui.set_action_label(
-            if pair_next {
+            if recovery {
+                "Pair again"
+            } else if pair_next {
                 "Pair a phone"
             } else {
                 card.label
             }
             .into(),
         );
-        ui.set_action_enabled(card.enabled || pair_next);
+        ui.set_action_enabled(card.enabled || pair_next || recovery);
         ui.set_action_pending(
             match s.action_pending {
                 Some(Action::Connect) => "Connecting",
@@ -781,7 +783,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());
-        ui.set_pair_enabled(link(s, false).ready());
+        ui.set_pair_enabled(v.can_pair() && link(s, false).ready());
         ui.set_wifi(s.settings.wifi);
         ui.set_wifi_addr(s.wifi_text.clone().into());
         ui.set_wifi_error(wifi_error.into());
@@ -801,7 +803,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             .into(),
         );
         tray.set_toggle_enabled(
-            card.enabled && s.action_pending.is_none() && v.unreachable.is_none(),
+            card.enabled && s.action_pending.is_none() && v.unreachable.is_none() && !recovery,
         );
         // The speed is only polled while the window is open.
         let rate = (s.open && card.icon == Icon::Connected).then(|| v.up.saturating_add(v.down));

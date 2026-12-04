@@ -45,7 +45,7 @@ Pairing tells each side which device to trust.
 
 1. Plug the phone into the Mac. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
+2. In Kite on the phone, open **Computers** and tap **Add computer**. Pairing stays open for two minutes.
 3. On the Mac, open **Kite** from Applications and click **Pair a phone**. A window opens that
    shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`. (Or in Terminal: `kite pair --usb`.)
 4. The phone asks "Allow this computer?" and shows a fingerprint. If it is the same, tap **Allow**.

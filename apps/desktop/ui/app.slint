@@ -827,6 +827,7 @@ export component AppWindow inherits Window {
     in property <string> fingerprint;
     in property <string> pair-note;
     in property <bool> pair-enabled;
+    in property <bool> pair-again;
     in-out property <bool> pair-pending;
     in-out property <bool> pair-elevating;
     in-out property <string> pair-elevation-note;
@@ -841,6 +842,7 @@ export component AppWindow inherits Window {
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
     callback pair-start();
+    callback dismiss-recovery();
     pure callback pair-code-valid(string) -> bool;
     callback pair-submit(string);
     callback pair-cancel();
@@ -859,12 +861,15 @@ export component AppWindow inherits Window {
     property <bool> copied: false;
     property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
 
-    property <bool> show-action: root.blocker == "" && root.pair-step == 0;
+    property <bool> show-action: root.blocker == "" && (root.pair-step == 0 || root.locked);
+    property <bool> pair-from-options: false;
+    property <bool> pairing-in-progress: root.pair-pending || root.pair-elevating;
+    property <string> elevation-feedback: root.pair-elevating
+        ? "Approve the Windows prompt, then continue in the Kite pairing window."
+        : root.pair-elevation-note;
     out property <bool> show-kite: sky.absolute-position.y + sky.height > sv.absolute-position.y
         && sky.absolute-position.y < sv.absolute-position.y + sv.height;
-    property <string> pair-status: root.pair-elevating ? "Approve the Windows prompt, then continue in the Kite pairing window."
-        : root.pair-elevation-note != "" ? root.pair-elevation-note
-        : root.pair-pending
+    property <string> pair-status: root.pair-pending
         ? (root.pair-step == 1 ? "Checking the code…" : "Open Kite on your phone and look for the pairing request.")
         : root.pair-note;
 
@@ -1229,11 +1234,23 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Heading { text: "Pairing"; }
                     Btn {
-                        text: "Pair a phone";
-                        enabled: root.pair-enabled && root.action-pending == "" && !root.pair-pending && !root.pair-elevating;
+                        text: root.pair-from-options && root.pairing-in-progress ? "Starting pairing" : "Pair a phone";
+                        enabled: root.pair-enabled && root.action-pending == "" && !root.pairing-in-progress;
+                        description: root.locked ? "Disconnect before pairing a phone." : "";
                         quiet: true;
-                        clicked => { root.pair-start(); }
+                        clicked => {
+                            root.pair-from-options = true;
+                            root.pair-start();
+                        }
                         revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    if root.pair-from-options && root.elevation-feedback != "": Note {
+                        text: root.elevation-feedback;
+                        changed height => {
+                            if self.height > 0px {
+                                root.reveal(self.absolute-position.y, self.height);
+                            }
+                        }
                     }
                 }
             }
@@ -1244,7 +1261,7 @@ export component AppWindow inherits Window {
         visible: root.show-action;
         y: root.height - self.height;
         width: root.width;
-        height: max(72px, power.preferred-height + 24px);
+        height: footer-content.preferred-height;
         background: Theme.bg;
 
         Rectangle {
@@ -1252,21 +1269,40 @@ export component AppWindow inherits Window {
             y: 0px;
             background: Theme.line.with-alpha(0.5);
         }
-        power := Btn {
-            x: 16px;
-            y: 12px;
-            width: parent.width - 32px;
-            height: parent.height - 24px;
-            primary: true;
-            text: root.pair-pending || root.pair-elevating ? "Starting pairing"
-                : root.action-pending != "" ? root.action-pending : root.action-label;
-            enabled: root.show-action && root.action-enabled && root.action-pending == ""
-                && !root.pair-pending && !root.pair-elevating;
-            clicked => {
-                if root.main-pair {
-                    root.pair-start();
-                } else {
-                    root.action();
+        footer-content := VerticalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+
+            if (!root.pair-from-options || !root.options-open || root.main-pair) && root.elevation-feedback != "": Note {
+                text: root.elevation-feedback;
+            }
+            if root.pair-again && !root.pairing-in-progress: Note {
+                text: "On the phone, open Kite and tap Computers > Add computer first.";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                power := Btn {
+                    min-height: 48px;
+                    horizontal-stretch: 1;
+                    primary: true;
+                    text: !root.locked && !root.pair-from-options && root.pairing-in-progress ? "Starting pairing"
+                        : root.action-pending != "" ? root.action-pending : root.action-label;
+                    enabled: root.show-action && root.action-enabled && root.action-pending == ""
+                        && (root.locked || !root.pairing-in-progress);
+                    clicked => {
+                        if root.main-pair {
+                            root.pair-from-options = false;
+                            root.pair-start();
+                        } else {
+                            root.action();
+                        }
+                    }
+                }
+                if root.pair-again && !root.pairing-in-progress && root.action-pending == "": Btn {
+                    text: "Cancel";
+                    clicked => { root.dismiss-recovery(); }
                 }
             }
         }

@@ -45,7 +45,7 @@ Linux asks for `sudo`.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
+2. In Kite on the phone, open **Computers** and tap **Add computer**. Pairing stays open for two minutes.
 3. On the computer, open a terminal and run:
 
    ```
