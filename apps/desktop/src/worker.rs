@@ -36,9 +36,6 @@ pub enum Cmd {
     SetAutoConnect {
         on: bool,
     },
-    // Not sent on Windows (pairing runs elevated in its own window) or on Linux (the daemon refuses
-    // the app, so the window shows the command to run).
-    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     PairStart {
         transport: Transport,
     },
@@ -71,9 +68,12 @@ pub enum Pair {
     Idle,
     /// The phone is showing a code. The fingerprint is this computer's, for the user to compare
     /// with the one on the phone.
-    Waiting { fingerprint: String },
+    Waiting {
+        fingerprint: String,
+    },
     /// Paired; the start of the phone's key.
     Done(String),
+    Failed(String),
 }
 
 /// Everything the UI shows.
@@ -91,6 +91,8 @@ pub struct View {
     pub up: u64,
     pub down: u64,
     pub pair: Pair,
+    /// Lets the window acknowledge a reply even if two attempts have the same outcome.
+    pub pair_answers: u64,
     /// The daemon refused the last command; its words.
     pub message: Option<String>,
     /// Seconds the tunnel has been up.
@@ -266,31 +268,54 @@ impl Worker {
             }
             Cmd::PairStart { transport } => {
                 let req = Request::PairStart { transport };
-                if let Some(r) = self.ask(req, COMMAND_WAIT).await {
-                    // The fingerprint is the user's only check that the phone talks to this
-                    // computer, so a daemon that does not give one ends the pairing.
-                    self.pair_at = Some(Instant::now());
-                    self.view.pair = match r.fingerprint {
-                        Some(fingerprint) => Pair::Waiting { fingerprint },
-                        None => {
-                            self.view.message = Some(NO_FINGERPRINT.into());
-                            Pair::Idle
-                        }
-                    };
+                match self.ask(req, COMMAND_WAIT).await {
+                    Some(r) => {
+                        self.pair_at = Some(Instant::now());
+                        self.view.pair = match r.fingerprint.filter(|value| !value.is_empty()) {
+                            Some(fingerprint) => Pair::Waiting { fingerprint },
+                            None => Pair::Failed(NO_FINGERPRINT.into()),
+                        };
+                    }
+                    None => self.pair_failed("Could not start pairing. Try again."),
                 }
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
             Cmd::Pair { code } => {
-                // One try per start, whatever the code: the dialog is over either way.
-                let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
-                self.view.pair = match r.and_then(|r| r.peers?.into_iter().next()) {
-                    Some(key) => Pair::Done(key.chars().take(8).collect()),
-                    None => Pair::Idle,
-                };
-                self.slow_at = None;
+                if matches!(self.view.pair, Pair::Waiting { .. }) {
+                    let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
+                    match r.and_then(|r| r.peers?.into_iter().next()) {
+                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                    }
+                    self.slow_at = None;
+                }
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
-            Cmd::PairCancel => self.view.pair = Pair::Idle,
+            Cmd::PairCancel => {
+                self.view.pair = if matches!(self.view.pair, Pair::Waiting { .. }) {
+                    Pair::Failed(
+                        "Pairing closed. The unused code expires within two minutes.".into(),
+                    )
+                } else {
+                    Pair::Idle
+                };
+            }
             Cmd::Refresh => self.slow_at = None,
         }
+    }
+
+    fn pair_failed(&mut self, fallback: &str) {
+        let why = self.view.message.take().unwrap_or_else(|| fallback.into());
+        self.view.pair = Pair::Failed(if why.starts_with("changing the paired phones needs") {
+            if cfg!(windows) {
+                "Pairing needs an administrator. Ask an administrator to pair this phone."
+            } else {
+                "Only the system administrator or the account running the Kite service can pair a phone."
+            }
+            .into()
+        } else {
+            why
+        });
     }
 
     /// Reads the daemon. With the window closed only the state is asked for.
@@ -300,6 +325,7 @@ impl Worker {
             if self.view.unreachable.is_some() {
                 self.view = View {
                     unreachable: self.view.unreachable.take(),
+                    pair_answers: self.view.pair_answers,
                     ..View::default()
                 };
                 self.meter.reset();
@@ -319,8 +345,7 @@ impl Worker {
         let waiting = self.view.status.as_ref().is_some_and(|s| s.pairing);
         let started = self.pair_at.is_some_and(|t| t.elapsed() > PAIR_GRACE);
         if matches!(self.view.pair, Pair::Waiting { .. }) && !waiting && started {
-            self.view.pair = Pair::Idle;
-            self.view.message = Some("The pairing expired. Start it again.".into());
+            self.view.pair = Pair::Failed("The pairing expired. Start it again.".into());
         }
         if !open {
             // A reading from before the window closed would give a wrong speed on reopening, and
@@ -667,8 +692,9 @@ mod tests {
             code: "000000".into(),
         })
         .await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert_eq!(w.view.message.as_deref(), Some("the code does not match"));
+        assert_eq!(w.view.pair, Pair::Failed("the code does not match".into()));
+        assert!(w.view.message.is_none());
+        assert_eq!(w.view.pair_answers, 4);
     }
 
     #[tokio::test]
@@ -676,8 +702,36 @@ mod tests {
         let (path, _) = daemon("nofp", |_| Response::ok());
         let mut w = worker(path);
         w.command(Cmd::PairStart { transport: usb() }).await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert_eq!(w.view.message.as_deref(), Some(NO_FINGERPRINT));
+        assert_eq!(w.view.pair, Pair::Failed(NO_FINGERPRINT.into()));
+    }
+
+    #[tokio::test]
+    async fn a_denied_pairing_never_sends_the_code() {
+        let (path, asked) = daemon("pair-denied", |_| {
+            Response::err("changing the paired phones needs root or the daemon's user; try sudo")
+        });
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        assert!(matches!(&w.view.pair, Pair::Failed(why) if why.contains("administrator")));
+        w.command(Cmd::Pair {
+            code: "123456".into(),
+        })
+        .await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_the_code_field_never_sends_a_code() {
+        let (path, asked) = idle_daemon("pair-close");
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        w.command(Cmd::PairCancel).await;
+        assert!(matches!(&w.view.pair, Pair::Failed(why) if why.contains("expires")));
+        w.command(Cmd::Pair {
+            code: "123456".into(),
+        })
+        .await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -691,8 +745,10 @@ mod tests {
         // The idle daemon reports no pairing waiting.
         w.pair_at = Some(Instant::now() - Duration::from_secs(60));
         w.poll(false).await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert!(w.view.message.unwrap().contains("expired"));
+        assert_eq!(
+            w.view.pair,
+            Pair::Failed("The pairing expired. Start it again.".into())
+        );
     }
 
     #[test]

@@ -7,14 +7,10 @@
 #![deny(unsafe_code)]
 
 mod daemon;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod elevate;
 mod kite;
 mod launch;
 mod present;
 mod settings;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod terminal;
 mod worker;
 
 use kite::Kite;
@@ -52,15 +48,14 @@ struct State {
     steps: Rc<VecModel<SetupStep>>,
     chips: Rc<VecModel<SharedString>>,
     kite: Kite,
+    cloud_ms: f32,
+    motion_reduced: bool,
     /// The window is open; the kite only gets frames then.
     open: bool,
     /// When the last frame was drawn.
     last: Instant,
     /// `--reduced-motion`: the reduced variant whatever the system says.
     reduced: bool,
-    /// Windows and Linux: what the window says about pairing outside the app (the elevated window,
-    /// the command to run in a terminal), and since when.
-    pair_note: Option<(String, Instant)>,
 }
 
 thread_local! {
@@ -70,15 +65,11 @@ thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The pairing button: on Linux it copies the command to run, as the daemon refuses the app.
-const PAIR_LABEL: &str = if cfg!(target_os = "linux") {
-    "Copy the pairing command"
-} else {
-    "Pair a phone"
-};
-
 /// 30 frames a second is all the kite's loops need.
 const FRAME: Duration = Duration::from_millis(33);
+const CLOUD_CYCLE_MS: f32 = 64_000.0;
+const CLOUD_STEP_MS: f32 = 128.0;
+const CLOUD_REST: f32 = 0.26;
 
 /// The kite's frames go to the window only while it is open and something moves; at rest and
 /// with the window closed no timer runs and nothing wakes up.
@@ -117,6 +108,9 @@ fn pace(ui: &AppWindow) {
                         let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
                         s.last = now;
                         s.kite.tick(ms);
+                        if !s.motion_reduced && s.view.icon() == Icon::Connected {
+                            s.cloud_ms = (s.cloud_ms + ms.min(100.0)) % CLOUD_CYCLE_MS;
+                        }
                         s.kite.animating()
                     });
                     draw_kite(&ui);
@@ -130,7 +124,12 @@ fn pace(ui: &AppWindow) {
 }
 
 fn draw_kite(ui: &AppWindow) {
-    let f = with_state(|s| s.kite.frame());
+    let (f, cloud_ms) = with_state(|s| (s.kite.frame(), s.cloud_ms));
+    // Slow enough to advance about one pixel per update in the default window.
+    let phase = (cloud_ms / CLOUD_STEP_MS).floor() * (CLOUD_STEP_MS / CLOUD_CYCLE_MS);
+    if ui.get_cloud_phase() != phase {
+        ui.set_cloud_phase(phase);
+    }
     let p = f.points;
     ui.set_kite(KiteFrame {
         x0: p[0].0,
@@ -180,6 +179,7 @@ fn read_system_prefs(ui: &AppWindow) {
                     let reduced = with_state(|s| {
                         let reduced = s.reduced || reduced;
                         s.kite.set_reduced(reduced);
+                        s.motion_reduced = reduced;
                         reduced
                     });
                     let theme = ui.global::<Theme>();
@@ -273,6 +273,8 @@ fn main() -> Result<(), slint::PlatformError> {
         .as_deref()
         .map(Settings::load)
         .unwrap_or_default();
+    let mut kite = Kite::new();
+    kite.set_reduced(reduced);
     STATE.set(Some(State {
         wifi_text: settings.wifi_addr.clone(),
         settings,
@@ -282,15 +284,15 @@ fn main() -> Result<(), slint::PlatformError> {
         phones: phones.clone(),
         steps: steps.clone(),
         chips: chips.clone(),
-        kite: Kite::new(),
+        kite,
+        cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
+        motion_reduced: reduced,
         open: false,
         last: Instant::now(),
         reduced,
-        pair_note: None,
     }));
 
     let ui = AppWindow::new()?;
-    ui.set_pair_label(PAIR_LABEL.into());
     ui.set_phones(ModelRc::from(phones));
     ui.set_steps(ModelRc::from(steps));
     ui.set_chips(ModelRc::from(chips));
@@ -311,8 +313,16 @@ fn main() -> Result<(), slint::PlatformError> {
             let publish = move |view: View| {
                 let (ui, tray) = (ui_weak.clone(), tray_weak.clone());
                 let _ = slint::invoke_from_event_loop(move || {
-                    with_state(|s| s.view = view);
+                    let pair_answered = with_state(|s| {
+                        let answered =
+                            view.pair_answers != s.view.pair_answers || view.unreachable.is_some();
+                        s.view = view;
+                        answered
+                    });
                     if let (Some(ui), Some(tray)) = (ui.upgrade(), tray.upgrade()) {
+                        if pair_answered {
+                            ui.set_pair_pending(false);
+                        }
                         render(&ui, &tray);
                     }
                 });
@@ -382,12 +392,8 @@ fn show(
     // the state it is in: what changed meanwhile is not replayed, and the loops start from there.
     let was_open = with_state(|s| std::mem::replace(&mut s.open, true));
     if !was_open {
-        with_state(|s| {
-            s.kite.set_reduced(s.reduced);
-            s.kite.settle();
-        });
         ui.global::<Theme>()
-            .set_reduced_motion(with_state(|s| s.reduced));
+            .set_reduced_motion(with_state(|s| s.motion_reduced));
         draw_kite(ui);
         pace(ui);
         read_system_prefs(ui);
@@ -485,43 +491,22 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         let _ = c.send(Cmd::SetAutoConnect { on });
     });
 
-    let (c, r) = (cmds.clone(), redraw.clone());
+    let (c, handle) = (cmds.clone(), ui.as_weak());
     ui.on_pair_start(move || {
+        let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_pending()) else {
+            return;
+        };
         if let Some(transport) = with_state(|s| transport(s, false)) {
-            // On Windows pairing needs an administrator, so it runs in a window of its own.
-            #[cfg(windows)]
-            {
-                let note = elevate::start(&transport).map_or_else(|m| m, |()| elevate::NOTE.into());
-                with_state(|s| s.pair_note = Some((note, Instant::now())));
-                r();
-                let _ = &c;
-            }
-            // The daemon lets only root and its own user pair, so on Linux the window shows the
-            // command to run in a terminal and copies it.
-            #[cfg(target_os = "linux")]
-            {
-                let note = match terminal::command(&transport) {
-                    Some(cmd) if terminal::copy(&cmd) => format!("Copied. {}", terminal_note(&cmd)),
-                    Some(cmd) => terminal_note(&cmd),
-                    None => "The phone's address has characters that cannot be passed on.".into(),
-                };
-                with_state(|s| s.pair_note = Some((note, Instant::now())));
-                r();
-                let _ = &c;
-            }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            {
-                let _ = &r;
-                let _ = c.send(Cmd::PairStart { transport });
-            }
+            ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
-    let c = cmds.clone();
+    ui.on_pair_code_valid(|code| valid_pair_code(code.as_str()));
+    let (c, handle) = (cmds.clone(), ui.as_weak());
     ui.on_pair_submit(move |code| {
-        // The field takes digits only; anything else would be refused by the daemon anyway.
-        let code: String = code.chars().filter(char::is_ascii_digit).collect();
-        if code.len() == 6 {
-            let _ = c.send(Cmd::Pair { code });
+        if let Some(ui) = handle.upgrade() {
+            if !ui.get_pair_pending() && valid_pair_code(code.as_str()) {
+                ui.set_pair_pending(c.send(Cmd::Pair { code: code.into() }).is_ok());
+            }
         }
     });
     let c = cmds.clone();
@@ -530,9 +515,17 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     });
 }
 
-#[cfg(target_os = "linux")]
-fn terminal_note(cmd: &str) -> String {
-    format!("Pairing needs a terminal. Run this, then type the 6-digit code the phone shows: {cmd}")
+fn valid_pair_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|digit| digit.is_ascii_digit())
+}
+
+#[cfg(test)]
+#[test]
+fn the_pair_code_must_match_the_field_exactly() {
+    assert!(valid_pair_code("012345"));
+    for code in ["12345", "1234567", "12 3456", "123456a", "12345\u{0666}"] {
+        assert!(!valid_pair_code(code));
+    }
 }
 
 fn picked(s: &State) -> Option<&str> {
@@ -619,7 +612,14 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_detail(guide.map_or(card.detail.as_str(), |su| su.detail()).into());
         ui.set_details(card.details.clone().into());
         ui.set_main_pair(pair_next);
-        ui.set_action_label(if pair_next { PAIR_LABEL } else { card.label }.into());
+        ui.set_action_label(
+            if pair_next {
+                "Pair a phone"
+            } else {
+                card.label
+            }
+            .into(),
+        );
         ui.set_action_enabled(card.enabled || pair_next);
         ui.set_current_step(setup.as_ref().map_or(0, |su| su.current() as i32));
         sync(
@@ -669,24 +669,12 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_speed_down(format_rate(v.down).into());
         let (step, fingerprint, note) = match &v.pair {
             Pair::Idle => (0, String::new(), String::new()),
+            Pair::Failed(why) => (0, String::new(), why.clone()),
             Pair::Waiting { fingerprint } => (1, fingerprint.clone(), String::new()),
             Pair::Done(key) => (2, String::new(), format!("Paired with phone {key}.")),
         };
-        // The note of an elevated pairing stays for a few minutes, as long as that window might.
-        let note = match &s.pair_note {
-            Some((text, at)) if at.elapsed() < Duration::from_secs(300) && step == 0 => {
-                text.clone()
-            }
-            _ => note,
-        };
-        // On Linux the window always says what to run, until the pairing has started some other way.
-        #[cfg(target_os = "linux")]
-        let note = match transport(s, false).as_ref().and_then(terminal::command) {
-            Some(cmd) if step == 0 && note.is_empty() => terminal_note(&cmd),
-            _ => note,
-        };
-        ui.set_pair_step(step);
         ui.set_fingerprint(fingerprint.into());
+        ui.set_pair_step(step);
         ui.set_pair_note(note.into());
         ui.set_pair_enabled(link(s, false).ready());
         ui.set_wifi(s.settings.wifi);
@@ -712,7 +700,9 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let rate = (s.open && card.icon == Icon::Connected).then(|| v.up.saturating_add(v.down));
         tray.set_status(present::tray_line(v, link(s, true), rate).into());
 
-        s.kite.show(present::kite_state(v));
+        if s.kite.show(present::kite_state(v)) && !s.open {
+            s.kite.settle();
+        }
         if card.icon == Icon::Connected {
             s.kite
                 .throughput(v.up.saturating_add(v.down) as f32 * 8.0 / 1e6);
