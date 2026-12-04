@@ -27,7 +27,7 @@ pub fn udpgw_frames(mut data: &[u8]) {
 pub fn noise_frames(data: &[u8]) {
     block_on(async {
         if let Ok(key) = noise::StaticKey::generate() {
-            let _ = noise::accept(tokio::io::join(data, tokio::io::sink()), &key).await;
+            let _ = noise::accept_on(tokio::io::join(data, tokio::io::sink()), &key, true).await;
         }
         let Ok((mut client, mut server)) = noise::pair().await else {
             return;
