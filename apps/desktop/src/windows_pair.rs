@@ -75,14 +75,13 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) {
                 return None;
             }
             crate::transport(state, false).map(|transport| {
-                let retry = (ui.get_main_pair() && matches!(transport, Transport::Usb { .. }))
-                    .then(|| Request::Connect {
-                        transport: transport.clone(),
-                        mode: state.settings.mode,
-                        kill_switch: state.settings.kill_switch
-                            && state.settings.mode == kite_ipc::Mode::Tun,
-                        listen: None,
-                    });
+                let retry = ui.get_main_pair().then(|| Request::Connect {
+                    transport: transport.clone(),
+                    mode: state.settings.mode,
+                    kill_switch: state.settings.kill_switch
+                        && state.settings.mode == kite_ipc::Mode::Tun,
+                    listen: None,
+                });
                 (transport, retry)
             })
         });
@@ -230,14 +229,19 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
             // The helper always uses the service pipe, including in debug builds.
             let socket = Path::new(DEFAULT_SOCKET);
             let display = match &transport {
-                Transport::Usb { serial } => Some(serial.clone()),
+                Transport::Usb { serial } => Some(Request::PairDisplayStart {
+                    serial: serial.clone(),
+                }),
+                Transport::Wifi { addr } => {
+                    Some(Request::PairDisplayWifiStart { addr: addr.clone() })
+                }
                 _ => None,
             };
-            let usb = display.is_some();
-            let result = if let Some(serial) = display {
+            let auto_close = display.is_some();
+            let result = if let Some(request) = display {
                 rt.block_on(exchange_display(
                     socket,
-                    serial,
+                    request,
                     code_rx,
                     |code, is_display| {
                         handle
@@ -271,7 +275,7 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
                     Ok(true) => {
                         ui.set_finished(true);
                         ui.set_message("Phone paired.".into());
-                        if usb {
+                        if auto_close {
                             let _ = slint::quit_event_loop();
                         }
                     }
@@ -306,24 +310,18 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
 
 async fn exchange_display(
     socket: &Path,
-    serial: Option<String>,
-    mut codes: Receiver<String>,
+    start: Request,
+    codes: Receiver<String>,
     show_code: impl FnOnce(String, bool) -> bool,
 ) -> Result<bool, String> {
-    let reply = call(socket, &Request::PairDisplayStart { serial }, COMMAND_WAIT)
-        .await
-        .map_err(message)?;
+    let reply = call(socket, &start, COMMAND_WAIT).await.map_err(message)?;
     let Some(pairing) = reply.display_pairing else {
         return exchange_legacy_code(socket, reply.fingerprint, codes, |fingerprint| {
             show_code(fingerprint, false)
         })
         .await;
     };
-    let proceed = show_code(pairing.code, true)
-        && matches!(
-            tokio::time::timeout(Duration::from_secs(120), codes.recv()).await,
-            Ok(Some(_))
-        );
+    let proceed = show_code(pairing.code, true);
     let request = Request::PairDisplayAnswer {
         attempt: pairing.attempt,
         allow: proceed,

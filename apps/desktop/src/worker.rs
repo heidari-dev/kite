@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 /// Time between polls while the window is open, and while only the tray is.
 const POLL_OPEN: Duration = Duration::from_secs(1);
@@ -19,6 +20,51 @@ const POLL_WAIT: Duration = Duration::from_secs(5);
 pub(crate) const COMMAND_WAIT: Duration = Duration::from_secs(35);
 /// Connecting this long gets a hint about the phone.
 const SLOW_CONNECT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Discovery {
+    pub paired: bool,
+    pub pair_requested: bool,
+    pub connect_requested: bool,
+}
+
+pub async fn discover(
+    socket: PathBuf,
+    mut selected: watch::Receiver<Option<Transport>>,
+    publish: impl Fn(Transport, Option<Discovery>),
+) {
+    loop {
+        let target = selected.borrow_and_update().clone();
+        if let Some(transport) = target {
+            let request = Request::Probe {
+                transport: transport.clone(),
+            };
+            let reply = tokio::select! {
+                result = call(&socket, &request, Duration::from_secs(7)) => result,
+                changed = selected.changed() => {
+                    if changed.is_err() { return; }
+                    continue;
+                }
+            };
+            publish(
+                transport,
+                reply.ok().and_then(|r| {
+                    Some(Discovery {
+                        paired: r.probe_paired.unwrap_or(false),
+                        pair_requested: r.pair_requested?,
+                        connect_requested: r.connect_requested.unwrap_or(false),
+                    })
+                }),
+            );
+            tokio::select! {
+                () = tokio::time::sleep(SLOW) => {},
+                changed = selected.changed() => if changed.is_err() { return; },
+            }
+        } else if selected.changed().await.is_err() {
+            return;
+        }
+    }
+}
 
 pub(crate) const NO_FINGERPRINT: &str =
     "The daemon did not say which computer this is, so the phone's \

@@ -83,6 +83,9 @@ pub enum Request {
     PairDisplayStart {
         serial: Option<String>,
     },
+    PairDisplayWifiStart {
+        addr: Option<String>,
+    },
     /// Approves or cancels exactly the attempt returned to the elevated pairing window.
     PairDisplayAnswer {
         attempt: u64,
@@ -155,6 +158,9 @@ impl Request {
                 check_transport(&Transport::Usb {
                     serial: serial.clone(),
                 })?;
+            }
+            Self::PairDisplayWifiStart { addr } => {
+                check_transport(&Transport::Wifi { addr: addr.clone() })?
             }
             Self::Pair { code } if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) => {
                 return bad("code");
@@ -275,6 +281,10 @@ pub struct Response {
     /// Set on a successful `Probe`. True when pairing is open on the phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_requested: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_paired: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_requested: Option<bool>,
     /// Hex public keys: `Peers`, and the phone just paired by `Pair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,

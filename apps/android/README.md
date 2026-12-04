@@ -43,7 +43,7 @@ upgrading the plugin.
 
 ## Try it
 
-Install the APK, open Kite and tap **Start sharing**. For USB, enable USB debugging in Android's
+Install the APK and open Kite. For USB, enable USB debugging in Android's
 Developer options, connect with a USB data cable, and approve Android's debugging prompt for
 your computer. **USB setup** in Kite shows these steps.
 

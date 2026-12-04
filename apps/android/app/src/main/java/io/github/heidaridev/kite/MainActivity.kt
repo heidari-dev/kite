@@ -19,7 +19,6 @@ import android.text.format.Formatter
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -35,7 +34,6 @@ class MainActivity : Activity() {
     private lateinit var detail: TextView
     private lateinit var speed: TextView
     private lateinit var toggle: Button
-    private lateinit var pair: Button
     private lateinit var usbHelp: Button
     private lateinit var detailsToggle: Button
     private lateinit var errorDetails: TextView
@@ -55,6 +53,8 @@ class MainActivity : Activity() {
     private var showDetails = false
     private var openedAt = 0L
     private var sawCode = false
+    private var pausedSharing = false
+    private var connectingUntil = 0L
 
     // Throughput, from the byte counters of the last two looks; bytes per second.
     private var lastAt = 0L
@@ -86,7 +86,6 @@ class MainActivity : Activity() {
         detail = findViewById(R.id.detail)
         speed = findViewById(R.id.speed)
         toggle = findViewById(R.id.toggle)
-        pair = findViewById(R.id.pair)
         usbHelp = findViewById(R.id.usb_help)
         detailsToggle = findViewById(R.id.details_toggle)
         errorDetails = findViewById(R.id.error_details)
@@ -111,7 +110,27 @@ class MainActivity : Activity() {
             handler.postDelayed({ show() }, 200)
         }
         toggle.setOnClickListener {
-            if (RelayService.serving) stop() else start()
+            val relay = RelayService.relay
+            if (!RelayService.serving || relay == null) {
+                pausedSharing = false
+                start()
+            } else if (relay.stats().tunnels > 0u) {
+                pausedSharing = true
+                stop()
+            } else if (openedAt != 0L || connectingUntil > SystemClock.elapsedRealtime()) {
+                relay.cancelRequest()
+                openedAt = 0L
+                connectingUntil = 0L
+            } else when (relay.discoveredComputer()) {
+                true -> if (relay.requestConnect()) {
+                    connectingUntil = SystemClock.elapsedRealtime() + 15_000L
+                }
+                false -> {
+                    relay.openPairing()
+                    openedAt = SystemClock.elapsedRealtime()
+                }
+                null -> Unit
+            }
             handler.postDelayed({ show() }, 200)
         }
         detailsToggle.setOnClickListener {
@@ -119,16 +138,6 @@ class MainActivity : Activity() {
             show()
         }
         usbHelp.setOnClickListener { showUsbGuide() }
-        pair.setOnClickListener {
-            val relay = RelayService.relay?.takeIf { RelayService.serving } ?: return@setOnClickListener
-            try {
-                relay.openPairing()
-                openedAt = SystemClock.elapsedRealtime()
-                show()
-            } catch (e: IllegalStateException) {
-                // stopped just now
-            }
-        }
         RelayService.load(this)
     }
 
@@ -156,6 +165,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!pausedSharing && !RelayService.serving && RelayService.error == null) {
+            startForegroundService(Intent(this, RelayService::class.java))
+        }
         lastAt = 0L // the time since the last look is not a measuring window
         handler.post(refresh)
     }
@@ -291,40 +303,86 @@ class MainActivity : Activity() {
 
     private var usbDialog: AlertDialog? = null
     private var usbAttempt: ULong? = null
+    private var codeFeedback = false
 
     private fun showUsbCode(relay: Relay, id: ULong) {
-        val input = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
-            hint = getString(R.string.usb_code_hint)
-            filterTouchesWhenObscured = true
-        }
+        val input = PairingCodeInput(this)
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.usb_code_title)
             .setMessage(R.string.usb_code_message)
             .setView(input)
-            .setPositiveButton(R.string.allow, null)
+            .setPositiveButton(R.string.connect, null)
             .setNegativeButton(R.string.cancel) { _, _ -> relay.answerUsbPairing(id, null) }
             .setOnCancelListener { relay.answerUsbPairing(id, null) }
-            .setOnDismissListener { usbDialog = null }
+            .setOnDismissListener { usbDialog = null; codeFeedback = false }
             .create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-            filterTouchesWhenObscured = true
-            setOnClickListener {
-                val code = input.text.toString()
-                if (code.length == 6) {
-                    if (relay.answerUsbPairing(id, code) == true) {
-                        dialog.dismiss()
-                    } else {
-                        input.error = getString(R.string.usb_code_invalid)
-                    }
-                } else {
-                    input.error = getString(R.string.usb_code_hint)
+        val confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        var remaining = 3
+        val submit = {
+            val code = input.editor.text.toString()
+            if (!codeFeedback && code.length == 6) {
+                val accepted = try {
+                    relay.answerUsbPairing(id, code) == true
+                } catch (_: IllegalStateException) {
+                    false
                 }
+                codeFeedback = true
+                confirm.isEnabled = false
+                input.editor.isEnabled = false
+                input.paint(accepted)
+                if (accepted) {
+                    dialog.setMessage(getString(R.string.code_accepted))
+                } else {
+                    remaining--
+                    val canRetry = remaining > 0 && relay.usbPairingRequest()?.id == id
+                    val message = if (canRetry) resources.getQuantityString(
+                        R.plurals.usb_code_retries, remaining, remaining,
+                    ) else getString(R.string.usb_code_invalid)
+                    input.editor.error = message
+                    dialog.setMessage(message)
+                    input.performHapticFeedback(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) android.view.HapticFeedbackConstants.REJECT
+                        else android.view.HapticFeedbackConstants.LONG_PRESS,
+                    )
+                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                        val distance = resources.displayMetrics.density * 4
+                        android.animation.ObjectAnimator.ofFloat(input, View.TRANSLATION_X, 0f, -distance, distance, 0f)
+                            .setDuration(150).start()
+                    }
+                    input.announceForAccessibility(message)
+                    if (canRetry) {
+                        handler.postDelayed({
+                            if (usbDialog == dialog) {
+                                input.editor.text.clear()
+                                input.editor.error = null
+                                input.editor.isEnabled = true
+                                confirm.isEnabled = true
+                                input.paint()
+                                input.editor.requestFocus()
+                                codeFeedback = false
+                            }
+                        }, 300)
+                    } else {
+                        handler.postDelayed({ dialog.dismiss() }, 2200)
+                    }
+                }
+                if (accepted) {
+                    input.announceForAccessibility(getString(R.string.code_ok))
+                    handler.postDelayed({ dialog.dismiss() }, 650)
+                }
+            } else if (!codeFeedback) {
+                input.editor.error = getString(R.string.usb_code_hint)
             }
+            Unit
         }
+        confirm.filterTouchesWhenObscured = true
+        confirm.setOnClickListener { submit() }
+        input.editor.setOnEditorActionListener { _, action, _ ->
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) false else { submit(); true }
+        }
+        input.editor.requestFocus()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).filterTouchesWhenObscured = true
         usbDialog = dialog
     }
@@ -334,7 +392,7 @@ class MainActivity : Activity() {
         val relay = if (serving) RelayService.relay else null
         relay?.setUsbPairingForeground(true)
         val usbRequest = relay?.usbPairingRequest()
-        if (usbRequest?.id != usbAttempt) {
+        if (!codeFeedback && usbRequest?.id != usbAttempt) {
             usbDialog?.dismiss()
             usbAttempt = usbRequest?.id
         }
@@ -363,13 +421,17 @@ class MainActivity : Activity() {
         measure(stats)
 
         val tunnels = stats?.tunnels?.toInt() ?: 0
+        val discovered = relay?.discoveredComputer()
+        if (tunnels > 0 || stats == null) connectingUntil = 0L
+        val connecting = SystemClock.elapsedRealtime() < connectingUntil
         val error = if (stats == null) RelayService.error else null
         kite.setTarget(
             when {
                 error != null -> KiteView.State.ERROR
                 stats == null -> if (serving) KiteView.State.CONNECTING else KiteView.State.DISCONNECTED
                 tunnels > 0 -> KiteView.State.CONNECTED
-                else -> KiteView.State.CONNECTING
+                connecting -> KiteView.State.CONNECTING
+                else -> KiteView.State.DISCONNECTED
             },
         )
         status.update(
@@ -377,6 +439,9 @@ class MainActivity : Activity() {
                 error != null -> getString(R.string.status_error)
                 stats == null -> getString(if (serving) R.string.status_starting else R.string.status_stopped)
                 tunnels > 0 -> resources.getQuantityString(R.plurals.status_running, tunnels, tunnels)
+                connecting -> getString(R.string.connecting)
+                discovered == true -> getString(R.string.ready_to_connect)
+                discovered == false -> getString(R.string.ready_to_pair)
                 else -> getString(R.string.status_waiting)
             },
         )
@@ -385,7 +450,8 @@ class MainActivity : Activity() {
         detail.update(
             when {
                 error != null -> getString(R.string.error_plain)
-                stats != null && tunnels == 0 -> getString(R.string.hint_waiting)
+                tunnels == 0 && discovered == null && (stats != null || !pausedSharing) ->
+                    getString(if (wifi.isChecked) R.string.hint_wifi else R.string.hint_usb)
                 else -> ""
             },
         )
@@ -393,16 +459,24 @@ class MainActivity : Activity() {
         errorDetails.update(if (showDetails) error ?: "" else "")
 
         speed.update(if (tunnels > 0) getString(R.string.speeds, rate(down), rate(up)) else "")
-        toggle.update(getString(if (error != null) R.string.try_again else if (serving) R.string.stop else R.string.start))
-        // Filled is the next step; stopping is not one, so it is an outline.
-        toggle.look(filled = !serving)
-        pair.visibility = if (stats == null || code != null) View.GONE else View.VISIBLE
-        usbHelp.visibility = if (stats != null && tunnels == 0) View.VISIBLE else View.GONE
-
         // The hint lasts as long as the relay keeps pairing open, or until the code has come and gone.
         if (code != null) sawCode = true else if (sawCode) { sawCode = false; openedAt = 0L }
         if (stats == null) openedAt = 0L
         val open = openedAt != 0L && SystemClock.elapsedRealtime() - openedAt <= PAIRING_OPEN_MS
+        if (!open) openedAt = 0L
+        val action = when {
+            error != null -> R.string.try_again
+            tunnels > 0 -> R.string.disconnect
+            usbRequest != null -> 0
+            connecting || code != null || open -> R.string.cancel
+            discovered == true -> R.string.connect
+            discovered == false -> R.string.pair
+            pausedSharing -> R.string.start
+            else -> 0
+        }
+        toggle.update(if (action == 0) "" else getString(action))
+        toggle.look(filled = tunnels == 0)
+        usbHelp.visibility = if (tunnels == 0 && discovered == null && !wifi.isChecked) View.VISIBLE else View.GONE
         pairing.update(
             when {
                 code != null -> getString(R.string.pairing_type)

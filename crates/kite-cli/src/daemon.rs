@@ -141,9 +141,17 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
                 log(&req);
                 let privileged = changes_trust(&req);
                 let admin = privileged && admin();
-                timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
-                    .await
-                    .unwrap_or_else(|_| Response::err("timed out"))
+                if matches!(req, Request::PairDisplayAnswer { allow: true, .. }) {
+                    tokio::select! {
+                        biased;
+                        _ = read_line(&mut read, MAX_REQUEST) => return,
+                        response = daemon.handle(req, admin) => response,
+                    }
+                } else {
+                    timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
+                        .await
+                        .unwrap_or_else(|_| Response::err("timed out"))
+                }
             }
             Err(e) => Response::err(e),
         };
@@ -160,6 +168,7 @@ fn changes_trust(req: &Request) -> bool {
         Request::PairStart { .. }
             | Request::Pair { .. }
             | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. }
             | Request::PairDisplayAnswer { .. }
             | Request::RemovePeer { .. }
     )
@@ -188,7 +197,9 @@ fn log(req: &Request) {
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
-        Request::PairDisplayStart { .. } => "pair_display_start".into(),
+        Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
+            "pair_display_start".into()
+        }
         Request::PairDisplayAnswer { .. } => "pair_display_answer".into(),
         Request::RemovePeer { .. } => "remove_peer".into(),
         _ => return,
@@ -307,6 +318,9 @@ impl Daemon {
             Request::PairStart { transport } => self.pair_start(transport.into(), false).await,
             Request::PairDisplayStart { serial } => {
                 self.pair_start(Transport::Usb(serial), true).await
+            }
+            Request::PairDisplayWifiStart { addr } => {
+                self.pair_start(Transport::Wifi(addr), true).await
             }
             Request::PairDisplayAnswer { attempt, allow } => {
                 self.pair_display_answer(attempt, allow).await
@@ -577,21 +591,45 @@ impl Daemon {
         };
         let deadline = Instant::now() + PROBE_TIMEOUT;
         let adb_key = self.store.adb_key_path();
-        let dial = crate::dial(&transport, false, &adb_key);
-        let mut stream = match tokio::time::timeout_at(deadline, dial).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => return Response::err(e.to_string()),
-            Err(_) => return Response::err("the phone did not answer"),
+        let transport = &transport;
+        let adb_key = &adb_key;
+        let phones = match self.store.phones() {
+            Ok(phones) => phones,
+            Err(error) => return Response::err(error.to_string()),
         };
-        let reply = tokio::time::timeout_at(deadline, pair::probe(&mut stream)).await;
-        stream.close().await;
+        let phones = phones.as_slice();
+        let attempt = |authenticated| async move {
+            let mut stream =
+                tokio::time::timeout_at(deadline, crate::dial(transport, false, adb_key)).await??;
+            let reply = if authenticated {
+                let key = self.store.key()?;
+                tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
+                    .await
+            } else {
+                tokio::time::timeout_at(deadline, pair::probe(&mut stream)).await
+            };
+            stream.close().await;
+            reply?
+        };
+        let reply = if phones.is_empty() {
+            attempt(false).await
+        } else {
+            match attempt(true).await {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => attempt(false).await,
+                reply => reply,
+            }
+        };
         match reply {
-            Ok(Ok(availability)) => Response {
+            Ok(availability) => Response {
                 pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
+                probe_paired: Some(matches!(
+                    availability,
+                    pair::PhoneAvailability::Paired | pair::PhoneAvailability::ConnectRequested
+                )),
+                connect_requested: Some(availability == pair::PhoneAvailability::ConnectRequested),
                 ..Response::ok()
             },
-            Ok(Err(e)) => Response::err(e.to_string()),
-            Err(_) => Response::err("the phone did not answer"),
+            Err(e) => Response::err(e.to_string()),
         }
     }
 
@@ -677,7 +715,7 @@ impl Daemon {
                 );
             }
             let Pairing::Waiting(attempt, deadline) = std::mem::take(&mut inner.pairing) else {
-                return Response::err("No USB pairing is in progress.");
+                return Response::err("No pairing is in progress.");
             };
             if !allow {
                 return Response::ok();
@@ -690,12 +728,21 @@ impl Daemon {
             inner.pairing = Pairing::Starting;
             (attempt, deadline)
         };
-        // Leave time to clear the in-flight marker before the IPC request times out.
-        let deadline = deadline.min(Instant::now() + PAIR_START_TIMEOUT);
-        let result = attempt.confirm_display(deadline).await;
-        let response = self.store_pair_result(result);
-        self.inner().pairing = Pairing::None;
-        response
+        struct ResetPairing<'a>(&'a Daemon);
+        impl Drop for ResetPairing<'_> {
+            fn drop(&mut self) {
+                self.0.inner().pairing = Pairing::None;
+            }
+        }
+        let _reset = ResetPairing(self);
+        let result = match attempt.confirm_display_with_io(deadline).await {
+            Ok((phone, stream)) => {
+                stream.close().await;
+                Ok(phone)
+            }
+            Err(error) => Err(error),
+        };
+        self.store_pair_result(result)
     }
 
     fn store_pair_result(&self, result: io::Result<[u8; 32]>) -> Response {

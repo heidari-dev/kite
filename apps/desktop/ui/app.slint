@@ -2,11 +2,6 @@ import { Palette, ScrollView } from "std-widgets.slint";
 
 export enum Kind { disconnected, connecting, connected, error }
 
-export struct SetupStep {
-    title: string,
-    text: string,
-    done: bool,
-}
 
 export struct PhoneRow {
     serial: string,
@@ -484,79 +479,7 @@ component Sky inherits Rectangle {
     }
 }
 
-/// One of the three steps of the first run: done, the one to do now, or still to come.
-component StepCard inherits Rectangle {
-    in property <int> number;
-    in property <SetupStep> step;
-    in property <bool> current;
 
-    border-radius: 8px;
-    border-width: root.current ? 2px : 1px;
-    border-color: root.current ? Theme.primary : Theme.line;
-    background: root.current ? Theme.primary.with-alpha(0.14) : Theme.surface;
-    accessible-role: AccessibleRole.text;
-    accessible-label: "Step " + root.number + ", " + root.step.title + ". " + root.step.text
-        + (root.step.done ? " Done." : (root.current ? " This is the step to do now." : ""));
-
-    HorizontalLayout {
-        padding: 12px;
-        spacing: 12px;
-        Rectangle {
-            width: 28px;
-            height: 28px;
-            y: 0px;
-            border-radius: 14px;
-            border-width: root.step.done ? 0px : (root.current ? 2px : 1px);
-            border-color: root.current ? Theme.primary : Theme.line;
-            background: root.step.done ? Theme.text : transparent;
-            Text {
-                text: root.number;
-                font-size: 14px * Theme.text-scale;
-                font-weight: 700;
-                color: root.current ? Theme.text : Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                opacity: root.step.done ? 0 : 1;
-                animate opacity { duration: 200ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-                accessible-role: AccessibleRole.none;
-            }
-            // The mark of a finished step: a fade, which is also what reduced motion keeps.
-            Path {
-                width: 14px;
-                height: 14px;
-                x: 7px;
-                y: 7px;
-                viewbox-width: 14;
-                viewbox-height: 14;
-                stroke: Theme.bg;
-                stroke-width: 2.5px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                commands: "M2 7.5 L5.5 11 L12 3.5";
-                opacity: root.step.done ? 1 : 0;
-                animate opacity { duration: 200ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            }
-        }
-        VerticalLayout {
-            spacing: 2px;
-            Text {
-                text: root.step.title;
-                wrap: word-wrap;
-                font-size: 15px * Theme.text-scale;
-                font-weight: 700;
-                color: Theme.text;
-                accessible-role: AccessibleRole.none;
-            }
-            Text {
-                text: root.step.text;
-                wrap: word-wrap;
-                font-size: 13px * Theme.text-scale;
-                color: Theme.muted;
-                accessible-role: AccessibleRole.none;
-            }
-        }
-    }
-}
 
 /// A short label for a setting that applies to the running link.
 component Chip inherits Rectangle {
@@ -590,7 +513,7 @@ component OptionsRow inherits Rectangle {
     min-height: 44px;
     accessible-role: AccessibleRole.button;
     // Not `expandable`: Windows then offers no plain press, and Slint answers no expand request.
-    accessible-label: root.open ? "Options, shown" : "Options, hidden";
+    accessible-label: root.open ? "Settings, shown" : "Settings, hidden";
     accessible-action-default => { root.toggled(); }
 
     Rectangle {
@@ -622,7 +545,7 @@ component OptionsRow inherits Rectangle {
         padding-left: 4px;
         padding-right: 4px;
         Text {
-            text: "Options";
+            text: "Settings";
             font-size: 14px * Theme.text-scale;
             font-weight: 700;
             color: ta.has-hover ? Theme.text : Theme.muted;
@@ -772,12 +695,6 @@ export component PairWindow inherits Window {
                 font-size: 32px * Theme.text-scale;
                 horizontal-alignment: center;
             }
-            if root.display-code != "" && !root.finished: Btn {
-                text: "Confirm after entering the code";
-                primary: true;
-                enabled: !root.pending;
-                clicked => { root.submit(root.display-code); }
-            }
             if root.display-code == "" && root.fingerprint != "" && !root.finished: PairForm {
                 fingerprint: root.fingerprint;
                 pending: root.pending;
@@ -823,8 +740,6 @@ export component AppWindow inherits Window {
     // The main button pairs instead of connecting: the phone is there and only the pairing is left.
     in property <bool> main-pair;
     // Empty unless something is missing before Connect can work; then there are three.
-    in property <[SetupStep]> steps;
-    in property <int> current-step;
     in property <[PhoneRow]> phones;
     in property <string> phones-note;
     // Reach the phone over WiFi instead of USB, and the address typed for it.
@@ -877,12 +792,12 @@ export component AppWindow inherits Window {
         }
     }
     property <bool> options-open: false;
-    property <bool> add-computer-open: false;
     property <bool> show-details: false;
     property <bool> copied: false;
     property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
 
-    property <bool> show-action: root.blocker == "" && (root.pair-step == 0 || root.locked);
+    in property <bool> action-visible: true;
+    property <bool> show-action: root.action-visible && root.blocker == "" && (root.pair-step == 0 || root.locked);
     property <bool> pair-from-options: false;
     property <bool> pairing-in-progress: root.pair-pending || root.pair-elevating;
     property <string> elevation-feedback: root.pair-elevating
@@ -1034,14 +949,7 @@ export component AppWindow inherits Window {
                 text: root.pair-status;
             }
 
-            if root.blocker == "" && root.pair-step == 0 && root.steps.length == 3: VerticalLayout {
-                spacing: 8px;
-                for step[i] in root.steps: StepCard {
-                    number: i + 1;
-                    step: step;
-                    current: i == root.current-step;
-                }
-            }
+
 
             if root.blocker == "" && root.locked && root.pair-step == 0: VerticalLayout {
                 spacing: 12px;
@@ -1108,18 +1016,7 @@ export component AppWindow inherits Window {
                 if root.pair-note != "": Note { text: root.pair-note; }
             }
 
-            if root.blocker == "" && root.pair-step == 0 && root.steps.length == 0: VerticalLayout {
-                spacing: 4px;
-                Btn {
-                    text: root.add-computer-open ? "Hide WiFi instructions" : "+ Add computer";
-                    quiet: true;
-                    clicked => { root.add-computer-open = !root.add-computer-open; }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
-                if root.add-computer-open: Note {
-                    text: "The next computer joins over WiFi. Turn on Share over WiFi on the phone. On the other computer, join the same WiFi or hotspot, choose WiFi under Options, then pair.";
-                }
-            }
+
 
             if root.blocker == "" && root.pair-step == 0: OptionsRow {
                 open: root.options-open;
@@ -1251,29 +1148,7 @@ export component AppWindow inherits Window {
                     Note { text: "USB only. It repeats your last USB connection."; }
                 }
 
-                if !root.main-pair: VerticalLayout {
-                    spacing: 8px;
-                    Heading { text: "Pairing"; }
-                    Btn {
-                        text: root.pair-from-options && root.pairing-in-progress ? "Starting pairing" : "Pair a phone";
-                        enabled: root.pair-enabled && root.action-pending == "" && !root.pairing-in-progress;
-                        description: root.locked ? "Disconnect before pairing a phone." : "";
-                        quiet: true;
-                        clicked => {
-                            root.pair-from-options = true;
-                            root.pair-start();
-                        }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    if root.pair-from-options && root.elevation-feedback != "": Note {
-                        text: root.elevation-feedback;
-                        changed height => {
-                            if self.height > 0px {
-                                root.reveal(self.absolute-position.y, self.height);
-                            }
-                        }
-                    }
-                }
+
             }
         }
     }

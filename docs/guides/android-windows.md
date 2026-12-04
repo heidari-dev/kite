@@ -45,8 +45,8 @@ Windows asks for administrator permission.
    "Always allow" off.
 2. Tap **Start sharing** on Android and keep Kite open.
 3. Open Kite on Windows and click **Connect**. Approve the Windows permission prompt.
-4. Enter the six-digit code from Windows in Kite on Android and tap **Allow**. On Windows,
-   select **Confirm after entering the code**. Kite closes the pairing window and connects.
+4. Enter the six-digit code shown by Windows in Kite on Android and submit it. A matching code
+   finishes pairing. You have up to three guesses before you need another code.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
 the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.

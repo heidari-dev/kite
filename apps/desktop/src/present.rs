@@ -190,91 +190,8 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
     }
 }
 
-pub struct Step {
-    pub title: &'static str,
-    pub text: String,
-    pub done: bool,
-}
-
-/// The three steps shown while something is missing before Connect can work.
-pub struct Setup {
-    pub steps: [Step; 3],
-    /// The phone is there and only the pairing is left: the main button pairs.
-    pub pair_next: bool,
-}
-
-impl Setup {
-    /// Index of the step the user is on.
-    pub fn current(&self) -> usize {
-        self.steps.iter().position(|s| !s.done).unwrap_or(2)
-    }
-
-    pub fn detail(&self) -> &'static str {
-        if self.steps.iter().all(|s| !s.done) {
-            "Three steps and you are online."
-        } else {
-            "Two more steps and you are online."
-        }
-    }
-}
-
-/// The steps, or `None` when nothing is missing (or the daemon is not there to ask).
-pub fn setup(v: &View, link: Link, serial: Option<&str>, wifi_error: &str) -> Option<Setup> {
-    if v.unreachable.is_some() || v.state() != Some(State::Idle) || (link.ready() && v.paired > 0) {
-        return None;
-    }
-    let phone = match (link, serial) {
-        (Link::Usb { .. }, Some(serial)) if link.ready() => Step {
-            title: "Phone found",
-            text: format!("{serial}, USB debugging is on"),
-            done: true,
-        },
-        (Link::Wifi { .. }, _) if link.ready() => Step {
-            title: "Phone on WiFi",
-            text: "Kite looks for it on this network.".into(),
-            done: true,
-        },
-        (Link::Wifi { .. }, _) => Step {
-            title: "Fix the phone's address",
-            text: format!("{wifi_error} Open Options to fix it."),
-            done: false,
-        },
-        _ => Step {
-            title: "Connect your phone",
-            text: v.devices.first().map_or_else(
-                || "Turn on USB debugging in the phone's Developer options, then plug it in with the cable.".into(),
-                |d| phone_note(&d.state),
-            ),
-            done: false,
-        },
-    };
-    let pair_next = phone.done;
-    let paired = v.paired > 0;
-    Some(Setup {
-        steps: [
-            phone,
-            Step {
-                title: if paired {
-                    "Paired"
-                } else {
-                    "Pair this computer with the phone"
-                },
-                text: if paired {
-                    "This computer is paired with the phone."
-                } else {
-                    "On Android, open Kite and start sharing. On iPhone, tap Pair a computer."
-                }
-                .into(),
-                done: paired,
-            },
-            Step {
-                title: "Connect",
-                text: "Click Connect after pairing.".into(),
-                done: false,
-            },
-        ],
-        pair_next: pair_next && !paired,
-    })
+pub fn pair_ready(view: &View, link: Link) -> bool {
+    view.can_pair() && link.ready() && view.paired == 0
 }
 
 /// "USB" or "WiFi", and for a running link how long it has been up: "USB · 12:34".
@@ -529,47 +446,13 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_follow_what_is_missing() {
-        let idle = || view(Some(State::Idle), None);
-        let step = |v: &View, link, wifi_error| setup(v, link, pick(&v.devices, None), wifi_error);
-
-        // Nothing missing, a running tunnel and an absent daemon: no card.
-        let mut v = idle();
-        v.devices = vec![dev("R58M", "device")];
-        assert!(step(&v, USB, "").is_none());
-        assert!(step(&view(Some(State::Connected), None), USB, "").is_none());
-        assert!(step(&View::default(), USB, "").is_none());
-
-        // A phone and no pairing: the card is on step 2 and the main button pairs.
-        v.paired = 0;
-        let s = step(&v, USB, "").unwrap();
-        assert!(s.steps[0].done && !s.steps[1].done && s.pair_next);
-        assert_eq!(
-            (s.current(), s.detail()),
-            (1, "Two more steps and you are online.")
-        );
-        assert!(s.steps[0].text.contains("R58M"));
-
-        // No phone yet: step 1, and the phone's own state says what to do.
-        let mut v = idle();
-        v.paired = 0;
-        let s = step(&v, NO_PHONE, "").unwrap();
-        assert!(!s.pair_next && s.current() == 0);
-        assert_eq!(s.detail(), "Three steps and you are online.");
-        assert!(s.steps[0].text.contains("Developer options"));
-        v.devices = vec![dev("R58M", "unauthorized")];
-        assert!(step(&v, NO_PHONE, "").unwrap().steps[0]
-            .text
-            .contains("Allow USB debugging"));
-
-        // Paired but the phone is gone: step 1 again.
-        let v = idle();
-        let s = step(&v, NO_PHONE, "").unwrap();
-        assert!(s.steps[1].done && s.current() == 0 && !s.pair_next);
-
-        // A bad WiFi address is step 1's text.
-        let s = step(&v, Link::Wifi { addr_ok: false }, "not an address").unwrap();
-        assert!(s.steps[0].text.starts_with("not an address"));
+    fn pairing_requires_an_idle_service_and_a_discovered_phone() {
+        let mut idle = view(Some(State::Idle), None);
+        assert!(!pair_ready(&idle, USB));
+        idle.paired = 0;
+        assert!(pair_ready(&idle, USB));
+        assert!(!pair_ready(&idle, NO_PHONE));
+        assert!(!pair_ready(&view(Some(State::Connected), None), USB));
     }
 
     #[test]

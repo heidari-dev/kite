@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use worker::{format_rate, Cmd, Icon, Pair, View};
+use worker::{format_rate, Cmd, Discovery, Icon, Pair, View};
 
 #[allow(unsafe_code)]
 mod ui {
     slint::include_modules!();
 }
-use ui::{AppWindow, Kind, KiteFrame, PhoneRow, SetupStep, Theme, Tray};
+use ui::{AppWindow, Kind, KiteFrame, PhoneRow, Theme, Tray};
 
 /// What the UI thread knows between events.
 struct State {
@@ -44,11 +44,11 @@ struct State {
     /// What is typed in the address field; only a clean one is saved or sent.
     wifi_text: String,
     view: View,
+    discover: tokio::sync::watch::Sender<Option<Transport>>,
+    found: Option<(Transport, Discovery)>,
     action_pending: Option<Action>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<PhoneRow>>,
-    /// The setup steps and the chips of a running link, kept for the same reason.
-    steps: Rc<VecModel<SetupStep>>,
     chips: Rc<VecModel<SharedString>>,
     kite: Kite,
     cloud_ms: f32,
@@ -277,7 +277,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
     let settings_path = Settings::path();
     let phones = Rc::new(VecModel::default());
-    let steps = Rc::new(VecModel::default());
     let chips = Rc::new(VecModel::default());
     let settings = settings_path
         .as_deref()
@@ -285,15 +284,17 @@ fn main() -> Result<(), slint::PlatformError> {
         .unwrap_or_default();
     let mut kite = Kite::new();
     kite.set_reduced(reduced);
+    let (discover, selected) = tokio::sync::watch::channel(None);
     STATE.set(Some(State {
         wifi_text: settings.wifi_addr.clone(),
         settings,
         settings_path,
         picked: None,
         view: View::default(),
+        discover,
+        found: None,
         action_pending: None,
         phones: phones.clone(),
-        steps: steps.clone(),
         chips: chips.clone(),
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
@@ -307,7 +308,6 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ui = AppWindow::new()?;
     ui.set_phones(ModelRc::from(phones));
-    ui.set_steps(ModelRc::from(steps));
     ui.set_chips(ModelRc::from(chips));
     let tray = Tray::new()?;
     let (cmds, rx) = unbounded_channel();
@@ -315,6 +315,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
     let (ui_weak, tray_weak) = (ui.as_weak(), tray.as_weak());
+    let (discovery_ui, discovery_tray, discovery_cmds) =
+        (ui.as_weak(), tray.as_weak(), cmds.clone());
     let seen = visible.clone();
     std::thread::Builder::new()
         .name("kite-worker".into())
@@ -358,6 +360,40 @@ fn main() -> Result<(), slint::PlatformError> {
             let socket = PathBuf::from(kite_ipc::DEFAULT_SOCKET);
             #[cfg(debug_assertions)]
             let socket = std::env::var_os("KITE_SOCKET").map_or(socket, PathBuf::from);
+            rt.spawn(worker::discover(
+                socket.clone(),
+                selected,
+                move |target, result| {
+                    let (ui, tray, cmds) = (
+                        discovery_ui.clone(),
+                        discovery_tray.clone(),
+                        discovery_cmds.clone(),
+                    );
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let connect = with_state(|s| {
+                            if transport(s, false).as_ref() != Some(&target)
+                                || s.view.state() != Some(Tunnel::Idle)
+                            {
+                                return false;
+                            }
+                            let previous = s
+                                .found
+                                .as_ref()
+                                .filter(|(t, _)| t == &target)
+                                .map(|(_, d)| *d);
+                            s.found = result.map(|d| (target, d));
+                            result.is_some_and(|d| d.connect_requested)
+                                && !previous.is_some_and(|d| d.connect_requested)
+                        });
+                        if let (Some(ui), Some(tray)) = (ui.upgrade(), tray.upgrade()) {
+                            if connect && !ui.get_pair_elevating() && !ui.get_pair_pending() {
+                                act(&cmds);
+                            }
+                            render(&ui, &tray);
+                        }
+                    });
+                },
+            ));
             rt.block_on(worker::run(socket, rx, seen, publish));
         })
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
@@ -433,7 +469,13 @@ fn show(
         apply_caption(ui.window(), &ui.global::<Theme>());
     }
     if shown.is_err() {
-        with_state(|s| s.open = false);
+        with_state(|s| {
+            s.open = false;
+            if s.view.paired == 0 {
+                s.found = None;
+                s.discover.send_replace(None);
+            }
+        });
         TICK.with(Timer::stop);
     }
     shown
@@ -624,15 +666,28 @@ fn wifi_addr(s: &State, connect: bool) -> Result<Option<String>, &'static str> {
 }
 
 fn link(s: &State, connect: bool) -> Link {
+    let found = discovery(s).is_some();
     if s.settings.wifi {
         Link::Wifi {
-            addr_ok: wifi_addr(s, connect).is_ok(),
+            addr_ok: found && wifi_addr(s, connect).is_ok(),
         }
     } else {
-        Link::Usb {
-            phone: picked(s).is_some(),
-        }
+        Link::Usb { phone: found }
     }
+}
+
+fn discovery(s: &State) -> Option<Discovery> {
+    let target = transport(s, false)?;
+    s.found
+        .as_ref()
+        .filter(|(found, _)| *found == target)
+        .map(|(_, d)| *d)
+}
+
+fn phone_view(s: &State) -> View {
+    let mut view = s.view.clone();
+    view.paired = usize::from(discovery(s).is_some_and(|d| d.paired));
+    view
 }
 
 /// Where a Connect or a pairing goes; `None` while the choice cannot be used.
@@ -657,7 +712,7 @@ fn remember(s: &State) {
 /// The window and tray share one in-flight request.
 fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
-        let card = present::card(&s.view, s.settings.mode, link(s, true));
+        let card = present::card(&phone_view(s), s.settings.mode, link(s, true));
         if s.action_pending.is_some()
             || !card.enabled
             || s.view.unreachable.is_some()
@@ -686,11 +741,27 @@ fn act(cmds: &UnboundedSender<Cmd>) {
 
 fn render(ui: &AppWindow, tray: &Tray) {
     with_state(|s| {
-        let v = &s.view;
+        let mut target = None;
+        if (s.open || s.view.paired > 0)
+            && s.view.can_pair()
+            && s.action_pending.is_none()
+            && !ui.get_pair_elevating()
+            && !ui.get_pair_pending()
+        {
+            target = transport(s, false);
+        }
+        s.discover.send_if_modified(|selected| {
+            if *selected == target {
+                return false;
+            }
+            *selected = target;
+            true
+        });
+        let view = phone_view(s);
+        let v = &view;
         let phone = picked(s);
         let card = present::card(v, s.settings.mode, link(s, true));
         let wifi_error = wifi_addr(s, true).err().unwrap_or_default();
-        let setup = present::setup(v, link(s, true), phone, wifi_error);
         let kind = match card.icon {
             Icon::Disconnected => Kind::Disconnected,
             Icon::Connecting => Kind::Connecting,
@@ -700,11 +771,32 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_blocker(v.unreachable.clone().unwrap_or_default().into());
         ui.set_kind(kind);
         // First run: the card says "Set up Kite", and once the phone is there the main button pairs.
-        let guide = setup.as_ref().filter(|_| card.icon != Icon::Error);
         let recovery = v.recovery_request().is_some();
-        let pair_next = setup.as_ref().is_some_and(|su| su.pair_next);
-        ui.set_headline(guide.map_or(card.headline, |_| "Set up Kite").into());
-        ui.set_detail(guide.map_or(card.detail.as_str(), |su| su.detail()).into());
+        let pair_next = present::pair_ready(v, link(s, false));
+        let detail = if v.state() != Some(Tunnel::Idle) {
+            card.detail.as_str()
+        } else if discovery(s).is_some_and(|d| d.pair_requested) {
+            "Your phone is ready to pair."
+        } else if pair_next {
+            "Pair this computer with your phone."
+        } else if discovery(s).is_none() && s.settings.wifi {
+            "Put both devices on the same WiFi and open Kite on your phone."
+        } else if discovery(s).is_none()
+            && v.devices
+                .iter()
+                .any(|device| device.state == "unauthorized")
+        {
+            "Allow USB debugging on your phone."
+        } else if discovery(s).is_none() {
+            "Use a data cable and open Kite on your phone."
+        } else {
+            card.detail.as_str()
+        };
+        ui.set_headline(card.headline.into());
+        ui.set_detail(detail.into());
+        ui.set_action_visible(
+            v.state() != Some(Tunnel::Idle) || discovery(s).is_some() || recovery,
+        );
         ui.set_details(card.details.clone().into());
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
@@ -712,7 +804,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             if recovery {
                 "Pair again"
             } else if pair_next {
-                "Connect"
+                "Pair"
             } else {
                 card.label
             }
@@ -727,19 +819,6 @@ fn render(ui: &AppWindow, tray: &Tray) {
                 None => "",
             }
             .into(),
-        );
-        ui.set_current_step(setup.as_ref().map_or(0, |su| su.current() as i32));
-        sync(
-            &s.steps,
-            setup
-                .iter()
-                .flat_map(|su| &su.steps)
-                .map(|st| SetupStep {
-                    title: st.title.into(),
-                    text: st.text.as_str().into(),
-                    done: st.done,
-                })
-                .collect(),
         );
         let rows: Vec<PhoneRow> = v
             .devices

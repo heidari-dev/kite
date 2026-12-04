@@ -140,6 +140,18 @@ impl Relay {
         self.pairing.open();
     }
 
+    pub fn discovered_computer(&self) -> Option<bool> {
+        self.pairing.discovery()
+    }
+
+    pub fn request_connect(&self) -> bool {
+        self.pairing.request_connect()
+    }
+
+    pub fn cancel_request(&self) {
+        self.pairing.cancel_request();
+    }
+
     /// The computer asking to pair, as a fingerprint of its key, or None. Ask the user whether
     /// to allow it and pass the answer to [`Relay::answer_pairing`]; the code appears after a yes.
     pub fn pairing_request(&self) -> Option<String> {
@@ -262,6 +274,7 @@ impl Drop for TunnelSlot {
 /// What every tunnel needs.
 #[derive(Clone)]
 struct Shared {
+    android: bool,
     key: Arc<StaticKey>,
     pairing: Arc<Pairing>,
     counters: Arc<Counters>,
@@ -278,7 +291,11 @@ impl Shared {
             counters: self.counters.clone(),
         };
         // Unknown computers stop here, unless pairing is open.
-        let session = kite_relay::pair::accept(stream, &self.key, &self.pairing).await;
+        let session = if self.android {
+            kite_relay::pair::accept_android(stream, &self.key, &self.pairing).await
+        } else {
+            kite_relay::pair::accept(stream, &self.key, &self.pairing).await
+        };
         drop(ticket);
         let Ok(Some(session)) = session else {
             return;
@@ -354,6 +371,7 @@ impl Relay {
         let counters = Arc::new(Counters::default());
         let (stop, stopped) = oneshot::channel();
         let shared = Shared {
+            android: socket_name.is_some(),
             key: Arc::new(key),
             pairing: pairing.clone(),
             counters: counters.clone(),

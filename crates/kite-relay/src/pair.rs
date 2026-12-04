@@ -42,6 +42,9 @@ const USB_BUSY: u8 = 5;
 const USB_LOCKED: u8 = 6;
 const PROBE_READY: u8 = 7;
 const PROBE_PAIR_REQUESTED: u8 = 8;
+const PROBE_PAIRED: u8 = 9;
+const PROBE_CONNECT_REQUESTED: u8 = 10;
+const DISCOVERY_LIFETIME: Duration = Duration::from_secs(15);
 
 /// How long a code is valid, and how long pairing stays open after [`Pairing::open`].
 pub const CODE_LIFETIME: Duration = Duration::from_secs(120);
@@ -75,11 +78,15 @@ struct State {
     locked_until: Option<Instant>,
     usb_foreground: bool,
     next_id: u64,
+    seen_until: Option<Instant>,
+    paired_probe: Option<([u8; KEY_LEN], Instant)>,
+    connect_request: Option<([u8; KEY_LEN], Instant)>,
 }
 
 struct DisplayRequest {
     expected: [u8; 4],
     key: [u8; KEY_LEN],
+    tries_left: u8,
 }
 
 struct Pending {
@@ -114,11 +121,61 @@ impl Pairing {
         self.lock().open_until = Some(Instant::now() + CODE_LIFETIME);
     }
 
-    fn pairing_open(&self) -> bool {
+    fn discovery_reply(&self, key: [u8; KEY_LEN]) -> u8 {
+        let mut state = self.lock();
+        let now = Instant::now();
+        let seen_until = now + DISCOVERY_LIFETIME;
+        state.seen_until = Some(seen_until);
+        if state.peers.contains(&key) {
+            state.paired_probe = Some((key, seen_until));
+            if state
+                .connect_request
+                .is_some_and(|(target, until)| key == target && now < until)
+            {
+                return PROBE_CONNECT_REQUESTED;
+            }
+            return PROBE_PAIRED;
+        }
+        if state.open_until.is_some_and(|until| now < until)
+            && !state.locked_until.is_some_and(|until| now < until)
+        {
+            PROBE_PAIR_REQUESTED
+        } else {
+            PROBE_READY
+        }
+    }
+
+    /// Recent discovery: None while no computer has reached this relay, true for a paired one.
+    pub fn discovery(&self) -> Option<bool> {
         let state = self.lock();
         let now = Instant::now();
-        state.open_until.is_some_and(|until| now < until)
-            && !state.locked_until.is_some_and(|until| now < until)
+        state.seen_until.filter(|until| now < *until).map(|_| {
+            state
+                .paired_probe
+                .is_some_and(|(key, until)| now < until && state.peers.contains(&key))
+        })
+    }
+
+    /// A local user asks the recently seen, paired computer to connect.
+    pub fn request_connect(&self) -> bool {
+        let mut state = self.lock();
+        let now = Instant::now();
+        let Some((key, _)) = state
+            .paired_probe
+            .filter(|(key, until)| now < *until && state.peers.contains(key))
+        else {
+            return false;
+        };
+        state.connect_request = Some((key, now + DISCOVERY_LIFETIME));
+        true
+    }
+
+    pub fn cancel_request(&self) {
+        let mut state = self.lock();
+        state.open_until = None;
+        state.connect_request = None;
+        state.pending = None;
+        self.answered.notify_waiters();
     }
 
     /// The 6-digit code to show while a computer is pairing, or None.
@@ -175,19 +232,24 @@ impl Pairing {
         ))
     }
 
-    /// One local answer per attempt. None cancels, and malformed input consumes the attempt.
+    /// Three local guesses per code. None cancels the attempt.
     pub fn answer_usb(&self, id: u64, typed: Option<&str>) -> Option<bool> {
         let mut state = self.lock();
         let pending = state
             .pending
             .as_mut()
             .filter(|p| p.id == id && p.expires > Instant::now() && p.decision.is_none())?;
-        let entry = pending.entry.as_ref()?;
+        let entry = pending.entry.as_mut()?;
         let allowed = typed
             .and_then(|code| parse_code(code).ok())
             .is_some_and(|code| bool::from(code.ct_eq(&entry.expected)));
-        pending.decision = Some(allowed);
-        self.answered.notify_waiters();
+        if typed.is_some() && !allowed {
+            entry.tries_left -= 1;
+        }
+        if allowed || typed.is_none() || entry.tries_left == 0 {
+            pending.decision = Some(allowed);
+            self.answered.notify_waiters();
+        }
         Some(allowed)
     }
 
@@ -230,7 +292,7 @@ impl Pairing {
     }
 
     /// Takes the single pairing slot, if pairing is allowed now.
-    fn begin(&self, display: bool) -> Result<Slot<'_>, u8> {
+    fn begin(&self, display: bool, require_open: bool) -> Result<Slot<'_>, u8> {
         let now = Instant::now();
         let mut state = self.lock();
         if state.locked_until.is_some_and(|t| t > now) {
@@ -242,7 +304,7 @@ impl Pairing {
         if display && !state.usb_foreground {
             return Err(USB_FOREGROUND_REQUIRED);
         }
-        if !display && !state.open_until.is_some_and(|t| t > now) {
+        if require_open && !state.open_until.is_some_and(|t| t > now) {
             return Err(DENIED);
         }
         let expires = now + CODE_LIFETIME;
@@ -320,6 +382,7 @@ impl Slot<'_> {
         pending.entry = Some(DisplayRequest {
             expected: code.to_be_bytes(),
             key,
+            tries_left: 3,
         });
         Ok(())
     }
@@ -396,10 +459,10 @@ pub async fn accept<T>(io: T, key: &StaticKey, pairing: &Pairing) -> io::Result<
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    accept_on(io, key, pairing, false).await
+    accept_on(io, key, pairing, false, false).await
 }
 
-/// The Android abstract socket is the only listener that offers desktop-displayed pairing.
+/// The Android abstract socket offers desktop-displayed pairing.
 pub async fn accept_android_usb<T>(
     io: T,
     key: &StaticKey,
@@ -408,13 +471,26 @@ pub async fn accept_android_usb<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    accept_on(io, key, pairing, true).await
+    accept_on(io, key, pairing, true, true).await
+}
+
+/// The Android app offers desktop-displayed pairing on both transports.
+pub async fn accept_android<T>(
+    io: T,
+    key: &StaticKey,
+    pairing: &Pairing,
+) -> io::Result<Option<Session<T>>>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    accept_on(io, key, pairing, true, false).await
 }
 
 async fn accept_on<T>(
     io: T,
     key: &StaticKey,
     pairing: &Pairing,
+    desktop_display: bool,
     usb: bool,
 ) -> io::Result<Option<Session<T>>>
 where
@@ -422,20 +498,23 @@ where
 {
     let (mut s, peer) = noise::accept_on(io, key, true).await?;
     if peer.purpose == Purpose::Probe {
-        let response = if pairing.pairing_open() {
-            PROBE_PAIR_REQUESTED
-        } else {
-            PROBE_READY
-        };
+        let response = pairing.discovery_reply(peer.key);
         send(&mut s, &[response]).await?;
         return Ok(None);
     }
-    let display = usb && peer.purpose == Purpose::UsbDisplay;
+    let display = desktop_display && peer.purpose == Purpose::UsbDisplay;
     if !display && pairing.knows(&peer.key) {
         send(&mut s, &[OK]).await?;
+        let mut state = pairing.lock();
+        if state
+            .connect_request
+            .is_some_and(|(target, _)| target == peer.key)
+        {
+            state.connect_request = None;
+        }
         return Ok(Some(s));
     }
-    let mut slot = match pairing.begin(display) {
+    let mut slot = match pairing.begin(display, !display || !usb) {
         Ok(slot) => slot,
         Err(reason) => {
             let _ = send(&mut s, &[if display { reason } else { DENIED }]).await;
@@ -565,6 +644,8 @@ where
 pub enum PhoneAvailability {
     Ready,
     PairRequested,
+    Paired,
+    ConnectRequested,
 }
 
 /// Checks for a live relay before pairing or opening a tunnel. This is discovery only.
@@ -573,10 +654,38 @@ pub async fn probe<T>(io: T) -> io::Result<PhoneAvailability>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut s, _) = noise::connect_probe(io).await?;
+    probe_on(io, &StaticKey::generate()?, &[]).await
+}
+
+/// Polls a pinned phone using this computer's stored key.
+pub async fn probe_with_key<T>(
+    io: T,
+    key: &StaticKey,
+    phones: &[[u8; KEY_LEN]],
+) -> io::Result<PhoneAvailability>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    if phones.is_empty() {
+        return Err(denied("no pinned phone for discovery"));
+    }
+    probe_on(io, key, phones).await
+}
+
+async fn probe_on<T>(
+    io: T,
+    key: &StaticKey,
+    phones: &[[u8; KEY_LEN]],
+) -> io::Result<PhoneAvailability>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut s, _) = noise::connect_probe(io, key, phones).await?;
     match status(&mut s).await? {
         PROBE_READY => Ok(PhoneAvailability::Ready),
         PROBE_PAIR_REQUESTED => Ok(PhoneAvailability::PairRequested),
+        PROBE_PAIRED if !phones.is_empty() => Ok(PhoneAvailability::Paired),
+        PROBE_CONNECT_REQUESTED if !phones.is_empty() => Ok(PhoneAvailability::ConnectRequested),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid discovery reply",
@@ -682,7 +791,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
     }
 
     /// Called only after the desktop user confirms the intended phone reported a match.
-    pub async fn confirm_display(mut self, deadline: Instant) -> io::Result<[u8; KEY_LEN]> {
+    pub async fn confirm_display(self, deadline: Instant) -> io::Result<[u8; KEY_LEN]> {
+        self.confirm_display_with_io(deadline)
+            .await
+            .map(|(key, _)| key)
+    }
+
+    pub async fn confirm_display_with_io(
+        mut self,
+        deadline: Instant,
+    ) -> io::Result<([u8; KEY_LEN], T)> {
         if self.display_id.is_none() {
             return Err(denied("wrong pairing mode"));
         }
@@ -698,7 +816,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
                     "Pairing ended on the phone. Click Connect to try again.",
                 ));
             }
-            Ok(self.phone)
+            Ok((self.phone, self.session.into_io()))
         })
         .await
         .map_err(|_| denied("The code expired. Close this window and click Connect again."))?
@@ -883,6 +1001,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_phone_connect_request_is_visible_only_to_the_paired_computer() {
+        let phone = key();
+        let paired = key();
+        let stranger = key();
+        let public_phone = [phone.public().unwrap()];
+        let pairing = Pairing::new(vec![paired.public().unwrap()]);
+        assert!(!pairing.request_connect());
+
+        let discover = |computer, trusted| {
+            let pairing = &pairing;
+            let phone = &phone;
+            async move {
+                let (desktop, android) = duplex(4096);
+                let (result, accepted) = tokio::join!(
+                    probe_on(desktop, computer, trusted),
+                    accept_android(android, phone, pairing),
+                );
+                assert!(accepted.unwrap().is_none());
+                result.unwrap()
+            }
+        };
+        assert_eq!(
+            discover(&paired, &public_phone).await,
+            PhoneAvailability::Paired
+        );
+        assert_eq!(pairing.discovery(), Some(true));
+        assert!(pairing.request_connect());
+        assert_eq!(discover(&stranger, &[]).await, PhoneAvailability::Ready);
+        assert_eq!(
+            discover(&paired, &public_phone).await,
+            PhoneAvailability::ConnectRequested
+        );
+
+        let (desktop, android) = duplex(4096);
+        let (connected, accepted) = tokio::join!(
+            connect(desktop, &paired, &public_phone),
+            accept_android(android, &phone, &pairing),
+        );
+        assert!(connected.is_ok());
+        assert!(accepted.unwrap().is_some());
+        assert_eq!(
+            discover(&paired, &public_phone).await,
+            PhoneAvailability::Paired
+        );
+    }
+
+    #[tokio::test]
+    async fn android_wifi_displays_a_code_only_when_pairing_is_open() {
+        let pairing = Pairing::new(vec![]);
+        let phone = key();
+        let computer = key();
+        pairing.set_usb_foreground(true);
+        let (desktop, android) = duplex(4096);
+        let (result, accepted) = tokio::join!(
+            start_usb_display(desktop, &computer),
+            accept_android(android, &phone, &pairing),
+        );
+        assert!(result.is_err());
+        assert!(accepted.is_err());
+        assert!(pairing.usb_request().is_none());
+        pairing.open();
+        let (desktop, android) = duplex(4096);
+        let request = async {
+            let attempt = start_usb_display(desktop, &computer).await.unwrap();
+            assert!(attempt.displayed_code().is_some());
+        };
+        let ((), _) = tokio::join!(request, accept_android(android, &phone, &pairing));
+        assert!(pairing.peers().is_empty());
+    }
+
+    #[tokio::test]
     async fn android_usb_pairs_only_after_the_phone_accepts_the_displayed_code() {
         let pairing = Arc::new(Pairing::new(vec![]));
         pairing.set_usb_foreground(true);
@@ -952,6 +1141,13 @@ mod tests {
                     Answer::Disconnect => return,
                 };
                 assert_eq!(pairing.answer_usb(id, typed), Some(false));
+                if typed.is_some() {
+                    assert!(pairing.usb_request().is_some());
+                    assert_eq!(pairing.answer_usb(id, typed), Some(false));
+                    assert!(pairing.usb_request().is_some());
+                    assert_eq!(pairing.answer_usb(id, typed), Some(false));
+                    assert!(pairing.usb_request().is_none());
+                }
                 assert!(attempt
                     .confirm_display(Instant::now() + CODE_LIFETIME)
                     .await
@@ -1218,11 +1414,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn one_pairing_at_a_time_and_only_while_open() {
         let pairing = Pairing::new(Vec::new());
-        assert!(pairing.begin(false).is_err(), "pairing without open()");
-        pairing.open();
-        let stale = pairing.begin(false).unwrap();
         assert!(
-            pairing.begin(false).is_err(),
+            pairing.begin(false, true).is_err(),
+            "pairing without open()"
+        );
+        pairing.open();
+        let stale = pairing.begin(false, true).unwrap();
+        assert!(
+            pairing.begin(false, true).is_err(),
             "second pairing while one is pending"
         );
 
@@ -1230,16 +1429,19 @@ mod tests {
         // old slot finally drops.
         tokio::time::sleep(CODE_LIFETIME + Duration::from_secs(1)).await;
         pairing.open();
-        let mut slot = pairing.begin(false).unwrap();
+        let mut slot = pairing.begin(false, true).unwrap();
         slot.show(42);
         drop(stale);
         assert_eq!(pairing.pairing_code().as_deref(), Some("000042"));
-        assert!(pairing.begin(false).is_err(), "slot freed by a stale drop");
+        assert!(
+            pairing.begin(false, true).is_err(),
+            "slot freed by a stale drop"
+        );
         slot.store([1; KEY_LEN]).unwrap();
         assert_eq!(pairing.peers(), vec![[1; KEY_LEN]]);
         assert_eq!(pairing.pairing_code(), None);
         assert!(
-            pairing.begin(false).is_err(),
+            pairing.begin(false, true).is_err(),
             "pairing stays open after success"
         );
     }

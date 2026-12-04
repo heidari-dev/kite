@@ -153,15 +153,18 @@ where
     .await
 }
 
-pub(crate) async fn connect_probe<T>(io: T) -> io::Result<(Session<T>, Peer)>
+pub(crate) async fn connect_probe<T>(
+    io: T,
+    key: &StaticKey,
+    phones: &[[u8; KEY_LEN]],
+) -> io::Result<(Session<T>, Peer)>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let key = StaticKey::generate()?;
     timed(handshake(
         io,
-        &key,
-        Some(|_: &[u8; KEY_LEN]| true),
+        key,
+        Some(|peer: &[u8; KEY_LEN]| phones.is_empty() || phones.contains(peer)),
         Purpose::Probe,
         false,
     ))
@@ -307,6 +310,10 @@ pub struct Session<T> {
 }
 
 impl<T> Session<T> {
+    pub(crate) fn into_io(self) -> T {
+        self.io
+    }
+
     /// The other side's static key, as proven by the handshake.
     pub fn peer_key(&self) -> Option<[u8; KEY_LEN]> {
         self.noise.get_remote_static()?.try_into().ok()

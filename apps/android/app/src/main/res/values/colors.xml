@@ -13,4 +13,5 @@
     <color name="kite_line">#7C828D</color>
     <color name="kite_ripple">#33FFFFFF</color>
     <color name="kite_ripple_outline">#29B63E1C</color>
+    <color name="kite_success">#216444</color>
 </resources>

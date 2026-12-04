@@ -37,8 +37,9 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the service is not
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
-administrator. Open pairing on the phone first. Then choose Pair a phone on the computer and
-approve Windows consent. A separate Kite pairing window shows the fingerprint and takes the code.
+administrator. Open Kite on the phone, then choose Pair on the computer and approve Windows
+consent. With Android, enter the code shown in the Windows pairing window on the phone. For WiFi,
+open pairing on Android before requesting a code.
 If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
