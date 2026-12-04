@@ -868,6 +868,44 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn android_usb_requests_a_code_before_starting_a_tunnel() {
+        let name = name("display");
+        let phone = StaticKey::generate().unwrap();
+        let computer = StaticKey::generate().unwrap();
+        let relay = Relay::start(name.clone(), phone.as_bytes().to_vec(), vec![]).unwrap();
+        relay.set_usb_pairing_foreground(true);
+
+        let attempt = pair::start_usb_display(dial(&name).await, &computer)
+            .await
+            .unwrap();
+        let (_, code) = attempt.displayed_code().unwrap();
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(request) = relay.usb_pairing_request() {
+                    break request;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no USB pairing request");
+
+        assert!(!request.verified);
+        assert_eq!(relay.stats().tunnels, 0);
+        assert_eq!(relay.answer_usb_pairing(request.id, Some(code)), Some(true));
+        assert!(relay.peers().is_empty());
+        assert_eq!(relay.stats().tunnels, 0);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            attempt.confirm_display(deadline).await.unwrap(),
+            phone.public().unwrap()
+        );
+        assert_eq!(relay.peers(), vec![computer.public().unwrap().to_vec()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn pairs_a_computer_only_when_opened() {
         let name = name("pair");
         let phone = key();
