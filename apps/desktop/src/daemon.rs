@@ -127,7 +127,7 @@ fn unreachable(e: io::Error) -> CallError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use kite_ipc::{State, Status};
     use std::path::PathBuf;
@@ -182,7 +182,7 @@ mod tests {
 
     /// A socket in a fresh directory that answers each connection with the next canned reply
     /// and hands the request line it got to the test.
-    fn fake(
+    pub(crate) fn fake(
         name: &str,
         replies: Vec<Vec<u8>>,
     ) -> (PathBuf, tokio::sync::mpsc::UnboundedReceiver<String>) {

@@ -16,11 +16,12 @@ const POLL_TRAY: Duration = Duration::from_secs(3);
 const SLOW: Duration = Duration::from_secs(3);
 /// The daemon answers a poll at once; a command may take long (pairing dials the phone).
 const POLL_WAIT: Duration = Duration::from_secs(5);
-const COMMAND_WAIT: Duration = Duration::from_secs(35);
+pub(crate) const COMMAND_WAIT: Duration = Duration::from_secs(35);
 /// Connecting this long gets a hint about the phone.
 const SLOW_CONNECT: Duration = Duration::from_secs(15);
 
-const NO_FINGERPRINT: &str = "The daemon did not say which computer this is, so the phone's \
+pub(crate) const NO_FINGERPRINT: &str =
+    "The daemon did not say which computer this is, so the phone's \
      fingerprint cannot be checked. Update Kite and try again.";
 
 /// What the user asked for.
@@ -36,6 +37,7 @@ pub enum Cmd {
     SetAutoConnect {
         on: bool,
     },
+    #[cfg_attr(windows, allow(dead_code))]
     PairStart {
         transport: Transport,
     },
