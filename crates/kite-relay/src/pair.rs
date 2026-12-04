@@ -850,6 +850,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn android_usb_discards_failed_and_abandoned_attempts() {
+        enum Answer {
+            WrongCode,
+            Cancel,
+            Disconnect,
+        }
+
+        let pairing = Pairing::new(vec![]);
+        pairing.set_usb_foreground(true);
+        let phone = key();
+        let computer = key();
+
+        for answer in [Answer::WrongCode, Answer::Cancel, Answer::Disconnect] {
+            let (desktop, android) = duplex(4096);
+            let enter_code = async {
+                let attempt = start_usb_display(desktop, &computer).await.unwrap();
+                let (_, code) = attempt.displayed_code().unwrap();
+                let (id, _, verified) = pairing.usb_request().unwrap();
+                assert!(!verified);
+                let typed = match answer {
+                    Answer::WrongCode => Some(if code == "000000" { "000001" } else { "000000" }),
+                    Answer::Cancel => None,
+                    Answer::Disconnect => return,
+                };
+                assert_eq!(pairing.answer_usb(id, typed), Some(false));
+                assert!(attempt
+                    .confirm_display(Instant::now() + CODE_LIFETIME)
+                    .await
+                    .is_err());
+            };
+            let ((), accepted) =
+                tokio::join!(enter_code, accept_android_usb(android, &phone, &pairing));
+            assert!(accepted.is_err());
+            assert!(pairing.usb_request().is_none());
+            assert!(pairing.peers().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn pairs_then_connects_and_refuses_strangers() {
         let (pairing, pk, ck) = (opened(), key(), key());
         let (io, task) = phone(&pairing, &pk);
