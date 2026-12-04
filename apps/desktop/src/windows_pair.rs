@@ -1,7 +1,7 @@
 //! A pairing-only window. Consent starts it separately from the desktop app and its tray.
 
 use crate::daemon::{call, CallError};
-use crate::ui::{AppWindow, PairWindow};
+use crate::ui::{AppWindow, PairWindow, Theme};
 use crate::worker::{Cmd, COMMAND_WAIT, NO_FINGERPRINT};
 use kite_ipc::{Request, Transport, DEFAULT_SOCKET};
 use kite_win::elevate::{run_installed_pairing, PAIRED_EXIT_CODE};
@@ -190,7 +190,22 @@ fn run(transport: Transport) -> Result<(), PlatformError> {
         })
         .map_err(|error| PlatformError::Other(error.to_string()))?;
 
-    ui.run()?;
+    let handle = ui.as_weak();
+    ui.on_caption_theme_changed(move || {
+        if let Some(ui) = handle.upgrade() {
+            crate::apply_caption(ui.window(), &ui.global::<Theme>());
+        }
+    });
+    let theme = ui.global::<Theme>();
+    theme.set_text_scale(crate::present::text_scale(
+        kite_win::prefs::text_scale_percent(),
+    ));
+    theme.set_reduced_motion(kite_win::prefs::animations() == Some(false));
+    ui.show()?;
+    kite_win::prefs::fit_window_to_work_area(&ui.window().window_handle());
+    crate::apply_caption(ui.window(), &theme);
+    slint::run_event_loop()?;
+    ui.hide()?;
     if ui.get_finished() {
         std::process::exit(PAIRED_EXIT_CODE as i32);
     }

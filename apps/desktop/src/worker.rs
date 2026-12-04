@@ -101,6 +101,7 @@ pub struct View {
     pub recovery: Option<Request>,
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
+    pub action_answers: u64,
     /// The daemon refused the last command; its words.
     pub message: Option<String>,
     /// Seconds the tunnel has been up.
@@ -282,6 +283,7 @@ impl Worker {
                 }
                 #[cfg(not(windows))]
                 self.ask(req, COMMAND_WAIT).await;
+                self.view.action_answers = self.view.action_answers.wrapping_add(1);
             }
             #[cfg(windows)]
             Cmd::RetryConnect(req) => {
@@ -295,6 +297,7 @@ impl Worker {
                     self.pending_connect = None;
                 }
                 self.ask(Request::Disconnect {}, COMMAND_WAIT).await;
+                self.view.action_answers = self.view.action_answers.wrapping_add(1);
             }
             Cmd::SetAutoConnect { on } => {
                 self.ask(Request::SetAutoConnect { on }, COMMAND_WAIT).await;
@@ -367,6 +370,7 @@ impl Worker {
                 self.view = View {
                     unreachable: self.view.unreachable.take(),
                     pair_answers: self.view.pair_answers,
+                    action_answers: self.view.action_answers,
                     ..View::default()
                 };
                 self.meter.reset();
