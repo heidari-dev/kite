@@ -19,7 +19,7 @@
 //! inputs until the codes match: an attacker gets one guess in a million per attempt, and the
 //! phone locks pairing after [`MAX_FAILURES`] failed attempts.
 
-use crate::noise::{self, Session, StaticKey, KEY_LEN};
+use crate::noise::{self, Purpose, Session, StaticKey, KEY_LEN};
 use snow::params::HashChoice;
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use std::io;
@@ -40,6 +40,8 @@ const DISPLAY: u8 = 3;
 const USB_FOREGROUND_REQUIRED: u8 = 4;
 const USB_BUSY: u8 = 5;
 const USB_LOCKED: u8 = 6;
+const PROBE_READY: u8 = 7;
+const PROBE_PAIR_REQUESTED: u8 = 8;
 
 /// How long a code is valid, and how long pairing stays open after [`Pairing::open`].
 pub const CODE_LIFETIME: Duration = Duration::from_secs(120);
@@ -110,6 +112,13 @@ impl Pairing {
     /// apart from the user's computer.
     pub fn open(&self) {
         self.lock().open_until = Some(Instant::now() + CODE_LIFETIME);
+    }
+
+    fn pairing_open(&self) -> bool {
+        let state = self.lock();
+        let now = Instant::now();
+        state.open_until.is_some_and(|until| now < until)
+            && !state.locked_until.is_some_and(|until| now < until)
     }
 
     /// The 6-digit code to show while a computer is pairing, or None.
@@ -411,8 +420,17 @@ async fn accept_on<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut s, peer) = noise::accept(io, key).await?;
-    let display = usb && peer.usb_display_pairing;
+    let (mut s, peer) = noise::accept_on(io, key, true).await?;
+    if peer.purpose == Purpose::Probe {
+        let response = if pairing.pairing_open() {
+            PROBE_PAIR_REQUESTED
+        } else {
+            PROBE_READY
+        };
+        send(&mut s, &[response]).await?;
+        return Err(io::Error::other("discovery completed without a tunnel"));
+    }
+    let display = usb && peer.purpose == Purpose::UsbDisplay;
     if !display && pairing.knows(&peer.key) {
         send(&mut s, &[OK]).await?;
         return Ok(s);
@@ -539,6 +557,30 @@ where
             "the phone does not know this computer; run kite pair",
         )),
         _ => Err(denied("the phone refused this computer")),
+    }
+}
+
+/// Whether a relay is reachable and has a pending request to pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneAvailability {
+    Ready,
+    PairRequested,
+}
+
+/// Checks for a live relay before pairing or opening a tunnel. This is discovery only.
+/// A positive reply does not authenticate the phone or grant it permission to connect.
+pub async fn probe<T>(io: T) -> io::Result<PhoneAvailability>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut s, _) = noise::connect_probe(io).await?;
+    match status(&mut s).await? {
+        PROBE_READY => Ok(PhoneAvailability::Ready),
+        PROBE_PAIR_REQUESTED => Ok(PhoneAvailability::PairRequested),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid discovery reply",
+        )),
     }
 }
 
@@ -799,6 +841,45 @@ mod tests {
         let (pairing, key) = (pairing.clone(), key.clone());
         let task = tokio::spawn(async move { accept(b, &key, &pairing).await.map(drop) });
         (a, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn android_usb_reports_the_phone_request_without_taking_the_pairing_slot() {
+        let pairing = Pairing::new(vec![]);
+        let phone = key();
+        for available in [
+            PhoneAvailability::Ready,
+            PhoneAvailability::PairRequested,
+            PhoneAvailability::Ready,
+        ] {
+            let (desktop, android) = duplex(4096);
+            let (reply, tunnel) = tokio::join!(
+                probe(desktop),
+                accept_android_usb(android, &phone, &pairing)
+            );
+            assert_eq!(reply.unwrap(), available);
+            assert!(tunnel.is_err());
+            assert!(pairing.usb_request().is_none());
+            {
+                let state = pairing.lock();
+                assert!(state.pending.is_none());
+                assert_eq!(state.failures, 0);
+            }
+            if available == PhoneAvailability::PairRequested {
+                tokio::time::advance(CODE_LIFETIME).await;
+            } else {
+                pairing.open();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn discovering_a_relay_without_probe_support_does_not_start_pairing() {
+        let key = key();
+        let (desktop, old_relay) = duplex(4096);
+        let (reply, accepted) = tokio::join!(probe(desktop), noise::accept(old_relay, &key));
+        assert_eq!(reply.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(accepted.is_err());
     }
 
     #[tokio::test]

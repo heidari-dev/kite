@@ -45,6 +45,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Dialling the phone and its side of the pairing handshake.
 const PAIR_START_TIMEOUT: Duration = Duration::from_secs(25);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
@@ -81,6 +82,7 @@ pub async fn run_with(
     let daemon = Arc::new(Daemon {
         store,
         inner: Mutex::new(inner),
+        probe_slot: Arc::new(Semaphore::new(1)),
     });
     let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
     let poll = tokio::spawn({
@@ -197,6 +199,8 @@ fn log(req: &Request) {
 struct Daemon {
     store: Store,
     inner: Mutex<Inner>,
+    /// A direct USB stream must finish closing before a pairing or tunnel can use the device.
+    probe_slot: Arc<Semaphore>,
 }
 
 #[derive(Default)]
@@ -274,6 +278,7 @@ impl Daemon {
                 },
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::Probe { transport } => self.probe(transport.into()).await,
             Request::Connect {
                 transport,
                 mode,
@@ -415,10 +420,14 @@ impl Daemon {
         let shared = Arc::new(Shared::default());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
+        let probe_slot = self.probe_slot.clone();
         let thread = std::thread::Builder::new()
             .name("kite-session".into())
             .spawn(move || {
-                let result = crate::block_on(session(params, store, theirs.clone(), stopped), tun);
+                let result = crate::block_on(
+                    session(params, store, theirs.clone(), stopped, probe_slot),
+                    tun,
+                );
                 theirs.finish(&result);
             });
         match thread {
@@ -547,6 +556,45 @@ impl Daemon {
         Response::ok()
     }
 
+    async fn probe(&self, transport: Transport) -> Response {
+        let _slot = {
+            let inner = self.inner();
+            let pairing = match &inner.pairing {
+                Pairing::None => false,
+                Pairing::Starting => true,
+                Pairing::Waiting(_, deadline) => Instant::now() < *deadline,
+            };
+            if inner.closing
+                || inner.session.as_ref().is_some_and(|active| !active.idle())
+                || pairing
+            {
+                return Response::err("the phone is already in use");
+            }
+            let Ok(slot) = self.probe_slot.try_acquire() else {
+                return Response::err("discovery is already in progress");
+            };
+            slot
+        };
+        let deadline = Instant::now() + PROBE_TIMEOUT;
+        let adb_key = self.store.adb_key_path();
+        let dial = crate::dial(&transport, false, &adb_key);
+        let mut stream = match tokio::time::timeout_at(deadline, dial).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => return Response::err(e.to_string()),
+            Err(_) => return Response::err("the phone did not answer"),
+        };
+        let reply = tokio::time::timeout_at(deadline, pair::probe(&mut stream)).await;
+        stream.close().await;
+        match reply {
+            Ok(Ok(availability)) => Response {
+                pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
+                ..Response::ok()
+            },
+            Ok(Err(e)) => Response::err(e.to_string()),
+            Err(_) => Response::err("the phone did not answer"),
+        }
+    }
+
     async fn pair_start(&self, transport: Transport, display: bool) -> Response {
         {
             let mut inner = self.inner();
@@ -563,6 +611,7 @@ impl Daemon {
         }
         // Inside the request timeout, so the marker is always reset.
         let attempt = timeout(PAIR_START_TIMEOUT, async {
+            let _slot = self.probe_slot.acquire().await.map_err(io::Error::other)?;
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
@@ -683,16 +732,22 @@ async fn session(
     store: Store,
     shared: Arc<Shared>,
     stopped: oneshot::Receiver<()>,
+    probe_slot: Arc<Semaphore>,
 ) -> io::Result<()> {
     // A dropped sender stops it as well.
     let stopped = async {
         let _ = stopped.await;
     };
     tokio::pin!(stopped);
+    let probe_slot = tokio::select! {
+        r = probe_slot.acquire() => r.map_err(io::Error::other)?,
+        () = &mut stopped => return Ok(()),
+    };
     let started = tokio::select! {
         r = session::start(&p, &store, &shared) => r?,
         () = &mut stopped => return Ok(()),
     };
+    drop(probe_slot);
     // The next plug-in repeats this connection.
     if let Transport::Usb(serial) = &p.transport {
         let last = Last {
@@ -770,6 +825,40 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(s).read_line(&mut reply).await.unwrap();
         Response::parse(reply.trim_end().as_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn reads_the_phone_pair_request_without_opening_a_tunnel() {
+        let daemon = start("probe").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let relay = tokio::spawn(async move {
+            let key = kite_relay::noise::StaticKey::generate().unwrap();
+            let pairing = pair::Pairing::new(vec![]);
+            for open in [false, true] {
+                if open {
+                    pairing.open();
+                }
+                let (stream, _) = listener.accept().await.unwrap();
+                assert!(pair::accept(stream, &key, &pairing).await.is_err());
+                assert!(pairing.request().is_none());
+            }
+        });
+        let probe =
+            format!(r#"{{"cmd":"probe","transport":{{"type":"wifi","addr":"{address}"}}}}"#);
+        for requested in [false, true] {
+            let response = ask(&daemon.socket, &probe).await;
+            assert!(response.ok, "{:?}", response.error);
+            assert_eq!(response.pair_requested, Some(requested));
+            let status = ask(&daemon.socket, r#"{"cmd":"status"}"#)
+                .await
+                .status
+                .unwrap();
+            assert_eq!(status.state, State::Idle);
+            assert!(!status.pairing);
+        }
+        relay.await.unwrap();
+        daemon.end().await;
     }
 
     #[tokio::test]

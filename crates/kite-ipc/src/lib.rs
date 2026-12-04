@@ -53,6 +53,10 @@ pub enum Request {
     Status {},
     /// Phones connected by USB.
     Devices {},
+    /// Checks whether Kite is listening on the chosen transport without opening a tunnel.
+    Probe {
+        transport: Transport,
+    },
     /// Opens the tunnel and returns at once; follow it with `Status`.
     Connect {
         transport: Transport,
@@ -144,7 +148,9 @@ impl Request {
                     }
                 }
             }
-            Self::PairStart { transport } => check_transport(transport)?,
+            Self::PairStart { transport } | Self::Probe { transport } => {
+                check_transport(transport)?
+            }
             Self::PairDisplayStart { serial } => {
                 check_transport(&Transport::Usb {
                     serial: serial.clone(),
@@ -266,6 +272,9 @@ pub struct Response {
     pub stats: Option<Stats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
+    /// Set on a successful `Probe`. True when pairing is open on the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_requested: Option<bool>,
     /// Hex public keys: `Peers`, and the phone just paired by `Pair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,

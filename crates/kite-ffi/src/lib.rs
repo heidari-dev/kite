@@ -749,6 +749,15 @@ mod tests {
         let port = free_port();
         relay.share_wifi_on(vec![ip.to_string()], port).unwrap();
 
+        let probe = || async {
+            let stream = tokio::net::TcpStream::connect((ip, port)).await.unwrap();
+            pair::probe(stream).await.unwrap()
+        };
+        assert_eq!(probe().await, pair::PhoneAvailability::Ready);
+        relay.open_pairing();
+        assert_eq!(probe().await, pair::PhoneAvailability::PairRequested);
+        assert_eq!(relay.stats().tunnels, 0);
+
         let stream = tokio::net::TcpStream::connect((ip, port)).await.unwrap();
         let session = pair::connect(stream, &computer, &[phone_public]).await;
         assert!(session.is_ok(), "paired computer refused");
@@ -874,6 +883,17 @@ mod tests {
         let computer = StaticKey::generate().unwrap();
         let relay = Relay::start(name.clone(), phone.as_bytes().to_vec(), vec![]).unwrap();
         relay.set_usb_pairing_foreground(true);
+
+        assert_eq!(
+            pair::probe(dial(&name).await).await.unwrap(),
+            pair::PhoneAvailability::Ready
+        );
+        relay.open_pairing();
+        assert_eq!(
+            pair::probe(dial(&name).await).await.unwrap(),
+            pair::PhoneAvailability::PairRequested
+        );
+        assert_eq!(relay.stats().tunnels, 0);
 
         let attempt = pair::start_usb_display(dial(&name).await, &computer)
             .await
