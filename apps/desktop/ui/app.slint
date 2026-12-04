@@ -656,6 +656,130 @@ component OptionsRow inherits Rectangle {
     }
 }
 
+component PairForm inherits VerticalLayout {
+    in property <string> fingerprint;
+    in property <bool> pending;
+    pure callback code-valid(string) -> bool;
+    callback submit(string);
+    callback cancel();
+    callback revealed(length, length);
+
+    property <string> instructions: "Check that the phone shows " + root.fingerprint + ". Allow the request on the phone, then enter its 6-digit code.";
+
+    spacing: 8px;
+    Text {
+        text: root.instructions;
+        wrap: word-wrap;
+        font-size: 14px * Theme.text-scale;
+        color: Theme.text;
+    }
+    Rectangle {
+        min-height: 44px;
+        border-radius: 8px;
+        border-width: code.has-focus ? 2px : 1px;
+        border-color: code.has-focus ? Theme.focus : Theme.line;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            code := TextInput {
+                font-size: 18px * Theme.text-scale;
+                color: Theme.text;
+                input-type: InputType.number;
+                enabled: !root.pending;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-label: "6-digit code from the phone";
+                // The fingerprint is read with the field, which has the focus.
+                accessible-description: root.instructions;
+                init => { self.focus(); }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.revealed(self.absolute-position.y, self.height);
+                    }
+                }
+                accepted => {
+                    if !root.pending && root.code-valid(self.text) {
+                        root.submit(self.text);
+                    }
+                }
+            }
+        }
+        if code.text == "": Text {
+            x: 12px;
+            text: "6-digit code";
+            font-size: 16px * Theme.text-scale;
+            color: Theme.muted;
+            vertical-alignment: center;
+            height: parent.height;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn {
+            text: "Pair";
+            primary: true;
+            enabled: !root.pending && root.code-valid(code.text);
+            description: self.enabled ? "" : "Type all 6 digits from the phone.";
+            clicked => {
+                root.submit(code.text);
+            }
+            revealed(y, h) => { root.revealed(y, h); }
+        }
+        Btn {
+            text: "Close";
+            enabled: !root.pending;
+            clicked => {
+                root.cancel();
+            }
+            revealed(y, h) => { root.revealed(y, h); }
+        }
+    }
+}
+
+export component PairWindow inherits Window {
+    title: "Pair a phone — Kite";
+    icon: @image-url("../../../assets/brand/app-icon.svg");
+    preferred-width: 400px;
+    preferred-height: 240px;
+    min-width: 328px;
+    min-height: 216px;
+    background: Theme.bg;
+
+    in property <string> fingerprint;
+    in property <string> message: "Open Kite on your phone and look for the pairing request.";
+    in property <bool> pending;
+    in property <bool> finished;
+    pure callback code-valid(string) -> bool;
+    callback submit(string);
+    callback dismiss();
+
+    ScrollView {
+        content-width: self.width;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 16px;
+            alignment: start;
+
+            Heading { text: "Pair a phone"; }
+            if root.message != "": Note { text: root.message; }
+            if root.fingerprint != "" && !root.finished: PairForm {
+                fingerprint: root.fingerprint;
+                pending: root.pending;
+                code-valid(code) => { root.code-valid(code) }
+                submit(code) => { root.submit(code); }
+                cancel => { root.dismiss(); }
+            }
+            if root.fingerprint == "" || root.finished: Btn {
+                text: root.finished ? "Done" : "Close";
+                primary: root.finished;
+                init => { self.take-focus(); }
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Kite";
     icon: @image-url("../../../assets/brand/app-icon.svg");
@@ -705,6 +829,8 @@ export component AppWindow inherits Window {
     in property <string> pair-note;
     in property <bool> pair-enabled;
     in-out property <bool> pair-pending;
+    in-out property <bool> pair-elevating;
+    in-out property <string> pair-elevation-note;
 
     callback action();
     callback select-phone(int);
@@ -731,10 +857,11 @@ export component AppWindow inherits Window {
     property <bool> show-details: false;
     property <bool> copied: false;
     property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
-    property <string> pair-text: "Check that the phone shows " + root.fingerprint + ". Allow the request on the phone, then enter its 6-digit code.";
 
     property <bool> pair-status-under-options: root.options-open && !root.main-pair && root.pair-step == 0;
-    property <string> pair-status: root.pair-pending
+    property <string> pair-status: root.pair-elevating ? "Approve the Windows prompt, then continue in the Kite pairing window."
+        : root.pair-elevation-note != "" ? root.pair-elevation-note
+        : root.pair-pending
         ? (root.pair-step == 1 ? "Checking the code…" : "Open Kite on your phone and look for the pairing request.")
         : root.pair-note;
 
@@ -783,7 +910,7 @@ export component AppWindow inherits Window {
                     text: root.action-label;
                     power: true;
                     kite: root.kite;
-                    enabled: root.blocker == "" && root.pair-step == 0 && !root.pair-pending && root.action-enabled;
+                    enabled: root.blocker == "" && root.pair-step == 0 && !root.pair-pending && !root.pair-elevating && root.action-enabled;
                     spoken: root.action-label + ", " + root.headline;
                     description: root.detail;
                     revealed(y, h) => { root.reveal(y, h); }
@@ -810,7 +937,7 @@ export component AppWindow inherits Window {
                     color: Theme.text;
                 }
                 if root.blocker == "" && root.pair-step == 0: Text {
-                    text: root.pair-pending ? "Starting pairing…" : root.action-label;
+                    text: root.pair-pending || root.pair-elevating ? "Starting pairing…" : root.action-label;
                     wrap: word-wrap;
                     horizontal-alignment: center;
                     font-size: 16px * Theme.text-scale;
@@ -936,78 +1063,18 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.blocker == "" && root.pair-step == 1: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: root.pair-text;
-                    wrap: word-wrap;
-                    font-size: 14px * Theme.text-scale;
-                    color: Theme.text;
+            if root.blocker == "" && root.pair-step == 1: PairForm {
+                fingerprint: root.fingerprint;
+                pending: root.pair-pending;
+                code-valid(code) => { root.pair-code-valid(code) }
+                revealed(y, h) => { root.reveal(y, h); }
+                submit(code) => {
+                    root.refocus = true;
+                    root.pair-submit(code);
                 }
-                Rectangle {
-                    min-height: 44px;
-                    border-radius: 8px;
-                    border-width: code.has-focus ? 2px : 1px;
-                    border-color: code.has-focus ? Theme.focus : Theme.line;
-                    background: Theme.surface;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        code := TextInput {
-                            font-size: 18px * Theme.text-scale;
-                            color: Theme.text;
-                            input-type: InputType.number;
-                            enabled: !root.pair-pending;
-                            single-line: true;
-                            vertical-alignment: center;
-                            accessible-label: "6-digit code from the phone";
-                            // The fingerprint is read with the field, which has the focus.
-                            accessible-description: root.pair-text;
-                            init => { self.focus(); }
-                            changed has-focus => {
-                                if self.has-focus {
-                                    root.reveal(self.absolute-position.y, self.height);
-                                }
-                            }
-                            accepted => {
-                                if !root.pair-pending && root.pair-code-valid(self.text) {
-                                    root.refocus = true;
-                                    root.pair-submit(self.text);
-                                }
-                            }
-                        }
-                    }
-                    if code.text == "": Text {
-                        x: 12px;
-                        text: "6-digit code";
-                        font-size: 16px * Theme.text-scale;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                        height: parent.height;
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Btn {
-                        text: "Pair";
-                        primary: true;
-                        enabled: !root.pair-pending && root.pair-code-valid(code.text);
-                        description: self.enabled ? "" : "Type all 6 digits from the phone.";
-                        clicked => {
-                            root.refocus = true;
-                            root.pair-submit(code.text);
-                        }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    Btn {
-                        text: "Close";
-                        enabled: !root.pair-pending;
-                        clicked => {
-                            root.refocus = true;
-                            root.pair-cancel();
-                        }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
+                cancel => {
+                    root.refocus = true;
+                    root.pair-cancel();
                 }
             }
             if root.blocker == "" && root.pair-step == 2: VerticalLayout {
@@ -1174,7 +1241,7 @@ export component AppWindow inherits Window {
                     if root.pair-status != "": Note { text: root.pair-status; }
                     Btn {
                         text: "Pair a phone";
-                        enabled: root.pair-enabled && !root.pair-pending;
+                        enabled: root.pair-enabled && !root.pair-pending && !root.pair-elevating;
                         quiet: true;
                         clicked => { root.pair-start(); }
                         revealed(y, h) => { root.reveal(y, h); }

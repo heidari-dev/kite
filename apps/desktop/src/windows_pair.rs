@@ -1,0 +1,295 @@
+//! A pairing-only window. Consent starts it separately from the desktop app and its tray.
+
+use crate::daemon::{call, CallError};
+use crate::ui::{AppWindow, PairWindow};
+use crate::worker::{Cmd, COMMAND_WAIT, NO_FINGERPRINT};
+use kite_ipc::{Request, Transport, DEFAULT_SOCKET};
+use slint::{ComponentHandle, PlatformError};
+use std::ffi::OsStr;
+use std::path::Path;
+use std::time::Duration;
+use tokio::sync::mpsc::{channel, Receiver, UnboundedSender};
+
+const FLAG: &str = "--pair-dialog";
+
+fn valid_argument(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-[]%".contains(&byte))
+}
+
+fn read_transport(kind: &str, value: Option<&str>) -> Option<Transport> {
+    if value.is_some_and(|value| !valid_argument(value)) {
+        return None;
+    }
+    let transport = match kind {
+        "usb" => Transport::Usb {
+            serial: value.map(str::to_owned),
+        },
+        "wifi" => Transport::Wifi {
+            addr: value.map(str::to_owned),
+        },
+        _ => return None,
+    };
+    Request::PairStart {
+        transport: transport.clone(),
+    }
+    .check()
+    .ok()?;
+    Some(transport)
+}
+
+fn arguments(transport: &Transport) -> Option<String> {
+    let (kind, value) = match transport {
+        Transport::Usb { serial } => ("usb", serial.as_deref()),
+        Transport::Wifi { addr } => ("wifi", addr.as_deref()),
+        Transport::Tcp { .. } => return None,
+    };
+    read_transport(kind, value)?;
+    Some(match value {
+        Some(value) => format!("{FLAG} {kind} {value}"),
+        None => format!("{FLAG} {kind}"),
+    })
+}
+
+pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) {
+    let handle = ui.as_weak();
+    let cmds = cmds.clone();
+    ui.on_pair_start(move || {
+        let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_elevating()) else {
+            return;
+        };
+        let Some(transport) = crate::with_state(|state| crate::transport(state, false)) else {
+            return;
+        };
+        let Some(args) = arguments(&transport) else {
+            ui.set_pair_elevation_note("Check the selected phone address and try again.".into());
+            return;
+        };
+
+        ui.set_pair_elevation_note("".into());
+        ui.set_pair_elevating(true);
+        let (handle, cmds) = (ui.as_weak(), cmds.clone());
+        let started = std::thread::Builder::new()
+            .name("kite-consent".into())
+            .spawn(move || {
+                let result = kite_win::elevate::run_installed_pairing(&args);
+                let _ = handle.upgrade_in_event_loop(move |ui| {
+                    ui.set_pair_elevating(false);
+                    if let Err(error) = result {
+                        ui.set_pair_elevation_note(error.to_string().into());
+                    }
+                    let _ = cmds.send(Cmd::Refresh);
+                });
+            });
+        if started.is_err() {
+            ui.set_pair_elevating(false);
+            ui.set_pair_elevation_note("Could not open the pairing window.".into());
+        }
+    });
+}
+
+pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(OsStr::new(FLAG)) {
+        return None;
+    }
+    Some((|| {
+        let invalid = || PlatformError::Other("Invalid pairing request".into());
+        let kind = args.next().ok_or_else(invalid)?;
+        let value = args.next();
+        let kind = kind.to_str().ok_or_else(invalid)?;
+        let value = match value.as_deref() {
+            Some(value) => Some(value.to_str().ok_or_else(invalid)?),
+            None => None,
+        };
+        if args.next().is_some() {
+            return Err(invalid());
+        }
+        let transport = read_transport(kind, value).ok_or_else(invalid)?;
+        run(transport)
+    })())
+}
+
+fn run(transport: Transport) -> Result<(), PlatformError> {
+    let ui = PairWindow::new()?;
+    ui.on_code_valid(|code| crate::valid_pair_code(code.as_str()));
+    ui.on_dismiss(|| {
+        let _ = slint::quit_event_loop();
+    });
+    let (code_tx, code_rx) = channel(1);
+    let handle = ui.as_weak();
+    ui.on_submit(move |code| {
+        if let Some(ui) = handle.upgrade() {
+            if !ui.get_pending()
+                && crate::valid_pair_code(code.as_str())
+                && code_tx.try_send(String::from(code)).is_ok()
+            {
+                ui.set_pending(true);
+                ui.set_message("Checking the code.".into());
+            }
+        }
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| PlatformError::Other(error.to_string()))?;
+    let handle = ui.as_weak();
+    std::thread::Builder::new()
+        .name("kite-pair".into())
+        .spawn(move || {
+            // The helper always uses the service pipe, including in debug builds.
+            let socket = Path::new(DEFAULT_SOCKET);
+            let result = rt.block_on(exchange(socket, transport, code_rx, |fingerprint| {
+                handle
+                    .upgrade_in_event_loop(move |ui| {
+                        ui.set_message("".into());
+                        ui.set_fingerprint(fingerprint.into());
+                    })
+                    .is_ok()
+            }));
+            let _ = handle.upgrade_in_event_loop(move |ui| {
+                ui.set_pending(false);
+                ui.set_fingerprint("".into());
+                match result {
+                    Ok(true) => {
+                        ui.set_finished(true);
+                        ui.set_message("Phone paired.".into());
+                    }
+                    Ok(false) => {}
+                    Err(error) => ui.set_message(error.into()),
+                }
+            });
+        })
+        .map_err(|error| PlatformError::Other(error.to_string()))?;
+
+    ui.run()
+}
+
+async fn exchange(
+    socket: &Path,
+    transport: Transport,
+    mut codes: Receiver<String>,
+    show_fingerprint: impl FnOnce(String) -> bool,
+) -> Result<bool, String> {
+    let start = Request::PairStart { transport };
+    let reply = call(socket, &start, COMMAND_WAIT).await.map_err(message)?;
+    let fingerprint = reply
+        .fingerprint
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| NO_FINGERPRINT.to_string())?;
+    if !show_fingerprint(fingerprint) {
+        return Ok(false);
+    }
+    // The service owns the attempt and enforces the deadline independently.
+    let Some(code) = tokio::time::timeout(Duration::from_secs(120), codes.recv())
+        .await
+        .map_err(|_| "The pairing expired. Close this window and try again.")?
+    else {
+        return Ok(false);
+    };
+
+    let pair = Request::Pair { code };
+    pair.check()?;
+    let reply = call(socket, &pair, COMMAND_WAIT).await.map_err(message)?;
+    if reply.peers.is_none_or(|peers| peers.is_empty()) {
+        return Err("Pairing could not be confirmed. Close this window and try again.".into());
+    }
+    Ok(true)
+}
+
+fn message(error: CallError) -> String {
+    match error {
+        CallError::Unreachable(message) | CallError::Refused(message) => message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::daemon::tests::fake;
+    use kite_ipc::Response;
+
+    #[tokio::test]
+    async fn uses_the_service_fingerprint_before_sending_the_code() {
+        let start = Response {
+            fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
+            ..Response::ok()
+        };
+        let success = Response {
+            peers: Some(vec!["phone".into()]),
+            ..Response::ok()
+        };
+        let (path, mut seen) = fake("pair-dialog", vec![start.line(), success.line()]);
+        let (tx, rx) = channel(1);
+        let transport = Transport::Usb { serial: None };
+        assert_eq!(
+            exchange(&path, transport.clone(), rx, move |fingerprint| {
+                assert_eq!(fingerprint, "3F2A 91C0 77D4 0B1E");
+                tx.try_send("012345".into()).unwrap();
+                true
+            })
+            .await,
+            Ok(true)
+        );
+        let parse = |line: String| Request::parse(line.trim_end().as_bytes()).unwrap();
+        assert_eq!(
+            parse(seen.try_recv().unwrap()),
+            Request::PairStart { transport }
+        );
+        assert_eq!(
+            parse(seen.try_recv().unwrap()),
+            Request::Pair {
+                code: "012345".into()
+            }
+        );
+        assert!(seen.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn service_denial_never_opens_the_code_field() {
+        let (path, mut seen) = fake(
+            "pair-denied",
+            vec![Response::err("Administrator required").line()],
+        );
+        let (_tx, rx) = channel(1);
+        assert_eq!(
+            exchange(&path, Transport::Usb { serial: None }, rx, |_| {
+                panic!("cannot show the fingerprint after a refused start")
+            })
+            .await,
+            Err("Administrator required".into())
+        );
+        assert!(seen.try_recv().is_ok());
+        assert!(seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_a_validated_usb_or_wifi_target_can_be_elevated() {
+        for (kind, value) in [
+            ("usb", Some("DEVICE_01")),
+            ("usb", None),
+            ("wifi", Some("phone.local:47810")),
+            ("wifi", Some("[fe80::1%12]")),
+            ("wifi", None),
+        ] {
+            let transport = read_transport(kind, value).unwrap();
+            let expected = [Some(FLAG), Some(kind), value]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(arguments(&transport).as_deref(), Some(expected.as_str()));
+        }
+
+        for bad in ["", "-x", "x y", r#"x"y"#, r"x\z", "x\n", "x&y", "x/y"] {
+            assert!(read_transport("wifi", Some(bad)).is_none());
+        }
+        assert!(read_transport("tcp", Some("host:1234")).is_none());
+    }
+}

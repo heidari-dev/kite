@@ -11,6 +11,8 @@ mod kite;
 mod launch;
 mod present;
 mod settings;
+#[cfg(windows)]
+mod windows_pair;
 mod worker;
 
 use kite::Kite;
@@ -251,6 +253,11 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(windows)]
+    if let Some(result) = windows_pair::run_if_requested() {
+        return result;
+    }
+
     let _lock = match single_instance() {
         Lock::Taken => {
             // The copy that started at login may be hidden: ask it to show its window.
@@ -491,7 +498,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         let _ = c.send(Cmd::SetAutoConnect { on });
     });
 
+    #[cfg(windows)]
+    windows_pair::wire(ui, cmds);
+    #[cfg(not(windows))]
     let (c, handle) = (cmds.clone(), ui.as_weak());
+    #[cfg(not(windows))]
     ui.on_pair_start(move || {
         let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_pending()) else {
             return;
