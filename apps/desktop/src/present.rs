@@ -253,17 +253,22 @@ pub fn setup(v: &View, link: Link, serial: Option<&str>, wifi_error: &str) -> Op
         steps: [
             phone,
             Step {
-                title: if paired { "Paired" } else { "Pair this computer with the phone" },
-                text: match (paired, cfg!(windows)) {
-                    (true, _) => "This computer is paired with the phone.".into(),
-                    (false, true) => "Windows asks for permission once. A window opens where you type the 6-digit code the phone shows.".into(),
-                    (false, false) => "Type the 6-digit code the phone shows.".into(),
+                title: if paired {
+                    "Paired"
+                } else {
+                    "Pair this computer with the phone"
                 },
+                text: if paired {
+                    "This computer is paired with the phone."
+                } else {
+                    "Approve on the phone and enter its 6-digit code here."
+                }
+                .into(),
                 done: paired,
             },
             Step {
                 title: "Connect",
-                text: "One click, and later automatically when you plug in.".into(),
+                text: "Press the kite to connect.".into(),
                 done: false,
             },
         ],

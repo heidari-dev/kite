@@ -300,9 +300,9 @@ impl Kite {
     }
 
     /// Tells the kite what to show. The state changes at once; the picture follows.
-    pub fn show(&mut self, want: Show) {
+    pub fn show(&mut self, want: Show) -> bool {
         if want == self.asked {
-            return;
+            return false;
         }
         self.asked = want;
         let event = match (self.state, want) {
@@ -311,9 +311,10 @@ impl Kite {
             (Show::Connecting | Show::Connected | Show::Error, Show::Disconnected) => Event::Stop,
             (Show::Connecting | Show::Connected, Show::Dropped) => Event::Lost,
             (_, Show::Error) => Event::Fail,
-            _ => return,
+            _ => return false,
         };
         self.apply(event);
+        true
     }
 
     /// Finishes whatever is moving at once, for a window that opens after the state changed.
