@@ -124,15 +124,15 @@ One animation with two segments, 900 ms in total.
 
 **Fail** (to Error)
 
-From a lifted pose it is the same fall as Lost, then the string snaps and the badge appears as the
-kite lands. From a resting pose only the last two rows run, from delay 0.
+From a lifted pose the kite drops faster than on Lost. The string snaps before the badge appears
+as the kite lands. From a resting pose only the last two rows run, from delay 0.
 
 | Part | Delay | Duration | Motion | Curve |
 | --- | --- | --- | --- | --- |
-| Fall | 0 | 900 | as Lost | |
-| String taut to slack | 300 | 250 | crossfade | `out` |
-| String slack to snapped | 800 | 120 | crossfade | `out` |
-| Badge | 750 | 160 | opacity to 1, scale 0.9 to 1 | `out` |
+| Drop | 0 | 480 | pose to rest | out |
+| Taut and slack strings | 0 | 160 | opacity to 0 | out |
+| Snapped string | 260 | 120 | opacity to 1 | out |
+| Badge | 360 | 160 | opacity to 1, scale 0.9 to 1 | out |
 
 Choreography, in short: the pose leads, the string follows once the kite is most of the way there,
 the badge arrives last, and loops start only after the pose has landed so they never fight it. Exits
@@ -147,7 +147,7 @@ A loop that is not a pure sine is a bug.
 | --- | --- | --- | --- | --- |
 | Wobble (Connecting) | rock | 6° | 700 ms | when the lift ends |
 | Sway (Connected) | rig | 1.6° | 4800 ms | when the settle ends |
-| Sway (Connected) | rock | 3.5° | 4800 ms | 600 ms after the rig, a one-eighth cycle behind |
+| Sway (Connected) | rock | 3.5° | 3700 ms | 600 ms after the rig |
 | Flutter (Connected) | tail | 10° | 1400 ms ÷ rate | when the settle ends |
 
 **Flutter follows throughput.** Smooth the measured rate with a 1 s moving average, sample it at
@@ -198,8 +198,8 @@ These are requirements for every platform, not tuning notes.
 
 - Animate transform (translate, rotate, scale) and opacity only. No path morphing, no size or
   layout changes, no filters or blur.
-- Zero CPU when idle. In Disconnected, Error and every reduced-motion state nothing is scheduled:
-  no timer, no frame callback, no running animator.
+- Stop scheduling animation frames when the scene is stationary. In Disconnected, Error and every
+  reduced-motion state, the timer stops as soon as the finite transition finishes.
 - Loops run only while the kite can be seen. Pause them when the window is minimised, hidden,
   covered, scrolled off screen, or the screen is off. Resume them without restarting the cycle.
 - Cap loops at 30 fps on platforms where the app drives the frames. The compositor decides on the
@@ -228,9 +228,18 @@ this spec instead: a small engine with no UI types that holds each animated valu
 where it is with the curves and timings above, runs the loops as sines, and applies the rig (rig,
 pose, rock, tail) to the points of the drawing. One struct of points and opacities is bound to the
 `Path` elements. A 33 ms `Timer` calls it only while the window is open and something moves; at
-rest, in reduced motion and with the window closed to the tray nothing is scheduled. The engine
-takes the time that passed as an argument, so its tests are exact. Reduced motion is read from
-GNOME's `enable-animations` when the window opens, or forced with `--reduced-motion`.
+rest or when the scene is hidden, minimized or occluded, the frame timer stops. The engine takes
+elapsed time as an argument, so its tests are exact. The desktop follows the system animation
+setting when the window opens. `--reduced-motion` forces the fade-through.
+
+**Desktop camera.** At rest, two meadow layers fill roughly the bottom third of the sky and the
+kite lies on the hill with a slack string. During takeoff the camera pans both hills down by 32%
+of the scene height over 450 ms on the `out` curve. The clear sky fades in with the climb.
+At full altitude the meadow starts at the bottom edge and is hidden. Two cloud layers drift at
+different speeds, and the taut string extends to the lower left edge. The meadow rises for a normal
+landing (600 ms), after the dip on a dropped link (180 ms plus 720 ms), or with the faster error
+drop (480 ms). In reduced motion the scene fades out, swaps altitude and pose, and fades back in.
+The hills and clouds hold their positions throughout each fade.
 
 **Android.** Each layer is a plain `VectorDrawable` in its own `ImageView`. Pose, string and badge
 use `ViewPropertyAnimator` and `ObjectAnimator` (`translationX`, `translationY`, `rotation` with a

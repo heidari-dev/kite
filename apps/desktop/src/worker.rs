@@ -177,6 +177,11 @@ pub enum Pair {
     Waiting {
         fingerprint: String,
     },
+    #[cfg(not(windows))]
+    Display {
+        fingerprint: String,
+        attempt: kite_ipc::DisplayPairing,
+    },
     /// Paired; the start of the phone's key.
     #[cfg(not(windows))]
     Done(String),
@@ -318,6 +323,8 @@ struct Worker {
     slow_at: Option<Instant>,
     /// When the last `PairStart` was answered.
     pair_at: Option<Instant>,
+    #[cfg(not(windows))]
+    display_answer: Option<tokio::task::JoinHandle<Result<kite_ipc::Response, CallError>>>,
     /// Since when the daemon says Connecting.
     connecting_at: Option<Instant>,
 }
@@ -376,6 +383,8 @@ impl Worker {
             pending_connect: None,
             slow_at: None,
             pair_at: None,
+            #[cfg(not(windows))]
+            display_answer: None,
             connecting_at: None,
         }
     }
@@ -388,7 +397,12 @@ impl Worker {
                 None
             }
             Err(CallError::Refused(m)) => {
-                self.view.message = Some(m);
+                if !matches!(
+                    req,
+                    Request::Status {} | Request::Stats {} | Request::Peers {}
+                ) {
+                    self.view.message = Some(m);
+                }
                 None
             }
         }
@@ -451,19 +465,54 @@ impl Worker {
                     .await;
             }
             Cmd::PairStart { transport } => {
+                #[cfg(not(windows))]
+                if self.display_answer.is_some() {
+                    return;
+                }
                 #[cfg(target_os = "linux")]
                 let target = {
                     self.view.linux_pair_fallback = None;
                     transport.clone()
                 };
+                #[cfg(windows)]
                 let req = Request::PairStart { transport };
+                #[cfg(not(windows))]
+                let req = match transport {
+                    Transport::Usb { serial } => Request::PairDisplayStart { serial },
+                    Transport::Wifi { addr } => Request::PairDisplayWifiStart { addr },
+                    transport => Request::PairStart { transport },
+                };
                 let reply = self.ask(req, COMMAND_WAIT).await;
                 self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
                 match reply {
                     Some(r) => {
                         self.pair_at = Some(Instant::now());
                         self.view.pair = match r.fingerprint.filter(|value| !value.is_empty()) {
-                            Some(fingerprint) => Pair::Waiting { fingerprint },
+                            Some(fingerprint) => {
+                                #[cfg(not(windows))]
+                                if let Some(attempt) = r.display_pairing {
+                                    if !crate::valid_pair_code(&attempt.code) {
+                                        self.view.pair = Pair::Failed(
+                                            "The daemon returned an invalid pairing code.".into(),
+                                        );
+                                        return;
+                                    }
+                                    let socket = self.socket.clone();
+                                    let request = Request::PairDisplayAnswer {
+                                        attempt: attempt.attempt,
+                                        allow: true,
+                                    };
+                                    self.display_answer = Some(tokio::spawn(async move {
+                                        call(&socket, &request, Duration::from_secs(125)).await
+                                    }));
+                                    self.view.pair = Pair::Display {
+                                        fingerprint,
+                                        attempt,
+                                    };
+                                    return;
+                                }
+                                Pair::Waiting { fingerprint }
+                            }
                             None => Pair::Failed(NO_FINGERPRINT.into()),
                         };
                     }
@@ -495,6 +544,18 @@ impl Worker {
             }
             #[cfg(not(windows))]
             Cmd::PairCancel => {
+                if let Some(answer) = self.display_answer.take() {
+                    // Closing the request stream cancels an in-flight confirmation.
+                    answer.abort();
+                }
+                if let Pair::Display { attempt, .. } = &self.view.pair {
+                    // The confirmation task may not have reached the daemon yet.
+                    let request = Request::PairDisplayAnswer {
+                        attempt: attempt.attempt,
+                        allow: false,
+                    };
+                    let _ = call(&self.socket, &request, POLL_WAIT).await;
+                }
                 #[cfg(target_os = "linux")]
                 {
                     self.view.linux_pair_fallback = None;
@@ -528,6 +589,18 @@ impl Worker {
     /// Reads the daemon. With the window closed only the state is asked for.
     async fn poll(&mut self, open: bool) {
         self.view.unreachable = None;
+        #[cfg(not(windows))]
+        if let Some(answer) = self.display_answer.take_if(|answer| answer.is_finished()) {
+            self.view.pair = match answer.await {
+                Ok(Ok(reply)) => match reply.peers.and_then(|peers| peers.into_iter().next()) {
+                    Some(key) => Pair::Done(key.chars().take(8).collect()),
+                    None => Pair::Failed("The daemon did not confirm pairing. Try again.".into()),
+                },
+                Ok(Err(CallError::Refused(why) | CallError::Unreachable(why))) => Pair::Failed(why),
+                Err(_) => Pair::Failed("Pairing stopped. Try again.".into()),
+            };
+            self.slow_at = None;
+        }
         #[cfg(windows)]
         if self.view.recovery_request().is_none() {
             self.view.recovery = None;
@@ -544,11 +617,16 @@ impl Worker {
                     action_answers: self.view.action_answers,
                     ..View::default()
                 };
+                #[cfg(not(windows))]
+                if let Some(answer) = self.display_answer.take() {
+                    answer.abort();
+                }
                 self.meter.reset();
                 self.connecting_at = None;
             }
             return;
         };
+        let previous = self.view.state();
         self.view.status = r.status;
         #[cfg(windows)]
         match self.view.state() {
@@ -568,6 +646,12 @@ impl Worker {
                 self.pending_connect = None;
                 self.view.recovery = None;
             }
+        }
+        let state = self.view.state();
+        if matches!(state, Some(State::Connected | State::Connecting))
+            || (state != previous && state.is_some() && self.view.failure().is_none())
+        {
+            self.view.message = None;
         }
         self.connecting_at = match self.view.state() {
             Some(State::Connecting) => self.connecting_at.or_else(|| Some(Instant::now())),
@@ -706,7 +790,9 @@ mod tests {
                 status: Some(status(State::Idle, None)),
                 ..Response::ok()
             },
-            Request::PairStart { .. } => Response {
+            Request::PairStart { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. } => Response {
                 fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
                 ..Response::ok()
             },
@@ -847,7 +933,9 @@ mod tests {
     async fn wifi_connects_and_pairs_with_no_phone_on_usb() {
         let (path, asked) = daemon("wifi", |req| match req {
             Request::Devices {} => Response::err("the adb server is not running"),
-            Request::PairStart { .. } => Response {
+            Request::PairStart { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. } => Response {
                 fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
                 ..Response::ok()
             },
@@ -875,6 +963,7 @@ mod tests {
             Request::Connect { transport, .. } | Request::PairStart { transport } => {
                 transport.clone()
             }
+            Request::PairDisplayWifiStart { addr } => Transport::Wifi { addr: addr.clone() },
             other => panic!("{other:?}"),
         };
         let n = asked.len();
@@ -896,6 +985,68 @@ mod tests {
         );
         w.command(Cmd::Refresh).await;
         assert_eq!(w.view.message, None, "the next command clears it");
+    }
+
+    #[tokio::test]
+    async fn a_connected_poll_clears_a_duplicate_command_refusal() {
+        let (path, _) = daemon("duplicate-connect", |request| match request {
+            Request::Status {} => Response {
+                status: Some(status(State::Connected, None)),
+                ..Response::ok()
+            },
+            _ => Response::err("already connected; disconnect first"),
+        });
+        let mut w = worker(path);
+        w.poll(false).await;
+        w.command(Cmd::Disconnect).await;
+        assert!(w.view.message.is_some());
+        w.poll(true).await;
+        assert_eq!(w.view.message, None);
+    }
+
+    #[tokio::test]
+    async fn desktop_pairing_displays_the_code_and_waits_for_confirmation() {
+        let (path, asked) = daemon("display-pair", |request| match request {
+            Request::PairDisplayStart { .. } => Response {
+                fingerprint: Some("fingerprint".into()),
+                display_pairing: Some(kite_ipc::DisplayPairing {
+                    attempt: 7,
+                    code: "824540".into(),
+                }),
+                ..Response::ok()
+            },
+            Request::PairDisplayAnswer {
+                attempt: 7,
+                allow: true,
+            } => Response {
+                peers: Some(vec!["ab".repeat(32)]),
+                ..Response::ok()
+            },
+            Request::Status {} => Response {
+                status: Some(status(State::Idle, None)),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        assert!(matches!(&w.view.pair, Pair::Display { attempt, .. } if attempt.code == "824540"));
+        assert!(!format!("{:?}", w.view.pair).contains("824540"));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while matches!(w.view.pair, Pair::Display { .. }) {
+                w.poll(false).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(w.view.pair, Pair::Done(_)));
+        assert!(asked.lock().unwrap().iter().any(|request| matches!(
+            request,
+            Request::PairDisplayAnswer {
+                attempt: 7,
+                allow: true
+            }
+        )));
     }
 
     #[tokio::test]

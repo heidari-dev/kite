@@ -240,6 +240,7 @@ pub struct Frame {
     pub badge_scale: f32,
     /// Everything fades with this in the reduced-motion variant.
     pub art: f32,
+    pub altitude: f32,
 }
 
 pub struct Kite {
@@ -253,6 +254,7 @@ pub struct Kite {
     badge: Tween,
     badge_scale: Tween,
     art: Tween,
+    altitude: Tween,
     wobble: Loop,
     sway_rig: Loop,
     sway_rock: Loop,
@@ -286,9 +288,10 @@ impl Kite {
             badge: Tween::at(0.0),
             badge_scale: Tween::at(0.9),
             art: Tween::at(1.0),
+            altitude: Tween::at(0.0),
             wobble: Loop::new(6.0, 700.0),
             sway_rig: Loop::new(1.6, 4800.0),
-            sway_rock: Loop::new(3.5, 4800.0),
+            sway_rock: Loop::new(3.5, 3700.0),
             flutter: Loop::new(10.0, 1400.0),
             rate: 1.0,
             dropped: 0.0,
@@ -364,6 +367,7 @@ impl Kite {
             &self.badge,
             &self.badge_scale,
             &self.art,
+            &self.altitude,
         ];
         self.swap.is_some()
             || self.state == Show::Dropped
@@ -424,7 +428,7 @@ impl Kite {
         self.frame()
     }
 
-    fn tweens_mut(&mut self) -> [&mut Tween; 9] {
+    fn tweens_mut(&mut self) -> [&mut Tween; 10] {
         let [x, y, r] = &mut self.pose;
         [
             x,
@@ -436,6 +440,7 @@ impl Kite {
             &mut self.badge,
             &mut self.badge_scale,
             &mut self.art,
+            &mut self.altitude,
         ]
     }
 
@@ -466,7 +471,7 @@ impl Kite {
                 pt(kite(TAIL[1], tail)),
                 pt(kite(TAIL[2], tail)),
                 pt(string(TAUT_CONTROL)),
-                pt(string(B)),
+                pt(kite(B, 0.0)),
             ],
             taut: self.taut.value(),
             slack: self.slack.value(),
@@ -474,6 +479,7 @@ impl Kite {
             badge: self.badge.value(),
             badge_scale: self.badge_scale.value(),
             art: self.art.value(),
+            altitude: self.altitude.value(),
         }
     }
 
@@ -526,7 +532,7 @@ impl Kite {
 
     fn loops(&mut self, pose_ms: f32) {
         self.sway_rig.start(pose_ms);
-        // A one-eighth cycle behind the rig.
+        // Start the faster roll after the larger rig begins to sway.
         self.sway_rock.start(pose_ms + 600.0);
         self.flutter.start(pose_ms);
     }
@@ -562,6 +568,7 @@ impl Kite {
 
     fn connect(&mut self) {
         self.move_pose(CONNECTING, 450.0, OUT);
+        self.altitude.to(1.0, 0.0, 450.0, OUT);
         self.strings(Str::Taut, 150.0);
         self.hide_badge();
         self.loops_leave();
@@ -575,6 +582,9 @@ impl Kite {
             450.0
         };
         self.move_pose(CONNECTED, pose_ms, OUT);
+        if self.altitude.end() < 1.0 {
+            self.altitude.to(1.0, 0.0, pose_ms, OUT);
+        }
         self.strings(Str::Taut, 150.0);
         self.hide_badge();
         self.wobble.stop();
@@ -583,6 +593,7 @@ impl Kite {
 
     fn stop(&mut self) {
         self.move_pose(REST, 600.0, SINE);
+        self.altitude.to(0.0, 0.0, 600.0, SINE);
         self.strings(Str::Slack, 250.0);
         self.hide_badge();
         self.loops_leave();
@@ -602,20 +613,21 @@ impl Kite {
 
     fn lost(&mut self) {
         self.fall();
+        self.altitude.to(0.0, 180.0, 720.0, SINE);
         self.strings(Str::Slack, 300.0);
         self.dropped = 0.0;
     }
 
     fn fail(&mut self, from: Show) {
         if matches!(from, Show::Connecting | Show::Connected) {
-            // The same fall, then the string snaps and the badge arrives as the kite lands.
-            self.fall();
-            self.taut.to(0.0, 300.0, 250.0, OUT);
-            self.slack
-                .go(&[leg(300.0, 250.0, 1.0, OUT), leg(250.0, 120.0, 0.0, OUT)]);
-            self.snapped.to(1.0, 800.0, 120.0, OUT);
-            self.badge.to(1.0, 750.0, 160.0, OUT);
-            self.badge_scale.to(1.0, 750.0, 160.0, OUT);
+            self.move_pose(REST, 480.0, OUT);
+            self.altitude.to(0.0, 0.0, 480.0, OUT);
+            self.loops_leave();
+            self.taut.to(0.0, 0.0, 160.0, OUT);
+            self.slack.to(0.0, 0.0, 160.0, OUT);
+            self.snapped.to(1.0, 260.0, 120.0, OUT);
+            self.badge.to(1.0, 360.0, 160.0, OUT);
+            self.badge_scale.to(1.0, 360.0, 160.0, OUT);
         } else {
             // At rest only the last two steps run; from a fall already on its way they keep
             // their place in it.
@@ -661,6 +673,8 @@ impl Kite {
         ] {
             t.set(f32::from(which == string));
         }
+        self.altitude
+            .set(f32::from(matches!(s, Show::Connecting | Show::Connected)));
         self.badge.set(f32::from(badge));
         self.badge_scale.set(if badge { 1.0 } else { 0.9 });
         for l in [
@@ -813,7 +827,7 @@ mod tests {
         k.show(Show::Connected);
         run(&mut k, 1000.0);
         k.show(Show::Error);
-        let early = run(&mut k, 400.0);
+        let early = run(&mut k, 240.0);
         assert!(early.snapped < 0.5 && early.badge < 0.1);
         let late = run(&mut k, 700.0);
         assert!(late.snapped > 0.99 && late.badge > 0.99 && late.slack < 0.01);
@@ -830,6 +844,22 @@ mod tests {
         k.show(Show::Connecting);
         let f = run(&mut k, 500.0);
         assert!(f.badge < 0.01 && f.taut > 0.99 && f.snapped < 0.01);
+    }
+
+    #[test]
+    fn the_camera_clears_the_meadow_and_lands_from_its_current_position() {
+        let mut k = Kite::new();
+        assert_eq!(k.frame().altitude, 0.0);
+        k.show(Show::Connecting);
+        let mid = run(&mut k, 200.0);
+        assert!((0.0..1.0).contains(&mid.altitude));
+        k.show(Show::Connected);
+        assert_eq!(k.frame().altitude, mid.altitude);
+        assert_eq!(run(&mut k, 300.0).altitude, 1.0);
+        k.show(Show::Disconnected);
+        assert_eq!(k.frame().altitude, 1.0);
+        assert_eq!(run(&mut k, 600.0).altitude, 0.0);
+        assert!(!k.animating());
     }
 
     #[test]
@@ -885,10 +915,12 @@ mod tests {
         // Fading out for 80 ms: the kite has not moved.
         let f = run(&mut k, 40.0);
         assert!(f.art < 1.0);
+        assert_eq!(f.altitude, 0.0);
         assert!(near(f.points[3], (20.0, 50.0)));
         // Then it is the connected picture at once, fading in; 200 ms in all.
         let f = run(&mut k, 200.0);
         assert_eq!(f.art, 1.0);
+        assert_eq!(f.altitude, 1.0);
         assert!(near(f.points[0], (38.0, 1.0)));
         assert_eq!((f.taut, f.slack), (1.0, 0.0));
         // Nothing is scheduled afterwards, and nothing loops.

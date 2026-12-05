@@ -19,8 +19,9 @@ use kite::Kite;
 use kite_ipc::{Mode, State as Tunnel, Transport};
 use present::{Action, Link};
 use settings::Settings;
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +34,7 @@ use worker::{format_rate, Cmd, Discovery, Icon, Pair, ProbeResult, View};
 mod ui {
     slint::include_modules!();
 }
-use ui::{AppWindow, Kind, KiteFrame, PhoneRow, Theme, Tray};
+use ui::{AppWindow, Kind, KiteFrame, Theme, Tray};
 
 /// What the UI thread knows between events.
 struct State {
@@ -48,13 +49,13 @@ struct State {
     found: Option<(Transport, ProbeResult)>,
     action_pending: Option<Action>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
-    phones: Rc<VecModel<PhoneRow>>,
-    chips: Rc<VecModel<SharedString>>,
+    phones: Rc<VecModel<SharedString>>,
     kite: Kite,
     cloud_ms: f32,
     motion_reduced: bool,
     /// The window is open; the kite only gets frames then.
     open: bool,
+    occluded: bool,
     #[cfg(windows)]
     fitted: bool,
     /// When the last frame was drawn.
@@ -66,36 +67,23 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static TICK: Timer = Timer::default();
-    /// A look at the minimised window is already scheduled.
-    static WATCHING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 30 frames a second is all the kite's loops need.
 const FRAME: Duration = Duration::from_millis(33);
 const CLOUD_CYCLE_MS: f32 = 64_000.0;
 const CLOUD_STEP_MS: f32 = 128.0;
+const FAR_CLOUD_CYCLE_MS: f32 = 96_000.0;
 const CLOUD_REST: f32 = 0.26;
 
 /// The kite's frames go to the window only while it is open and something moves; at rest and
 /// with the window closed no timer runs and nothing wakes up.
 fn pace(ui: &AppWindow) {
-    let run = ui.get_show_kite() && with_state(|s| s.open && s.kite.animating());
+    let run = ui.get_show_kite()
+        && !ui.window().is_minimized()
+        && with_state(|s| s.open && !s.occluded && s.kite.animating());
     if !run {
         TICK.with(Timer::stop);
-        return;
-    }
-    // A minimised window cannot be seen: no frames, only a slow look at whether it came back.
-    if ui.window().is_minimized() {
-        TICK.with(Timer::stop);
-        if !WATCHING.replace(true) {
-            let ui = ui.as_weak();
-            Timer::single_shot(Duration::from_millis(500), move || {
-                WATCHING.set(false);
-                if let Some(ui) = ui.upgrade() {
-                    pace(&ui);
-                }
-            });
-        }
         return;
     }
     TICK.with(|t| {
@@ -114,7 +102,7 @@ fn pace(ui: &AppWindow) {
                         s.last = now;
                         s.kite.tick(ms);
                         if !s.motion_reduced && s.view.icon() == Icon::Connected {
-                            s.cloud_ms = (s.cloud_ms + ms.min(100.0)) % CLOUD_CYCLE_MS;
+                            s.cloud_ms = (s.cloud_ms + ms.min(100.0)) % (3.0 * CLOUD_CYCLE_MS);
                         }
                         s.kite.animating()
                     });
@@ -131,7 +119,12 @@ fn pace(ui: &AppWindow) {
 fn draw_kite(ui: &AppWindow) {
     let (f, cloud_ms) = with_state(|s| (s.kite.frame(), s.cloud_ms));
     // Slow enough to advance about one pixel per update in the default window.
-    let phase = (cloud_ms / CLOUD_STEP_MS).floor() * (CLOUD_STEP_MS / CLOUD_CYCLE_MS);
+    let elapsed = (cloud_ms / CLOUD_STEP_MS).floor() * CLOUD_STEP_MS;
+    let phase = (elapsed % CLOUD_CYCLE_MS) / CLOUD_CYCLE_MS;
+    let far_phase = (elapsed % FAR_CLOUD_CYCLE_MS) / FAR_CLOUD_CYCLE_MS;
+    if ui.get_far_cloud_phase() != far_phase {
+        ui.set_far_cloud_phase(far_phase);
+    }
     if ui.get_cloud_phase() != phase {
         ui.set_cloud_phase(phase);
     }
@@ -161,6 +154,7 @@ fn draw_kite(ui: &AppWindow) {
         badge: f.badge,
         badge_scale: f.badge_scale,
         art: f.art,
+        altitude: f.altitude,
     });
 }
 
@@ -277,7 +271,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
     let settings_path = Settings::path();
     let phones = Rc::new(VecModel::default());
-    let chips = Rc::new(VecModel::default());
     let settings = settings_path
         .as_deref()
         .map(Settings::load)
@@ -295,11 +288,11 @@ fn main() -> Result<(), slint::PlatformError> {
         found: None,
         action_pending: None,
         phones: phones.clone(),
-        chips: chips.clone(),
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
         motion_reduced: reduced,
         open: false,
+        occluded: false,
         #[cfg(windows)]
         fitted: false,
         last: Instant::now(),
@@ -307,8 +300,13 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
 
     let ui = AppWindow::new()?;
+    ui.on_pair_digit(|code, index| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| code.chars().nth(index))
+            .map_or_else(SharedString::default, |digit| digit.to_string().into())
+    });
     ui.set_phones(ModelRc::from(phones));
-    ui.set_chips(ModelRc::from(chips));
     let tray = Tray::new()?;
     let (cmds, rx) = unbounded_channel();
     let visible = Arc::new(AtomicBool::new(false));
@@ -440,19 +438,26 @@ fn show(
     if !was_open {
         ui.global::<Theme>()
             .set_reduced_motion(with_state(|s| s.motion_reduced));
+        with_state(|s| s.occluded = false);
         draw_kite(ui);
-        pace(ui);
         read_system_prefs(ui);
     }
     let shown = ui.show();
     #[cfg(windows)]
     if shown.is_ok() {
         if !with_state(|s| std::mem::replace(&mut s.fitted, true)) {
+            let client_size = ui.window().size();
+            kite_win::prefs::lock_window_size(&ui.window().window_handle());
+            if ui.window().size() != client_size {
+                ui.window().set_size(client_size);
+            }
             kite_win::prefs::fit_window_to_work_area(&ui.window().window_handle());
         }
         apply_caption(ui.window(), &ui.global::<Theme>());
     }
-    if shown.is_err() {
+    if shown.is_ok() {
+        pace(ui);
+    } else {
         with_state(|s| {
             s.open = false;
             if s.view.paired == 0 {
@@ -495,9 +500,13 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
 
     // Closing the window hides it; the tray keeps the program alive.
     let v = visible.clone();
+    #[cfg(not(windows))]
+    let cancel_pairing = cmds.clone();
     ui.window().on_close_requested(move || {
         #[cfg(windows)]
         cancel_pairing();
+        #[cfg(not(windows))]
+        let _ = cancel_pairing.send(Cmd::PairCancel);
         v.store(false, Ordering::Relaxed);
         with_state(|s| s.open = false);
         TICK.with(Timer::stop);
@@ -510,6 +519,21 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             render(&ui, &tray);
         }
     };
+
+    let handle = ui.as_weak();
+    ui.window().on_winit_window_event(move |_, event| {
+        if let Some(ui) = handle.upgrade() {
+            match event {
+                WindowEvent::Occluded(occluded) => {
+                    with_state(|s| s.occluded = *occluded);
+                    pace(&ui);
+                }
+                WindowEvent::Focused(_) | WindowEvent::Resized(_) => pace(&ui),
+                _ => {}
+            }
+        }
+        EventResult::Propagate
+    });
 
     let handle = ui.as_weak();
     ui.on_kite_visibility_changed(move || {
@@ -748,6 +772,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         if (s.open || s.view.paired > 0)
             && s.view.can_pair()
             && s.action_pending.is_none()
+            && matches!(s.view.pair, Pair::Idle | Pair::Failed(_))
             && !ui.get_pair_elevating()
             && !ui.get_pair_pending()
         {
@@ -763,7 +788,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let view = phone_view(s);
         let v = &view;
         let phone = picked(s);
-        let card = present::card(v, s.settings.mode, link(s, true));
+        let current_link = link(s, true);
+        let card = present::card(v, s.settings.mode, current_link);
         let wifi_error = wifi_addr(s, true).err().unwrap_or_default();
         let kind = match card.icon {
             Icon::Disconnected => Kind::Disconnected,
@@ -773,28 +799,29 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_blocker(v.unreachable.clone().unwrap_or_default().into());
         ui.set_kind(kind);
-        // First run: the card says "Set up Kite", and once the phone is there the main button pairs.
         let recovery = v.recovery_request().is_some();
         let pair_next = present::pair_ready(v, link(s, false));
-        let detail =
-            if v.state() != Some(Tunnel::Idle) || v.message.is_some() || v.failure().is_some() {
-                card.detail.as_str()
-            } else if pair_next && discovery(s).is_some_and(|d| d.pair_requested) {
-                "Your phone is ready to pair."
-            } else if pair_next {
-                "Pair this computer with your phone."
-            } else if s.settings.wifi && !wifi_error.is_empty() {
-                wifi_error
-            } else if !s.settings.wifi {
-                v.devices_error.as_deref().unwrap_or(&card.detail)
-            } else {
-                card.detail.as_str()
-            };
         ui.set_headline(card.headline.into());
+        let detail = if pair_next && discovery(s).is_some_and(|phone| phone.pair_requested) {
+            "Your phone is asking to pair."
+        } else {
+            card.detail.as_str()
+        };
         ui.set_detail(detail.into());
-        ui.set_action_visible(
-            v.state() != Some(Tunnel::Idle) || discovery(s).is_some() || recovery,
-        );
+        let running = v.status.as_ref().filter(|st| st.state != Tunnel::Idle);
+        let way = match running.and_then(|st| st.transport.as_deref()) {
+            Some("usb") => "USB",
+            Some(_) => "WiFi",
+            None if s.settings.wifi => "WiFi",
+            None => "USB",
+        };
+        let link_status = match card.icon {
+            Icon::Connected => "Connected",
+            Icon::Connecting => "Connecting",
+            _ if current_link.ready() => "Ready",
+            _ => "Waiting",
+        };
+        ui.set_link_pill(format!("{way} · {link_status}").into());
         let details = if card.details.is_empty()
             && v.can_pair()
             && v.message.is_none()
@@ -808,13 +835,25 @@ fn render(ui: &AppWindow, tray: &Tray) {
         } else {
             &card.details
         };
-        ui.set_details(details.into());
+        let raw = if details.is_empty()
+            && !matches!(v.state(), Some(Tunnel::Connected | Tunnel::Connecting))
+        {
+            v.failure()
+                .or(v.message.as_deref())
+                .unwrap_or(match &v.pair {
+                    Pair::Failed(why) => why,
+                    _ => "",
+                })
+        } else {
+            details
+        };
+        ui.set_details(raw.into());
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(
             if recovery {
                 "Pair again"
-            } else if pair_next {
+            } else if v.paired == 0 && card.action == Action::Connect {
                 "Pair"
             } else {
                 card.label
@@ -831,21 +870,27 @@ fn render(ui: &AppWindow, tray: &Tray) {
             }
             .into(),
         );
-        let rows: Vec<PhoneRow> = v
-            .devices
-            .iter()
-            .take(present::MAX_PHONES)
-            .map(|d| PhoneRow {
-                serial: d.serial.clone().into(),
-                note: present::phone_note(&d.state).into(),
-                selected: phone == Some(d.serial.as_str()),
-            })
-            .collect();
-        sync(&s.phones, rows);
+        let devices = v.devices.iter().take(present::MAX_PHONES);
+        let phone_index = devices
+            .clone()
+            .position(|d| phone == Some(d.serial.as_str()))
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1);
+        sync(
+            &s.phones,
+            devices
+                .map(|d| {
+                    let note = present::phone_note(&d.state);
+                    if note.is_empty() {
+                        d.serial.as_str().into()
+                    } else {
+                        format!("{} · {note}", d.serial).into()
+                    }
+                })
+                .collect(),
+        );
+        ui.set_phone_index(phone_index);
         ui.set_phones_note(present::phones_note(v).into());
-        // While a tunnel runs the choices cannot change it, so the window shows what the daemon
-        // runs, which may have been started from the command line.
-        let running = v.status.as_ref().filter(|st| st.state != Tunnel::Idle);
         let mode = running.and_then(|st| st.mode).unwrap_or(s.settings.mode);
         let kill_switch = running.map_or(s.settings.kill_switch, |st| st.kill_switch);
         ui.set_locked(running.is_some());
@@ -855,14 +900,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_allow_phone_connect(v.status.as_ref().is_some_and(|st| st.allow_phone_connect));
         ui.set_show_speed(card.icon == Icon::Connected);
         ui.set_summary_name(present::link_name(v, phone).into());
-        ui.set_summary_meta(present::link_meta(v).into());
-        sync(
-            &s.chips,
-            present::chips(v, mode, kill_switch)
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        );
+        ui.set_uptime(present::uptime(v.uptime).into());
         ui.set_speed_up(format_rate(v.up).into());
         ui.set_speed_down(format_rate(v.down).into());
         let (step, fingerprint, note) = match &v.pair {
@@ -870,8 +908,22 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Pair::Failed(why) => (0, String::new(), why.clone()),
             Pair::Waiting { fingerprint } => (1, fingerprint.clone(), String::new()),
             #[cfg(not(windows))]
-            Pair::Done(key) => (2, String::new(), format!("Paired with phone {key}.")),
+            Pair::Display { .. } => (3, String::new(), String::new()),
+            #[cfg(not(windows))]
+            Pair::Done(_) => (2, String::new(), String::new()),
         };
+        #[cfg(not(windows))]
+        if let Pair::Display {
+            fingerprint,
+            attempt,
+        } = &v.pair
+        {
+            ui.set_pair_display_code(attempt.code.as_str().into());
+            ui.set_pair_display_fingerprint(fingerprint.as_str().into());
+        } else {
+            ui.set_pair_display_code("".into());
+            ui.set_pair_display_fingerprint("".into());
+        }
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());

@@ -4,8 +4,9 @@
 //!     KITE_SOCKET=/tmp/fake.sock cargo run -p kite-desktop     (a debug build)
 //!
 //! The JSON file is read again for each request, so editing it changes what the window shows. Its
-//! keys are the fields of the daemon's answers: `status`, `stats`, `devices`, `peers` and
-//! `fingerprint`; a missing key gives an empty answer.
+//! keys match the daemon's response fields. Set `probe_paired` to false or true to simulate an
+//! available phone. For a desktop code, set `fingerprint` and `display_pairing` (an attempt ID
+//! and a six-digit code). A missing field gives an empty answer.
 
 #[cfg(unix)]
 use kite_ipc::{read_line, Request, Response, MAX_REQUEST};
@@ -27,8 +28,15 @@ fn answer(state: &serde_json::Value, req: &Request, totals: &mut [u64; 2]) -> Re
         Request::Status {} => "status",
         Request::Stats {} => "stats",
         Request::Devices {} => "devices",
-        Request::Peers {} | Request::Pair { .. } => "peers",
+        Request::Peers {}
+        | Request::Pair { .. }
+        | Request::PairDisplayAnswer { allow: true, .. } => "peers",
+        Request::Probe { .. } => "probe_paired",
         Request::PairStart { .. } => "fingerprint",
+        Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
+            r["display_pairing"] = state["display_pairing"].clone();
+            "fingerprint"
+        }
         _ => "",
     };
     if let (Request::Stats {}, Some(stats)) = (req, state.get("stats")) {

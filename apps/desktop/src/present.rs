@@ -32,23 +32,30 @@ impl Link {
         self == Self::Ready
     }
 
+    fn headline(self, paired: bool) -> &'static str {
+        match self {
+            Self::Ready if paired => "Ready to connect",
+            Self::Ready => "Ready to pair",
+            Self::UsbMissing => "Plug in USB cable",
+            Self::UsbNoAdb | Self::UsbNotReady => "Enable USB debugging on phone",
+            Self::UsbUnauthorized => "Allow USB debugging prompt",
+            Self::UsbOffline => "Phone is offline",
+            Self::UsbRelay => "Waiting for Kite on your phone",
+            Self::WifiAddress => "Check the WiFi address",
+            Self::WifiRelay => "Phone not found on WiFi",
+        }
+    }
+
     fn hint(self) -> &'static str {
         match self {
             Self::Ready => "",
-            Self::UsbMissing => "Plug in your phone with a data cable and turn on USB debugging.",
-            Self::UsbNoAdb => {
-                "A USB media device is connected. If it is your Android phone, turn on USB debugging."
-            }
-            Self::UsbUnauthorized => "Unlock your phone and allow USB debugging.",
-            Self::UsbOffline => "The phone is offline. Unplug it and plug it in again.",
-            Self::UsbNotReady => "Check your phone's USB mode and turn on USB debugging.",
-            Self::UsbRelay => {
-                "Open Kite and start sharing on your phone. Allow USB debugging if prompted."
-            }
-            Self::WifiAddress => "Fix the phone's address to start.",
-            Self::WifiRelay => {
-                "No phone answered over WiFi. Turn on Share over WiFi in Kite and check the network."
-            }
+            Self::UsbMissing => "Use a data cable to connect your phone.",
+            Self::UsbNoAdb | Self::UsbNotReady => "Turn it on in Developer options.",
+            Self::UsbUnauthorized => "Unlock the phone and approve the prompt.",
+            Self::UsbOffline => "Unplug the phone and plug it in again.",
+            Self::UsbRelay => "Open Kite and start sharing on the phone.",
+            Self::WifiAddress => "Use Auto or enter the phone's IP address.",
+            Self::WifiRelay => "Turn on Share over WiFi on the phone.",
         }
     }
 }
@@ -178,20 +185,14 @@ pub fn explain(raw: &str) -> (String, String) {
 }
 
 pub fn card(v: &View, mode: Mode, link: Link) -> Card {
-    let busy = |headline, detail: &str| {
-        let (detail, details) = v
-            .message
-            .as_deref()
-            .map_or_else(|| (detail.into(), String::new()), explain);
-        Card {
-            icon: v.icon(),
-            headline,
-            detail,
-            details,
-            action: Action::Disconnect,
-            label: "Disconnect",
-            enabled: true,
-        }
+    let busy = |headline, detail: &str| Card {
+        icon: v.icon(),
+        headline,
+        detail: detail.into(),
+        details: String::new(),
+        action: Action::Disconnect,
+        label: "Disconnect",
+        enabled: true,
     };
     match v.state() {
         // What runs is what the daemon says, which may have been started from the command line.
@@ -199,17 +200,16 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             "Connected",
             match v.status.as_ref().and_then(|s| s.mode).unwrap_or(mode) {
                 Mode::Tun => "All traffic goes through the phone.",
-                Mode::Proxy => "A SOCKS5 proxy is running on this computer.",
+                Mode::Proxy => "SOCKS5 proxy is running locally.",
             },
         ),
         Some(State::Connecting) => Card {
-            label: "Cancel connection",
+            label: "Cancel",
             ..busy("Connecting", if v.slow { SLOW_HINT } else { "" })
         },
-        Some(State::Reconnecting) => busy(
-            "Phone disconnected",
-            "Reconnecting. Traffic stays blocked until the phone is back.",
-        ),
+        Some(State::Reconnecting) => {
+            busy("Phone disconnected", "Trying to reconnect to your phone.")
+        }
         _ => {
             let (detail, details) = if let Some(raw) = v.message.as_deref().or(v.failure()) {
                 explain(raw)
@@ -221,14 +221,17 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                     String::new(),
                 )
             } else {
-                (String::new(), String::new())
+                (
+                    "Your phone is ready to share its connection.".into(),
+                    String::new(),
+                )
             };
             Card {
                 icon: v.icon(),
                 headline: if v.failure().is_some() {
                     "Not connected"
                 } else {
-                    "Disconnected"
+                    link.headline(v.paired > 0)
                 },
                 detail,
                 details,
@@ -244,16 +247,14 @@ pub fn pair_ready(view: &View, link: Link) -> bool {
     view.can_pair() && link.ready() && view.paired == 0
 }
 
-/// "USB" or "WiFi", and for a running link how long it has been up: "USB · 12:34".
-pub fn link_meta(v: &View) -> String {
-    let way = match v.status.as_ref().and_then(|s| s.transport.as_deref()) {
-        Some("usb") => "USB",
-        _ => "WiFi",
-    };
-    match v.uptime {
-        0 => way.into(),
-        t if t >= 3600 => format!("{way} \u{b7} {}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
-        t => format!("{way} \u{b7} {}:{:02}", t / 60, t % 60),
+pub fn uptime(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -266,22 +267,6 @@ pub fn link_name(v: &View, serial: Option<&str>) -> String {
         Some(addr) => addr.into(),
         None => String::new(),
     }
-}
-
-/// The settings that apply to a running link, as short labels.
-pub fn chips(v: &View, mode: Mode, kill_switch: bool) -> Vec<&'static str> {
-    let mut c = vec![if mode == Mode::Tun {
-        "Full"
-    } else {
-        "Proxy only"
-    }];
-    if kill_switch && mode == Mode::Tun {
-        c.push("Kill switch on");
-    }
-    if v.status.as_ref().is_some_and(|s| s.auto_connect) {
-        c.push("Auto-connect on");
-    }
-    c
 }
 
 /// The first line of the tray menu: the state, without opening the window.
@@ -386,10 +371,7 @@ mod tests {
         assert_eq!(c.icon, Icon::Disconnected);
 
         let c = card(&view(Some(State::Connecting), None), Mode::Tun, USB);
-        assert_eq!(
-            (c.action, c.label),
-            (Action::Disconnect, "Cancel connection")
-        );
+        assert_eq!((c.action, c.label), (Action::Disconnect, "Cancel"));
 
         // The daemon runs full mode (see `view`), whatever the window's choice says.
         let c = card(&view(Some(State::Connected), None), Mode::Proxy, USB);
@@ -437,7 +419,8 @@ mod tests {
     #[test]
     fn connect_waits_for_a_phone_and_a_pairing() {
         let c = card(&view(Some(State::Idle), None), Mode::Tun, NO_PHONE);
-        assert!(!c.enabled && c.detail.contains("Plug in"));
+        assert!(!c.enabled);
+        assert_eq!(c.headline, "Plug in USB cable");
         let mut v = view(Some(State::Idle), None);
         v.paired = 0;
         let c = card(&v, Mode::Tun, USB);
@@ -454,7 +437,7 @@ mod tests {
         };
         let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(c.enabled);
-        assert_eq!(c.detail, "");
+        assert_eq!(c.headline, "Ready to connect");
         let c = card(&v, Mode::Tun, wifi_link(false, false));
         assert!(!c.enabled && c.detail.contains("address"));
         let c = card(&v, Mode::Tun, wifi_link(true, false));
@@ -501,6 +484,12 @@ mod tests {
         let c = card(&v, Mode::Tun, USB);
         assert_eq!(c.detail, "Already connected; disconnect first");
         assert_eq!(c.details, "");
+        for state in [State::Connected, State::Connecting] {
+            v.status.as_mut().unwrap().state = state;
+            let c = card(&v, Mode::Tun, USB);
+            assert!(!c.detail.contains("disconnect first"));
+            assert!(c.details.is_empty());
+        }
     }
 
     #[test]
@@ -537,24 +526,11 @@ mod tests {
     fn a_running_link_says_which_phone_how_and_for_how_long() {
         let mut v = view(Some(State::Connected), None);
         assert_eq!(link_name(&v, Some("R58M")), "R58M");
-        assert_eq!(link_meta(&v), "USB");
-        v.uptime = 754;
-        assert_eq!(link_meta(&v), "USB \u{b7} 12:34");
-        v.uptime = 3 * 3600 + 5 * 60 + 9;
-        assert_eq!(link_meta(&v), "USB \u{b7} 3:05:09");
+        assert_eq!(uptime(v.uptime), "0:00");
+        assert_eq!(uptime(754), "12:34");
+        assert_eq!(uptime(3 * 3600 + 5 * 60 + 9), "3:05:09");
         v.status.as_mut().unwrap().transport = Some("192.168.1.7:6000".into());
         assert_eq!(link_name(&v, Some("R58M")), "192.168.1.7:6000");
-        assert!(link_meta(&v).starts_with("WiFi"));
-        v.status.as_mut().unwrap().auto_connect = true;
-        assert_eq!(
-            chips(&v, Mode::Tun, true),
-            ["Full", "Kill switch on", "Auto-connect on"]
-        );
-        // The kill switch is a full-mode setting.
-        assert_eq!(
-            chips(&v, Mode::Proxy, true),
-            ["Proxy only", "Auto-connect on"]
-        );
     }
 
     #[test]

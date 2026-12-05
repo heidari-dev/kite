@@ -13,8 +13,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
+    GetWindowLongW, GetWindowRect, SetWindowLongW, SetWindowPos, SystemParametersInfoW, GWL_STYLE,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 /// Whether "Animation effects" is on; `None` when Windows does not say.
@@ -61,6 +62,33 @@ fn hwnd(handle: &WindowHandle<'_>) -> Option<HWND> {
     match handle.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
         _ => None,
+    }
+}
+
+/// Removes the resize frame and maximize action from a fixed-size window.
+pub fn lock_window_size(window: &impl HasWindowHandle) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let Some(hwnd) = hwnd(&handle) else {
+        return;
+    };
+    // SAFETY: the handle stays borrowed. The style and frame flags only affect this HWND.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let fixed = style & !(WS_MAXIMIZEBOX | WS_THICKFRAME) as i32;
+        if style != fixed {
+            SetWindowLongW(hwnd, GWL_STYLE, fixed);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
     }
 }
 
