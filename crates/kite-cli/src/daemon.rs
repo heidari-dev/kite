@@ -93,7 +93,15 @@ pub async fn run_with(
             loop {
                 tick.tick().await;
                 daemon.auto_connect().await;
-                daemon.phone_connect().await;
+                if let Some(Request::Connect {
+                    transport,
+                    mode,
+                    kill_switch,
+                    listen,
+                }) = daemon.phone_connection_request().await
+                {
+                    let _ = daemon.start_connection(transport, mode, kill_switch, listen, true);
+                }
             }
         }
     });
@@ -220,6 +228,7 @@ struct Daemon {
 struct Inner {
     session: Option<Active>,
     pairing: Pairing,
+    paired_transport: Option<kite_ipc::Transport>,
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
     auto: Auto,
@@ -243,7 +252,11 @@ enum Pairing {
     None,
     /// Dialling the phone; at most one pairing at a time.
     Starting,
-    Waiting(Box<PairAttempt<kite_link::Stream>>, Instant),
+    Waiting(
+        Box<PairAttempt<kite_link::Stream>>,
+        Instant,
+        kite_ipc::Transport,
+    ),
 }
 
 /// The tunnel, or what is left of the last one.
@@ -324,12 +337,14 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
-            Request::PairStart { transport } => self.pair_start(transport.into(), false).await,
+            Request::PairStart { transport } => self.pair_start(transport, false).await,
             Request::PairDisplayStart { serial } => {
-                self.pair_start(Transport::Usb(serial), true).await
+                self.pair_start(kite_ipc::Transport::Usb { serial }, true)
+                    .await
             }
             Request::PairDisplayWifiStart { addr } => {
-                self.pair_start(Transport::Wifi(addr), true).await
+                self.pair_start(kite_ipc::Transport::Wifi { addr }, true)
+                    .await
             }
             Request::PairDisplayAnswer { attempt, allow } => {
                 self.pair_display_answer(attempt, allow).await
@@ -354,7 +369,7 @@ impl Daemon {
 
     fn status(&self) -> Response {
         let inner = self.inner();
-        let pairing = matches!(&inner.pairing, Pairing::Waiting(_, d) if Instant::now() < *d);
+        let pairing = matches!(&inner.pairing, Pairing::Waiting(_, d, _) if Instant::now() < *d);
         let status = match &inner.session {
             None => Status {
                 state: State::Idle,
@@ -601,23 +616,31 @@ impl Daemon {
         Response::ok()
     }
 
-    async fn phone_connect(&self) {
+    async fn phone_connection_request(&self) -> Option<Request> {
         if !self.store.allow_phone_connect() {
-            return;
+            return None;
         }
-        let Some(Request::Connect {
+        let (transport, mode, kill_switch, listen) = match self.store.last_connection() {
+            Some(Request::Connect {
+                transport,
+                mode,
+                kill_switch,
+                listen,
+            }) => (transport, mode, kill_switch, listen),
+            _ => (
+                self.inner().paired_transport.clone()?,
+                Mode::Tun,
+                false,
+                None,
+            ),
+        };
+        let probe = self.probe(transport.clone().into()).await;
+        (probe.connect_requested == Some(true)).then_some(Request::Connect {
             transport,
             mode,
             kill_switch,
             listen,
-        }) = self.store.last_connection()
-        else {
-            return;
-        };
-        let probe = self.probe(transport.clone().into()).await;
-        if probe.connect_requested == Some(true) {
-            let _ = self.start_connection(transport, mode, kill_switch, listen, true);
-        }
+        })
     }
 
     async fn probe(&self, transport: Transport) -> Response {
@@ -626,7 +649,7 @@ impl Daemon {
             let pairing = match &inner.pairing {
                 Pairing::None => false,
                 Pairing::Starting => true,
-                Pairing::Waiting(_, deadline) => Instant::now() < *deadline,
+                Pairing::Waiting(_, deadline, _) => Instant::now() < *deadline,
             };
             if inner.closing
                 || inner.session.as_ref().is_some_and(|active| !active.idle())
@@ -687,7 +710,7 @@ impl Daemon {
         }
     }
 
-    async fn pair_start(&self, transport: Transport, display: bool) -> Response {
+    async fn pair_start(&self, transport: kite_ipc::Transport, display: bool) -> Response {
         {
             let mut inner = self.inner();
             if inner.closing {
@@ -695,7 +718,7 @@ impl Daemon {
             }
             match &inner.pairing {
                 Pairing::Starting => return Response::err("a pairing is already in progress"),
-                Pairing::Waiting(_, deadline) if Instant::now() < *deadline => {
+                Pairing::Waiting(_, deadline, _) if Instant::now() < *deadline => {
                     return Response::err("a pairing is already waiting for its code");
                 }
                 _ => inner.pairing = Pairing::Starting,
@@ -707,7 +730,8 @@ impl Daemon {
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
-            let stream = crate::dial(&transport, false, &self.store.adb_key_path()).await?;
+            let stream =
+                crate::dial(&transport.clone().into(), false, &self.store.adb_key_path()).await?;
             let attempt = if display {
                 pair::start_usb_display(stream, &key).await?
             } else {
@@ -728,8 +752,11 @@ impl Daemon {
                 let display_pairing = attempt
                     .displayed_code()
                     .map(|(attempt, code)| DisplayPairing { attempt, code });
-                inner.pairing =
-                    Pairing::Waiting(Box::new(attempt), Instant::now() + pair::CODE_LIFETIME);
+                inner.pairing = Pairing::Waiting(
+                    Box::new(attempt),
+                    Instant::now() + pair::CODE_LIFETIME,
+                    transport,
+                );
                 Response {
                     fingerprint: Some(name),
                     display_pairing,
@@ -745,30 +772,33 @@ impl Daemon {
 
     /// One try per `pair_start`: the attempt is used up whatever the code.
     async fn pair(&self, code: &str) -> Response {
-        let attempt = {
+        let (attempt, transport) = {
             let mut inner = self.inner();
-            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id().is_none())
+            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _, _) if attempt.display_id().is_none())
             {
                 return Response::err("no pairing is waiting for a code; start one first");
             }
             match std::mem::take(&mut inner.pairing) {
-                Pairing::Waiting(attempt, deadline) if Instant::now() < deadline => attempt,
+                Pairing::Waiting(attempt, deadline, transport) if Instant::now() < deadline => {
+                    (attempt, transport)
+                }
                 _ => return Response::err("the pairing expired; start a new one"),
             }
         };
-        self.store_pair_result(attempt.finish(code).await)
+        self.store_pair_result(attempt.finish(code).await, transport)
     }
 
     async fn pair_display_answer(&self, id: u64, allow: bool) -> Response {
-        let (attempt, deadline) = {
+        let (attempt, deadline, transport) = {
             let mut inner = self.inner();
-            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id() == Some(id))
+            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _, _) if attempt.display_id() == Some(id))
             {
                 return Response::err(
                     "This pairing has ended. Close this window and click Connect again.",
                 );
             }
-            let Pairing::Waiting(attempt, deadline) = std::mem::take(&mut inner.pairing) else {
+            let Pairing::Waiting(attempt, deadline, transport) = std::mem::take(&mut inner.pairing)
+            else {
                 return Response::err("No pairing is in progress.");
             };
             if !allow {
@@ -780,7 +810,7 @@ impl Daemon {
                 );
             }
             inner.pairing = Pairing::Starting;
-            (attempt, deadline)
+            (attempt, deadline, transport)
         };
         struct ResetPairing<'a>(&'a Daemon);
         impl Drop for ResetPairing<'_> {
@@ -796,13 +826,20 @@ impl Daemon {
             }
             Err(error) => Err(error),
         };
-        self.store_pair_result(result)
+        self.store_pair_result(result, transport)
     }
 
-    fn store_pair_result(&self, result: io::Result<[u8; 32]>) -> Response {
+    fn store_pair_result(
+        &self,
+        result: io::Result<[u8; 32]>,
+        transport: kite_ipc::Transport,
+    ) -> Response {
         match result {
             Ok(phone) => match self.store.add_phone(phone) {
-                Ok(()) => peers(vec![hex(&phone)]),
+                Ok(()) => {
+                    self.inner().paired_transport = Some(transport);
+                    peers(vec![hex(&phone)])
+                }
                 Err(e) => Response::err(e.to_string()),
             },
             Err(e) => Response::err(e.to_string()),
@@ -1032,6 +1069,61 @@ mod tests {
             }
             running.end().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_just_paired_phone_can_request_the_first_tunnel() {
+        let running = start("first-phone-connect").await;
+        let store = Store::at(running.dir.join("state")).unwrap();
+        let daemon = Daemon {
+            store,
+            inner: Mutex::new(Inner::default()),
+            probe_slot: Arc::new(Semaphore::new(1)),
+        };
+        let phone = kite_relay::noise::StaticKey::generate().unwrap();
+        let computer = daemon.store.key().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = kite_ipc::Transport::Wifi {
+            addr: Some(listener.local_addr().unwrap().to_string()),
+        };
+        let pairing = pair::Pairing::new(vec![computer.public().unwrap()]);
+        assert!(daemon.store.last_connection().is_none());
+        assert!(
+            daemon
+                .store_pair_result(phone.public(), transport.clone())
+                .ok
+        );
+        let (pc, relay) = tokio::io::duplex(4096);
+        let pinned = [phone.public().unwrap()];
+        let (probe, accepted) = tokio::join!(
+            pair::probe_with_key(pc, &computer, &pinned),
+            pair::accept(relay, &phone, &pairing),
+        );
+        assert_eq!(probe.unwrap(), pair::PhoneAvailability::Paired);
+        assert!(accepted.unwrap().is_none());
+        assert!(pairing.request_connect());
+        let relay = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            assert!(pair::accept(stream, &phone, &pairing)
+                .await
+                .unwrap()
+                .is_none());
+        };
+        let (request, ()) = timeout(PROBE_TIMEOUT + Duration::from_secs(1), async {
+            tokio::join!(daemon.phone_connection_request(), relay)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            request,
+            Some(Request::Connect {
+                transport,
+                mode: Mode::Tun,
+                kill_switch: false,
+                listen: None,
+            })
+        );
+        running.end().await;
     }
 
     #[tokio::test]
