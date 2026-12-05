@@ -93,6 +93,7 @@ pub async fn run_with(
             loop {
                 tick.tick().await;
                 daemon.auto_connect().await;
+                daemon.phone_connect().await;
             }
         }
     });
@@ -195,6 +196,7 @@ fn log(req: &Request) {
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
         Request::Disconnect {} => "disconnect".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
+        Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
         Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
@@ -315,6 +317,13 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::SetAllowPhoneConnect { on } => {
+                let _inner = self.inner();
+                match self.store.set_allow_phone_connect(on) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
             Request::PairStart { transport } => self.pair_start(transport.into(), false).await,
             Request::PairDisplayStart { serial } => {
                 self.pair_start(Transport::Usb(serial), true).await
@@ -355,6 +364,7 @@ impl Daemon {
                 error: None,
                 pairing,
                 auto_connect: inner.auto.on,
+                allow_phone_connect: self.store.allow_phone_connect(),
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -366,6 +376,7 @@ impl Daemon {
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
+                    allow_phone_connect: self.store.allow_phone_connect(),
                 }
             }
         };
@@ -411,7 +422,21 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
+        self.start_connection(transport, mode, kill_switch, listen, false)
+    }
+
+    fn start_connection(
+        &self,
+        transport: kite_ipc::Transport,
+        mode: Mode,
+        kill_switch: bool,
+        listen: Option<SocketAddr>,
+        from_phone: bool,
+    ) -> Response {
         let mut inner = self.inner();
+        if from_phone && !self.store.allow_phone_connect() {
+            return Response::err("connections requested by a phone are disabled");
+        }
         if inner.closing {
             return Response::err("the daemon is shutting down");
         }
@@ -423,6 +448,12 @@ impl Daemon {
                 let _ = thread.join();
             }
         }
+        let remember = Request::Connect {
+            transport: transport.clone(),
+            mode,
+            kill_switch,
+            listen,
+        };
         let params = Params {
             transport: transport.into(),
             tun: mode == Mode::Tun,
@@ -439,7 +470,7 @@ impl Daemon {
             .name("kite-session".into())
             .spawn(move || {
                 let result = crate::block_on(
-                    session(params, store, theirs.clone(), stopped, probe_slot),
+                    session(params, store, theirs.clone(), stopped, probe_slot, remember),
                     tun,
                 );
                 theirs.finish(&result);
@@ -570,6 +601,25 @@ impl Daemon {
         Response::ok()
     }
 
+    async fn phone_connect(&self) {
+        if !self.store.allow_phone_connect() {
+            return;
+        }
+        let Some(Request::Connect {
+            transport,
+            mode,
+            kill_switch,
+            listen,
+        }) = self.store.last_connection()
+        else {
+            return;
+        };
+        let probe = self.probe(transport.clone().into()).await;
+        if probe.connect_requested == Some(true) {
+            let _ = self.start_connection(transport, mode, kill_switch, listen, true);
+        }
+    }
+
     async fn probe(&self, transport: Transport) -> Response {
         let _slot = {
             let inner = self.inner();
@@ -611,12 +661,14 @@ impl Daemon {
             stream.close().await;
             reply?
         };
-        let reply = if phones.is_empty() {
-            attempt(false).await
+        let (reply, authenticated) = if phones.is_empty() {
+            (attempt(false).await, false)
         } else {
             match attempt(true).await {
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => attempt(false).await,
-                reply => reply,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    (attempt(false).await, false)
+                }
+                reply => (reply, true),
             }
         };
         match reply {
@@ -626,7 +678,9 @@ impl Daemon {
                     availability,
                     pair::PhoneAvailability::Paired | pair::PhoneAvailability::ConnectRequested
                 )),
-                connect_requested: Some(availability == pair::PhoneAvailability::ConnectRequested),
+                connect_requested: Some(
+                    authenticated && availability == pair::PhoneAvailability::ConnectRequested,
+                ),
                 ..Response::ok()
             },
             Err(e) => Response::err(e.to_string()),
@@ -780,6 +834,7 @@ async fn session(
     shared: Arc<Shared>,
     stopped: oneshot::Receiver<()>,
     probe_slot: Arc<Semaphore>,
+    remember: Request,
 ) -> io::Result<()> {
     // A dropped sender stops it as well.
     let stopped = async {
@@ -795,6 +850,9 @@ async fn session(
         () = &mut stopped => return Ok(()),
     };
     drop(probe_slot);
+    if let Err(e) = store.save_connection(&remember) {
+        eprintln!("kite: cannot remember connection settings: {e}");
+    }
     // The next plug-in repeats this connection.
     if let Transport::Usb(serial) = &p.transport {
         let last = Last {
@@ -872,6 +930,108 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(s).read_line(&mut reply).await.unwrap();
         Response::parse(reply.trim_end().as_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn phone_connect_only_starts_for_an_allowed_paired_phone() {
+        for (name, allowed, trusted) in [
+            ("phone-connect", true, true),
+            ("phone-disabled", false, true),
+            ("phone-untrusted", true, false),
+        ] {
+            let running = start(name).await;
+            let store = Store::at(running.dir.join("state")).unwrap();
+            let phone = kite_relay::noise::StaticKey::generate().unwrap();
+            let other = kite_relay::noise::StaticKey::generate().unwrap();
+            store
+                .add_phone(
+                    if trusted {
+                        phone.public()
+                    } else {
+                        other.public()
+                    }
+                    .unwrap(),
+                )
+                .unwrap();
+            let computer = store.key().unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let transport = kite_ipc::Transport::Wifi {
+                addr: Some(listener.local_addr().unwrap().to_string()),
+            };
+            assert!(store.allow_phone_connect());
+            let set = format!(r#"{{"cmd":"set_allow_phone_connect","on":{allowed}}}"#);
+            assert!(ask(&running.socket, &set).await.ok);
+            assert_eq!(store.allow_phone_connect(), allowed);
+            store
+                .save_connection(&Request::Connect {
+                    transport,
+                    mode: Mode::Proxy,
+                    kill_switch: false,
+                    listen: Some("127.0.0.1:0".parse().unwrap()),
+                })
+                .unwrap();
+            let pairing = pair::Pairing::new(vec![computer.public().unwrap()]);
+            let (pc, relay) = tokio::io::duplex(4096);
+            let pinned = [phone.public().unwrap()];
+            let (probe, accepted) = tokio::join!(
+                pair::probe_with_key(pc, &computer, &pinned),
+                pair::accept(relay, &phone, &pairing),
+            );
+            assert_eq!(probe.unwrap(), pair::PhoneAvailability::Paired);
+            assert!(accepted.unwrap().is_none());
+            assert!(pairing.request_connect());
+            if allowed {
+                let (stream, _) = timeout(AUTO_POLL + PROBE_TIMEOUT, listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if trusted {
+                    assert!(pair::accept(stream, &phone, &pairing)
+                        .await
+                        .unwrap()
+                        .is_none());
+                    let tunnel = async {
+                        loop {
+                            let (stream, _) = listener.accept().await.unwrap();
+                            if let Some(session) =
+                                pair::accept(stream, &phone, &pairing).await.unwrap()
+                            {
+                                break session;
+                            }
+                        }
+                    };
+                    let _tunnel = timeout(AUTO_POLL + PROBE_TIMEOUT, tunnel).await.unwrap();
+                    let status = ask(&running.socket, r#"{"cmd":"status"}"#)
+                        .await
+                        .status
+                        .unwrap();
+                    assert_eq!(status.mode, Some(Mode::Proxy));
+                } else {
+                    assert!(pair::accept(stream, &phone, &pairing).await.is_err());
+                    let (stream, _) = timeout(PROBE_TIMEOUT, listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(pair::accept(stream, &phone, &pairing)
+                        .await
+                        .unwrap()
+                        .is_none());
+                    let state = ask(&running.socket, r#"{"cmd":"status"}"#)
+                        .await
+                        .status
+                        .unwrap()
+                        .state;
+                    assert_eq!(state, State::Idle);
+                }
+            } else {
+                assert!(
+                    timeout(AUTO_POLL + Duration::from_millis(500), listener.accept())
+                        .await
+                        .is_err()
+                );
+            }
+            running.end().await;
+        }
     }
 
     #[tokio::test]

@@ -14,19 +14,72 @@ pub enum Action {
     Disconnect,
 }
 
-/// How the phone is reached, and whether that choice can be used now: a ready phone on USB, a
-/// usable address on WiFi (an empty one is usable: the daemon looks for the phone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
-    Usb { phone: bool },
-    Wifi { addr_ok: bool },
+    Ready,
+    UsbMissing,
+    UsbNoAdb,
+    UsbUnauthorized,
+    UsbOffline,
+    UsbNotReady,
+    UsbRelay,
+    WifiAddress,
+    WifiRelay,
 }
 
 impl Link {
     pub fn ready(self) -> bool {
+        self == Self::Ready
+    }
+
+    fn hint(self) -> &'static str {
         match self {
-            Self::Usb { phone: ok } | Self::Wifi { addr_ok: ok } => ok,
+            Self::Ready => "",
+            Self::UsbMissing => "Plug in your phone with a data cable and turn on USB debugging.",
+            Self::UsbNoAdb => {
+                "A USB media device is connected. If it is your Android phone, turn on USB debugging."
+            }
+            Self::UsbUnauthorized => "Unlock your phone and allow USB debugging.",
+            Self::UsbOffline => "The phone is offline. Unplug it and plug it in again.",
+            Self::UsbNotReady => "Check your phone's USB mode and turn on USB debugging.",
+            Self::UsbRelay => {
+                "Open Kite and start sharing on your phone. Allow USB debugging if prompted."
+            }
+            Self::WifiAddress => "Fix the phone's address to start.",
+            Self::WifiRelay => {
+                "No phone answered over WiFi. Turn on Share over WiFi in Kite and check the network."
+            }
         }
+    }
+}
+
+fn probeable(state: &str) -> bool {
+    matches!(state, "device" | "iPhone")
+}
+
+pub fn usb_link(devices: &[Device], picked: Option<&str>, relay: bool) -> Link {
+    if pick(devices, picked).is_some() {
+        return if relay { Link::Ready } else { Link::UsbRelay };
+    }
+    let state = devices
+        .iter()
+        .find(|d| Some(d.serial.as_str()) == picked)
+        .or_else(|| devices.first())
+        .map(|d| d.state.as_str());
+    match state {
+        None => Link::UsbMissing,
+        Some("no-adb") => Link::UsbNoAdb,
+        Some("unauthorized") => Link::UsbUnauthorized,
+        Some("offline") => Link::UsbOffline,
+        Some(_) => Link::UsbNotReady,
+    }
+}
+
+pub fn wifi_link(addr_ok: bool, relay: bool) -> Link {
+    match (addr_ok, relay) {
+        (false, _) => Link::WifiAddress,
+        (true, false) => Link::WifiRelay,
+        (true, true) => Link::Ready,
     }
 }
 
@@ -51,7 +104,7 @@ pub fn text_scale(percent: Option<u32>) -> f32 {
 /// The phone to use: the one the user picked if it is still there and ready, else the first
 /// ready one.
 pub fn pick<'a>(devices: &'a [Device], picked: Option<&str>) -> Option<&'a str> {
-    let ready = |d: &&Device| d.state == "device";
+    let ready = |d: &&Device| probeable(&d.state);
     devices
         .iter()
         .filter(ready)
@@ -63,7 +116,8 @@ pub fn pick<'a>(devices: &'a [Device], picked: Option<&str>) -> Option<&'a str> 
 /// Why a phone cannot be used yet; empty when it can.
 pub fn phone_note(state: &str) -> String {
     match state {
-        "device" => String::new(),
+        state if probeable(state) => String::new(),
+        "no-adb" => "USB media device. On Android, turn on USB debugging.".into(),
         "unauthorized" => "Allow USB debugging on the phone.".into(),
         "offline" => "Offline. Unplug the phone and plug it in again.".into(),
         other => format!("State: {other}"),
@@ -160,11 +214,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             let (detail, details) = if let Some(raw) = v.message.as_deref().or(v.failure()) {
                 explain(raw)
             } else if !link.ready() {
-                let hint = match link {
-                    Link::Usb { .. } => "Plug in a phone to start.",
-                    Link::Wifi { .. } => "Fix the phone's address to start.",
-                };
-                (hint.into(), String::new())
+                (link.hint().into(), String::new())
             } else if v.paired == 0 {
                 (
                     "Pair this computer with the phone first.".into(),
@@ -248,8 +298,13 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
         Some(State::Reconnecting) => "Phone disconnected".into(),
         _ if v.failure().is_some() => "Not connected".into(),
         _ => match link {
-            Link::Usb { phone: false } => "Phone not found".into(),
-            Link::Wifi { addr_ok: false } => "Phone address needs fixing".into(),
+            Link::UsbMissing => "USB phone not found".into(),
+            Link::UsbNoAdb | Link::UsbUnauthorized => "Check USB debugging".into(),
+            Link::UsbOffline => "USB phone offline".into(),
+            Link::UsbNotReady => "USB phone unavailable".into(),
+            Link::UsbRelay => "Waiting for Kite on USB".into(),
+            Link::WifiAddress => "Phone address needs fixing".into(),
+            Link::WifiRelay => "WiFi phone not reachable".into(),
             _ if v.paired == 0 => "Not paired".into(),
             _ => "Ready".into(),
         },
@@ -268,8 +323,8 @@ mod tests {
         }
     }
 
-    const USB: Link = Link::Usb { phone: true };
-    const NO_PHONE: Link = Link::Usb { phone: false };
+    const USB: Link = Link::Ready;
+    const NO_PHONE: Link = Link::UsbMissing;
 
     fn view(state: Option<State>, error: Option<&str>) -> View {
         View {
@@ -281,6 +336,7 @@ mod tests {
                 error: error.map(Into::into),
                 pairing: false,
                 auto_connect: false,
+                allow_phone_connect: true,
             }),
             paired: 1,
             ..View::default()
@@ -396,15 +452,37 @@ mod tests {
             devices_error: Some("the adb server is not running".into()),
             ..idle
         };
-        let c = card(&v, Mode::Tun, Link::Wifi { addr_ok: true });
+        let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(c.enabled);
         assert_eq!(c.detail, "");
-        let c = card(&v, Mode::Tun, Link::Wifi { addr_ok: false });
+        let c = card(&v, Mode::Tun, wifi_link(false, false));
         assert!(!c.enabled && c.detail.contains("address"));
+        let c = card(&v, Mode::Tun, wifi_link(true, false));
+        assert!(!c.enabled && c.detail.contains("Share over WiFi"));
         v.paired = 0;
-        let c = card(&v, Mode::Tun, Link::Wifi { addr_ok: true });
+        let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(!c.enabled && c.detail.contains("Pair"));
-        assert!(Link::Wifi { addr_ok: true }.ready() && !NO_PHONE.ready());
+        assert!(!pair_ready(&v, wifi_link(true, false)));
+        assert!(pair_ready(&v, wifi_link(true, true)));
+    }
+
+    #[test]
+    fn usb_requires_a_probe_after_the_phone_is_listed() {
+        assert_eq!(usb_link(&[], None, false), Link::UsbMissing);
+        for (state, link) in [
+            ("no-adb", Link::UsbNoAdb),
+            ("unauthorized", Link::UsbUnauthorized),
+            ("offline", Link::UsbOffline),
+            ("bootloader", Link::UsbNotReady),
+        ] {
+            assert_eq!(usb_link(&[dev("phone", state)], None, false), link);
+            assert!(!link.ready());
+        }
+        for state in ["device", "iPhone"] {
+            let devices = [dev("phone", state)];
+            assert_eq!(usb_link(&devices, None, false), Link::UsbRelay);
+            assert!(usb_link(&devices, None, true).ready());
+        }
     }
 
     #[test]
@@ -489,7 +567,7 @@ mod tests {
         );
         let idle = view(Some(State::Idle), None);
         assert_eq!(tray_line(&idle, USB, None), "Ready");
-        assert_eq!(tray_line(&idle, NO_PHONE, None), "Phone not found");
+        assert_eq!(tray_line(&idle, NO_PHONE, None), "USB phone not found");
         let mut v = idle;
         v.paired = 0;
         assert_eq!(tray_line(&v, USB, None), "Not paired");

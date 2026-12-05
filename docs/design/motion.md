@@ -1,5 +1,7 @@
 # Kite motion
 
+Device discovery and pairing leave the kite grounded. Flight follows the tunnel state.
+
 The kite shows what the link is doing. One state machine, one set of numbers, built natively on
 every platform (Slint, Android, SwiftUI, website). Nothing here is a web-only idea: if a platform
 cannot do something exactly, it keeps the intent and the timings.

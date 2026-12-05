@@ -77,8 +77,43 @@ async fn start_bundled() -> bool {
 pub async fn devices() -> io::Result<Vec<(String, String)>> {
     match devices_with(|| TcpStream::connect(SERVER)).await {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => crate::usb::devices().await,
-        r => r,
+        Ok(mut adb) => {
+            if let Ok(native) = crate::usb::devices().await {
+                add_media_devices(&mut adb, native);
+            }
+            Ok(adb)
+        }
+        Err(e) => Err(e),
     }
+}
+
+fn add_media_devices(adb: &mut Vec<(String, String)>, native: Vec<(String, String)>) {
+    for (serial, state) in native {
+        if state == "no-adb" && !adb.iter().any(|(known, _)| *known == serial) {
+            adb.push((serial, state));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_media_hints_do_not_override_the_adb_server() {
+    let mut adb = vec![("phone".into(), "unauthorized".into())];
+    add_media_devices(
+        &mut adb,
+        vec![
+            ("phone".into(), "no-adb".into()),
+            ("media".into(), "no-adb".into()),
+            ("unlisted".into(), "device".into()),
+        ],
+    );
+    assert_eq!(
+        adb,
+        [
+            ("phone".into(), "unauthorized".into()),
+            ("media".into(), "no-adb".into())
+        ]
+    );
 }
 
 /// [`open`] with a custom way to reach the server, for tests.

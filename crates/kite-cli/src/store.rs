@@ -153,6 +153,54 @@ impl Store {
         }
     }
 
+    pub fn allow_phone_connect(&self) -> bool {
+        matches!(
+            open_private(&self.dir.join("phone-connect-disabled")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        )
+    }
+
+    pub fn set_allow_phone_connect(&self, on: bool) -> io::Result<()> {
+        let path = self.dir.join("phone-connect-disabled");
+        if !on {
+            return write_private(&path, b"off\n");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn last_connection(&self) -> Option<kite_ipc::Request> {
+        let file = match open_private(&self.dir.join("last-connection")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let last = self.last_usb().ok()??;
+                let request = kite_ipc::Request::Connect {
+                    transport: kite_ipc::Transport::Usb {
+                        serial: last.serial,
+                    },
+                    mode: last.mode,
+                    kill_switch: last.kill_switch,
+                    listen: None,
+                };
+                request.check().ok()?;
+                return Some(request);
+            }
+            Err(_) => return None,
+        };
+        let mut data = Vec::new();
+        file.take(kite_ipc::MAX_REQUEST as u64 + 1)
+            .read_to_end(&mut data)
+            .ok()?;
+        let request = kite_ipc::Request::parse(&data).ok()?;
+        matches!(request, kite_ipc::Request::Connect { .. }).then_some(request)
+    }
+
+    pub fn save_connection(&self, request: &kite_ipc::Request) -> io::Result<()> {
+        write_private(&self.dir.join("last-connection"), &request.line())
+    }
+
     /// The last USB connection that came up, if there was one.
     pub fn last_usb(&self) -> io::Result<Option<Last>> {
         let path = self.dir.join("last-usb");

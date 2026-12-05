@@ -25,13 +25,14 @@ const SLOW_CONNECT: Duration = Duration::from_secs(15);
 pub struct Discovery {
     pub paired: bool,
     pub pair_requested: bool,
-    pub connect_requested: bool,
 }
+
+pub type ProbeResult = Result<Discovery, String>;
 
 pub async fn discover(
     socket: PathBuf,
     mut selected: watch::Receiver<Option<Transport>>,
-    publish: impl Fn(Transport, Option<Discovery>),
+    publish: impl Fn(Transport, ProbeResult),
 ) {
     loop {
         let target = selected.borrow_and_update().clone();
@@ -46,16 +47,9 @@ pub async fn discover(
                     continue;
                 }
             };
-            publish(
-                transport,
-                reply.ok().and_then(|r| {
-                    Some(Discovery {
-                        paired: r.probe_paired.unwrap_or(false),
-                        pair_requested: r.pair_requested?,
-                        connect_requested: r.connect_requested.unwrap_or(false),
-                    })
-                }),
-            );
+            if let Some(result) = probe_result(reply) {
+                publish(transport, result);
+            }
             tokio::select! {
                 () = tokio::time::sleep(SLOW) => {},
                 changed = selected.changed() => if changed.is_err() { return; },
@@ -66,9 +60,57 @@ pub async fn discover(
     }
 }
 
+fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeResult> {
+    Some(match reply {
+        Ok(r) => r
+            .pair_requested
+            .map(|pair_requested| Discovery {
+                paired: r.probe_paired.unwrap_or(false),
+                pair_requested,
+            })
+            .ok_or_else(|| "The daemon did not report phone readiness.".into()),
+        Err(CallError::Refused(why))
+            if why == "the phone is already in use"
+                || why == "discovery is already in progress" =>
+        {
+            return None;
+        }
+        Err(CallError::Refused(why) | CallError::Unreachable(why)) => Err(why),
+    })
+}
+
 pub(crate) const NO_FINGERPRINT: &str =
     "The daemon did not say which computer this is, so the phone's \
      fingerprint cannot be checked. Update Kite and try again.";
+
+#[cfg(any(test, target_os = "linux"))]
+fn linux_pair_command(transport: &Transport, refusal: Option<&str>) -> Option<String> {
+    if !refusal.is_some_and(|why| why.starts_with("changing the paired phones needs root")) {
+        return None;
+    }
+    Request::PairStart {
+        transport: transport.clone(),
+    }
+    .check()
+    .ok()?;
+    let args = match transport {
+        Transport::Usb { serial: None } => "--usb".into(),
+        Transport::Usb {
+            serial: Some(serial),
+        } => format!("--usb --serial '{serial}'"),
+        Transport::Wifi { addr: None } => "--wifi".into(),
+        Transport::Wifi { addr: Some(addr) }
+            if !addr.starts_with('-')
+                && addr
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_:[]%".contains(&c)) =>
+        {
+            format!("--wifi '{addr}'")
+        }
+        _ => return None,
+    };
+    Some(format!("sudo kite pair {args}"))
+}
 
 /// What the user asked for.
 #[derive(PartialEq, Eq)]
@@ -87,13 +129,18 @@ pub enum Cmd {
     SetAutoConnect {
         on: bool,
     },
+    SetAllowPhoneConnect {
+        on: bool,
+    },
     #[cfg_attr(windows, allow(dead_code))]
     PairStart {
         transport: Transport,
     },
+    #[cfg(not(windows))]
     Pair {
         code: String,
     },
+    #[cfg(not(windows))]
     PairCancel,
     /// The window opened: ask for everything now.
     Refresh,
@@ -103,6 +150,7 @@ pub enum Cmd {
 impl std::fmt::Debug for Cmd {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(not(windows))]
             Self::Pair { .. } => f.write_str("Pair { code: .. }"),
             Self::Connect { mode, .. } => write!(f, "Connect {{ mode: {mode:?}, .. }}"),
             #[cfg(windows)]
@@ -111,7 +159,9 @@ impl std::fmt::Debug for Cmd {
             Self::DismissRecovery => f.write_str("DismissRecovery"),
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
+            Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
+            #[cfg(not(windows))]
             Self::PairCancel => f.write_str("PairCancel"),
             Self::Refresh => f.write_str("Refresh"),
         }
@@ -128,6 +178,7 @@ pub enum Pair {
         fingerprint: String,
     },
     /// Paired; the start of the phone's key.
+    #[cfg(not(windows))]
     Done(String),
     Failed(String),
 }
@@ -154,6 +205,8 @@ pub struct View {
     pub up: u64,
     pub down: u64,
     pub pair: Pair,
+    #[cfg(target_os = "linux")]
+    pub linux_pair_fallback: Option<(Transport, String)>,
     #[cfg(windows)]
     pub recovery: Option<Recovery>,
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
@@ -393,9 +446,20 @@ impl Worker {
             Cmd::SetAutoConnect { on } => {
                 self.ask(Request::SetAutoConnect { on }, COMMAND_WAIT).await;
             }
+            Cmd::SetAllowPhoneConnect { on } => {
+                self.ask(Request::SetAllowPhoneConnect { on }, COMMAND_WAIT)
+                    .await;
+            }
             Cmd::PairStart { transport } => {
+                #[cfg(target_os = "linux")]
+                let target = {
+                    self.view.linux_pair_fallback = None;
+                    transport.clone()
+                };
                 let req = Request::PairStart { transport };
-                match self.ask(req, COMMAND_WAIT).await {
+                let reply = self.ask(req, COMMAND_WAIT).await;
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
+                match reply {
                     Some(r) => {
                         self.pair_at = Some(Instant::now());
                         self.view.pair = match r.fingerprint.filter(|value| !value.is_empty()) {
@@ -403,10 +467,21 @@ impl Worker {
                             None => Pair::Failed(NO_FINGERPRINT.into()),
                         };
                     }
-                    None => self.pair_failed("Could not start pairing. Try again."),
+                    None => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(command) =
+                            linux_pair_command(&target, self.view.message.as_deref())
+                        {
+                            self.view.linux_pair_fallback = Some((target, command));
+                            self.view.message = None;
+                            self.view.pair = Pair::Idle;
+                            return;
+                        }
+                        self.pair_failed("Could not start pairing. Try again.");
+                    }
                 }
-                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
+            #[cfg(not(windows))]
             Cmd::Pair { code } => {
                 if matches!(self.view.pair, Pair::Waiting { .. }) {
                     let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
@@ -418,7 +493,12 @@ impl Worker {
                 }
                 self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
+            #[cfg(not(windows))]
             Cmd::PairCancel => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.view.linux_pair_fallback = None;
+                }
                 self.view.pair = if matches!(self.view.pair, Pair::Waiting { .. }) {
                     Pair::Failed(
                         "Pairing closed. The unused code expires within two minutes.".into(),
@@ -616,6 +696,7 @@ mod tests {
             error: error.map(Into::into),
             pairing: false,
             auto_connect: false,
+            allow_phone_connect: true,
         }
     }
 
@@ -823,6 +904,8 @@ mod tests {
         let mut w = worker(path);
         let start = || Cmd::PairStart { transport: usb() };
         w.command(start()).await;
+        #[cfg(target_os = "linux")]
+        assert!(w.view.linux_pair_fallback.is_none());
         assert_eq!(
             w.view.pair,
             Pair::Waiting {
@@ -860,6 +943,15 @@ mod tests {
         });
         let mut w = worker(path);
         w.command(Cmd::PairStart { transport: usb() }).await;
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(w.view.pair, Pair::Idle);
+            assert_eq!(
+                w.view.linux_pair_fallback,
+                Some((usb(), "sudo kite pair --usb --serial 'R5CT'".into()))
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
         assert!(matches!(&w.view.pair, Pair::Failed(why) if why.contains("administrator")));
         w.command(Cmd::Pair {
             code: "123456".into(),
@@ -973,6 +1065,7 @@ mod recovery_tests {
                 error: error.map(str::to_owned),
                 pairing: false,
                 auto_connect: false,
+                allow_phone_connect: true,
             }),
             ..Response::ok()
         }
@@ -1121,5 +1214,79 @@ mod recovery_tests {
         assert!(worker.view.recovery.is_none());
         worker.poll(false).await;
         assert!(worker.view.recovery.is_none());
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use kite_ipc::Response;
+
+    #[test]
+    fn a_probe_must_confirm_the_relay_and_busy_preserves_the_last_result() {
+        assert_eq!(
+            probe_result(Ok(Response {
+                pair_requested: Some(false),
+                ..Response::ok()
+            })),
+            Some(Ok(Discovery {
+                paired: false,
+                pair_requested: false,
+            }))
+        );
+        assert!(matches!(probe_result(Ok(Response::ok())), Some(Err(_))));
+        assert_eq!(
+            probe_result(Err(CallError::Refused("no phone answered".into()))),
+            Some(Err("no phone answered".into()))
+        );
+        assert_eq!(
+            probe_result(Err(CallError::Refused(
+                "discovery is already in progress".into()
+            ))),
+            None
+        );
+    }
+
+    #[test]
+    fn linux_copy_command_is_only_for_an_admin_refusal_and_validated_targets() {
+        let denied = Some("changing the paired phones needs root or the daemon's user; try sudo");
+        let wifi = |addr: Option<&str>| Transport::Wifi {
+            addr: addr.map(Into::into),
+        };
+        let usb = |serial: Option<&str>| Transport::Usb {
+            serial: serial.map(Into::into),
+        };
+        for (target, command) in [
+            (usb(None), "sudo kite pair --usb"),
+            (
+                usb(Some("R5CT-001")),
+                "sudo kite pair --usb --serial 'R5CT-001'",
+            ),
+            (wifi(None), "sudo kite pair --wifi"),
+            (
+                wifi(Some("[fe80::1%eth0]:47810")),
+                "sudo kite pair --wifi '[fe80::1%eth0]:47810'",
+            ),
+        ] {
+            assert_eq!(
+                linux_pair_command(&target, denied).as_deref(),
+                Some(command)
+            );
+            assert_eq!(linux_pair_command(&target, None), None);
+            assert_eq!(
+                linux_pair_command(&target, Some("the phone did not answer")),
+                None
+            );
+        }
+        for unsafe_addr in [
+            "--foreground",
+            "phone;whoami",
+            "$(whoami)",
+            "phone'name",
+            "phone\nother",
+        ] {
+            assert_eq!(linux_pair_command(&wifi(Some(unsafe_addr)), denied), None);
+        }
+        assert_eq!(linux_pair_command(&usb(Some("bad'serial")), denied), None);
     }
 }

@@ -12,18 +12,21 @@ cargo run -p kite-desktop -- --hidden  # tray only
 
 Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian and Ubuntu).
 
-- On first run the window shows three steps (phone, pairing, connect) and the main button does the
-  next one. While connected it shows the phone, how it is reached, how long, and the speeds; the
-  phone, share and pairing settings are under Options.
+- The window shows the next step until the phone is reachable. When it is ready, the main button
+  offers Pair or Connect. While connected, the window shows the phone, transport, duration and speeds.
 - The daemon must be running and your user must be in the `kite` group. If not, the window says what
   to do.
 - Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its
   own user to pair. When authorized, compare the fingerprint on both screens, allow the request on
-  the phone and enter its 6-digit code in the app. The Linux packages provide no graphical
-  elevation for pairing. The CLI's existing administrator pairing path remains available.
+  the phone and enter its 6-digit code in the app. If the daemon refuses pairing, click
+  **Copy pairing command** and run it in a terminal with sudo access. After pairing succeeds,
+  return to the app and click **Connect**.
 - The phone is reached by USB or over WiFi. For WiFi, Share over WiFi must be on in the phone app and
   both must be on the same WiFi or hotspot. Type the phone's address, or leave it empty to find it
   automatically. The kill switch needs an IP address there, not a name.
+  For USB, the window shows debugging and offline states when available. A phone that only
+  charges may be invisible to the computer. Pair and Connect become available after Kite answers
+  on the selected link.
 - The window remembers the mode, the kill switch ("Block traffic if the phone disconnects", off
   until you turn it on), USB or WiFi and the address in `kite/desktop.json` in your config
   directory.
@@ -38,9 +41,14 @@ The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the se
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
 administrator. Open Kite on the phone, then choose Pair on the computer and approve Windows
-consent. With Android, enter the code shown in the Windows pairing window on the phone. For WiFi,
+consent. With Android, enter the code shown in the main Kite window on the phone. For WiFi,
 open pairing on Android before requesting a code.
 If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
+
+The daemon remembers the transport, mode and kill switch from the last successful connection.
+While idle, it can repeat that connection when the paired phone asks. Turn off **Allow a paired
+phone to connect** under Settings to require starting connections from the computer. This setting
+is independent of automatic USB plug-in connections.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
 `ksni` is only for Linux). Windows 11 puts a new icon in the overflow flyout of the taskbar; drag

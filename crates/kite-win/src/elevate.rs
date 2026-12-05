@@ -1,20 +1,38 @@
-//! Windows consent for the installed desktop pairing dialog.
+//! Windows consent and the private, one-way channel for the pairing helper.
 
+use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_FAILED, WAIT_OBJECT_0};
+use std::ptr::{null, null_mut};
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{
+    ERROR_CANCELLED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
+    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+};
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::System::Rpc::UuidCreate;
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_ProgramFilesX64, SHGetKnownFolderPath, ShellExecuteExW, SEE_MASK_FLAG_NO_UI,
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 pub const PAIRED_EXIT_CODE: u32 = 0x4B495445;
+const WRITER_ACCESS: u32 = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 fn program_files() -> io::Result<PathBuf> {
     let mut path = null_mut();
@@ -46,10 +64,182 @@ fn installed_desktop(base: &Path, current: &Path) -> io::Result<PathBuf> {
     Ok(installed)
 }
 
-/// Opens Windows consent for the installed desktop executable and waits for its dialog to close.
-/// Returns true only if the dialog reports a completed pairing.
-/// Call on a worker thread. Arguments must already be validated by the caller.
-pub fn run_installed_pairing(args: &str) -> io::Result<bool> {
+fn pipe_name(parent: u32, nonce: &str) -> io::Result<String> {
+    if parent == 0 || nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid pairing channel",
+        ));
+    }
+    Ok(format!(r"\\.\pipe\kite-pair-{parent}-{nonce}"))
+}
+
+/// Creates a single inbound instance before asking for consent.
+pub fn pairing_listener() -> io::Result<(String, NamedPipeServer)> {
+    let mut id = GUID::from_u128(0);
+    // SAFETY: the call writes one GUID into this buffer.
+    crate::check(unsafe { UuidCreate(&mut id) } as u32)?;
+    let nonce = format!(
+        "{:08x}{:04x}{:04x}{:016x}",
+        id.data1,
+        id.data2,
+        id.data3,
+        u64::from_be_bytes(id.data4)
+    );
+    let name = pipe_name(std::process::id(), &nonce)?;
+    let sid = crate::current_user_sid()?;
+    // Administrators may write data, including when UAC uses a different account.
+    // FILE_CREATE_PIPE_INSTANCE is excluded. The GUI's server handle is read-only.
+    let sd = crate::Descriptor::parse(&format!("D:P(A;;GA;;;{sid})(A;;0x{WRITER_ACCESS:x};;;BA)"))?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.as_ptr(),
+        bInheritHandle: 0,
+    };
+    // SAFETY: the system copies the live descriptor and attributes during pipe creation.
+    let server = unsafe {
+        ServerOptions::new()
+            .access_outbound(false)
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .max_instances(1)
+            .in_buffer_size(256)
+            .out_buffer_size(0)
+            .create_with_security_attributes_raw(
+                &name,
+                (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
+            )
+    }?;
+    Ok((nonce, server))
+}
+
+/// Opens the fixed local pipe as its writer and verifies the installed process on the other end.
+pub fn pairing_writer(parent: u32, nonce: &str) -> io::Result<NamedPipeClient> {
+    let installed = installed_desktop(&program_files()?, &std::env::current_exe()?)?;
+    let pipe = open_writer(parent, nonce)?;
+    verify_reader(&pipe, parent, &installed)?;
+    Ok(pipe)
+}
+
+fn open_writer(parent: u32, nonce: &str) -> io::Result<NamedPipeClient> {
+    let name = crate::wide(pipe_name(parent, nonce)?);
+    // SAFETY: these flags open an overlapped write-only handle. Identification-level QoS
+    // prevents the server from using the elevated client's identity.
+    let pipe = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            WRITER_ACCESS,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("Could not open the pairing channel: {error}"),
+        ));
+    }
+    // SAFETY: CreateFileW returned a new owned handle.
+    unsafe { NamedPipeClient::from_raw_handle(pipe) }.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not register the pairing channel: {error}"),
+        )
+    })
+}
+
+fn verify_reader(pipe: &NamedPipeClient, parent: u32, installed: &Path) -> io::Result<()> {
+    let mut pid = 0;
+    // SAFETY: the pipe is open and pid is writable.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid != parent {
+        return Err(wrong_process());
+    }
+    // SAFETY: OpenProcess takes no pointers and returns an owned handle on success.
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: OpenProcess returned a new owned handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut image = [0u16; 1024];
+    let mut len = image.len() as u32;
+    // SAFETY: the process is open and the output buffer has len writable code units.
+    if unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            image.as_mut_ptr(),
+            &mut len,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let path = OsString::from_wide(&image[..len as usize]);
+    // SAFETY: zero timeout checks liveness without blocking, holding the PID through the check.
+    let alive = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+    if !alive || !installed.as_os_str().eq_ignore_ascii_case(&path) {
+        return Err(wrong_process());
+    }
+    Ok(())
+}
+
+fn wrong_process() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Could not verify the pairing channel.",
+    )
+}
+
+pub struct PairingProcess(OwnedHandle);
+
+impl PairingProcess {
+    pub fn verify_writer(&self, pipe: &NamedPipeServer) -> io::Result<()> {
+        let mut pid = 0;
+        // SAFETY: both handles are open and pid is writable.
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the launch handle keeps the process ID reserved.
+        if pid == 0 || pid != unsafe { GetProcessId(self.0.as_raw_handle()) } {
+            return Err(wrong_process());
+        }
+        Ok(())
+    }
+
+    pub fn exit_code(&self) -> io::Result<Option<u32>> {
+        let handle = self.0.as_raw_handle();
+        // SAFETY: self owns the process handle.
+        match unsafe { WaitForSingleObject(handle, 0) } {
+            WAIT_TIMEOUT => Ok(None),
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                // SAFETY: the terminated process is still open and code is writable.
+                if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(code))
+            }
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+/// Opens Windows consent on a worker thread. Arguments must already be validated.
+pub fn launch_pairing(args: &str) -> io::Result<PairingProcess> {
     let exe = installed_desktop(&program_files()?, &std::env::current_exe()?).map_err(|_| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -72,14 +262,14 @@ pub fn run_installed_pairing(args: &str) -> io::Result<bool> {
         lpFile: file.as_ptr(),
         lpParameters: args.as_ptr(),
         lpDirectory: dir.as_ptr(),
-        nShow: SW_SHOWNORMAL,
+        nShow: SW_HIDE,
         ..Default::default()
     };
     // SAFETY: initializes this worker thread's COM apartment and takes no input pointer.
     let com = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
     if com < 0 {
         return Err(io::Error::other(
-            "Windows could not open the pairing dialog",
+            "Windows could not start the pairing helper",
         ));
     }
     // SAFETY: info and its UTF-16 buffers live through this call.
@@ -102,33 +292,43 @@ pub fn run_installed_pairing(args: &str) -> io::Result<bool> {
             "Windows did not return the pairing process",
         ));
     }
-    // SAFETY: the shell returned a process handle owned by this thread.
-    let status = unsafe { WaitForSingleObject(info.hProcess, INFINITE) };
-    let mut exit_code = 0;
-    let result = if status == WAIT_OBJECT_0 {
-        // SAFETY: the process has terminated and the output is a writable u32.
-        if unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) } == 0 {
-            Err(io::Error::last_os_error())
-        } else if exit_code == 0 || exit_code == PAIRED_EXIT_CODE {
-            Ok(exit_code == PAIRED_EXIT_CODE)
-        } else {
-            Err(io::Error::other(
-                "The pairing window could not complete its startup",
-            ))
-        }
-    } else if status == WAIT_FAILED {
-        Err(io::Error::last_os_error())
-    } else {
-        Err(io::Error::other("Could not wait for the pairing window"))
-    };
-    // SAFETY: the handle is closed exactly once, after the wait.
-    unsafe { CloseHandle(info.hProcess) };
-    result
+    // SAFETY: the shell returned a new owned process handle.
+    Ok(PairingProcess(unsafe {
+        OwnedHandle::from_raw_handle(info.hProcess)
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn private_pipe_authenticates_the_reader_and_detects_disconnect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let pid = std::process::id();
+            let (nonce, mut reader) = pairing_listener().unwrap();
+            let mut writer = open_writer(pid, &nonce).unwrap();
+            reader.connect().await.unwrap();
+            let image = std::env::current_exe().unwrap();
+            verify_reader(&writer, pid, &image).unwrap();
+            assert!(verify_reader(&writer, 0, &image).is_err());
+            assert!(verify_reader(&writer, pid, Path::new("other.exe")).is_err());
+            assert!(reader.write_all(b"x").await.is_err());
+            writer.write_all(b"123456").await.unwrap();
+            let mut code = [0; 6];
+            reader.read_exact(&mut code).await.unwrap();
+            assert_eq!(&code, b"123456");
+            reader.disconnect().unwrap();
+            // An overlapped write can return before the disconnect is delivered.
+            while writer.write_all(b".").await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("pairing pipe should finish");
+    }
 
     #[test]
     fn only_the_installed_image_can_request_elevation() {

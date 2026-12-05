@@ -101,6 +101,9 @@ pub enum Request {
     SetAutoConnect {
         on: bool,
     },
+    SetAllowPhoneConnect {
+        on: bool,
+    },
 }
 
 impl Request {
@@ -228,6 +231,8 @@ pub struct Status {
     /// The daemon connects by itself when the phone is plugged in.
     #[serde(default)]
     pub auto_connect: bool,
+    #[serde(default)]
+    pub allow_phone_connect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +514,7 @@ mod tests {
                 error: None,
                 pairing: false,
                 auto_connect: true,
+                allow_phone_connect: true,
             }),
             ..Response::default()
         };

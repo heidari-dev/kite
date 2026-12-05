@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use worker::{format_rate, Cmd, Discovery, Icon, Pair, View};
+use worker::{format_rate, Cmd, Discovery, Icon, Pair, ProbeResult, View};
 
 #[allow(unsafe_code)]
 mod ui {
@@ -45,7 +45,7 @@ struct State {
     wifi_text: String,
     view: View,
     discover: tokio::sync::watch::Sender<Option<Transport>>,
-    found: Option<(Transport, Discovery)>,
+    found: Option<(Transport, ProbeResult)>,
     action_pending: Option<Action>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<PhoneRow>>,
@@ -315,8 +315,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
     let (ui_weak, tray_weak) = (ui.as_weak(), tray.as_weak());
-    let (discovery_ui, discovery_tray, discovery_cmds) =
-        (ui.as_weak(), tray.as_weak(), cmds.clone());
+    let (discovery_ui, discovery_tray) = (ui.as_weak(), tray.as_weak());
     let seen = visible.clone();
     std::thread::Builder::new()
         .name("kite-worker".into())
@@ -364,31 +363,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 socket.clone(),
                 selected,
                 move |target, result| {
-                    let (ui, tray, cmds) = (
-                        discovery_ui.clone(),
-                        discovery_tray.clone(),
-                        discovery_cmds.clone(),
-                    );
+                    let (ui, tray) = (discovery_ui.clone(), discovery_tray.clone());
                     let _ = slint::invoke_from_event_loop(move || {
-                        let connect = with_state(|s| {
-                            if transport(s, false).as_ref() != Some(&target)
-                                || s.view.state() != Some(Tunnel::Idle)
+                        with_state(|s| {
+                            if transport(s, false).as_ref() == Some(&target)
+                                && s.view.state() == Some(Tunnel::Idle)
                             {
-                                return false;
+                                s.found = Some((target, result));
                             }
-                            let previous = s
-                                .found
-                                .as_ref()
-                                .filter(|(t, _)| t == &target)
-                                .map(|(_, d)| *d);
-                            s.found = result.map(|d| (target, d));
-                            result.is_some_and(|d| d.connect_requested)
-                                && !previous.is_some_and(|d| d.connect_requested)
                         });
                         if let (Some(ui), Some(tray)) = (ui.upgrade(), tray.upgrade()) {
-                            if connect && !ui.get_pair_elevating() && !ui.get_pair_pending() {
-                                act(&cmds);
-                            }
                             render(&ui, &tray);
                         }
                     });
@@ -506,9 +490,14 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
     }
 
+    #[cfg(windows)]
+    let cancel_pairing = windows_pair::wire(ui, cmds);
+
     // Closing the window hides it; the tray keeps the program alive.
     let v = visible.clone();
     ui.window().on_close_requested(move || {
+        #[cfg(windows)]
+        cancel_pairing();
         v.store(false, Ordering::Relaxed);
         with_state(|s| s.open = false);
         TICK.with(Timer::stop);
@@ -605,9 +594,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     ui.on_set_auto_connect(move |on| {
         let _ = c.send(Cmd::SetAutoConnect { on });
     });
+    let c = cmds.clone();
+    ui.on_set_allow_phone_connect(move |on| {
+        let _ = c.send(Cmd::SetAllowPhoneConnect { on });
+    });
 
-    #[cfg(windows)]
-    windows_pair::wire(ui, cmds);
     #[cfg(not(windows))]
     let (c, handle) = (cmds.clone(), ui.as_weak());
     #[cfg(not(windows))]
@@ -616,26 +607,29 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             return;
         };
         if let Some(transport) = with_state(|s| {
-            (s.view.can_pair() && s.action_pending.is_none())
+            (s.view.can_pair() && s.action_pending.is_none() && link(s, false).ready())
                 .then(|| transport(s, false))
                 .flatten()
         }) {
             ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
-    ui.on_pair_code_valid(|code| valid_pair_code(code.as_str()));
-    let (c, handle) = (cmds.clone(), ui.as_weak());
-    ui.on_pair_submit(move |code| {
-        if let Some(ui) = handle.upgrade() {
-            if !ui.get_pair_pending() && valid_pair_code(code.as_str()) {
-                ui.set_pair_pending(c.send(Cmd::Pair { code: code.into() }).is_ok());
+    #[cfg(not(windows))]
+    {
+        ui.on_pair_code_valid(|code| valid_pair_code(code.as_str()));
+        let (c, handle) = (cmds.clone(), ui.as_weak());
+        ui.on_pair_submit(move |code| {
+            if let Some(ui) = handle.upgrade() {
+                if !ui.get_pair_pending() && valid_pair_code(code.as_str()) {
+                    ui.set_pair_pending(c.send(Cmd::Pair { code: code.into() }).is_ok());
+                }
             }
-        }
-    });
-    let c = cmds.clone();
-    ui.on_pair_cancel(move || {
-        let _ = c.send(Cmd::PairCancel);
-    });
+        });
+        let c = cmds.clone();
+        ui.on_pair_cancel(move || {
+            let _ = c.send(Cmd::PairCancel);
+        });
+    }
 }
 
 fn valid_pair_code(code: &str) -> bool {
@@ -668,20 +662,22 @@ fn wifi_addr(s: &State, connect: bool) -> Result<Option<String>, &'static str> {
 fn link(s: &State, connect: bool) -> Link {
     let found = discovery(s).is_some();
     if s.settings.wifi {
-        Link::Wifi {
-            addr_ok: found && wifi_addr(s, connect).is_ok(),
-        }
+        present::wifi_link(wifi_addr(s, connect).is_ok(), found)
     } else {
-        Link::Usb { phone: found }
+        present::usb_link(&s.view.devices, s.picked.as_deref(), found)
     }
 }
 
 fn discovery(s: &State) -> Option<Discovery> {
+    probe_result(s)?.as_ref().ok().copied()
+}
+
+fn probe_result(s: &State) -> Option<&ProbeResult> {
     let target = transport(s, false)?;
     s.found
         .as_ref()
         .filter(|(found, _)| *found == target)
-        .map(|(_, d)| *d)
+        .map(|(_, result)| result)
 }
 
 fn phone_view(s: &State) -> View {
@@ -741,6 +737,13 @@ fn act(cmds: &UnboundedSender<Cmd>) {
 
 fn render(ui: &AppWindow, tray: &Tray) {
     with_state(|s| {
+        let current = transport(s, false);
+        if s.found
+            .as_ref()
+            .is_some_and(|(target, _)| Some(target) != current.as_ref())
+        {
+            s.found = None;
+        }
         let mut target = None;
         if (s.open || s.view.paired > 0)
             && s.view.can_pair()
@@ -748,7 +751,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             && !ui.get_pair_elevating()
             && !ui.get_pair_pending()
         {
-            target = transport(s, false);
+            target = current;
         }
         s.discover.send_if_modified(|selected| {
             if *selected == target {
@@ -773,31 +776,39 @@ fn render(ui: &AppWindow, tray: &Tray) {
         // First run: the card says "Set up Kite", and once the phone is there the main button pairs.
         let recovery = v.recovery_request().is_some();
         let pair_next = present::pair_ready(v, link(s, false));
-        let detail = if v.state() != Some(Tunnel::Idle) {
-            card.detail.as_str()
-        } else if discovery(s).is_some_and(|d| d.pair_requested) {
-            "Your phone is ready to pair."
-        } else if pair_next {
-            "Pair this computer with your phone."
-        } else if discovery(s).is_none() && s.settings.wifi {
-            "Put both devices on the same WiFi and open Kite on your phone."
-        } else if discovery(s).is_none()
-            && v.devices
-                .iter()
-                .any(|device| device.state == "unauthorized")
-        {
-            "Allow USB debugging on your phone."
-        } else if discovery(s).is_none() {
-            "Use a data cable and open Kite on your phone."
-        } else {
-            card.detail.as_str()
-        };
+        let detail =
+            if v.state() != Some(Tunnel::Idle) || v.message.is_some() || v.failure().is_some() {
+                card.detail.as_str()
+            } else if pair_next && discovery(s).is_some_and(|d| d.pair_requested) {
+                "Your phone is ready to pair."
+            } else if pair_next {
+                "Pair this computer with your phone."
+            } else if s.settings.wifi && !wifi_error.is_empty() {
+                wifi_error
+            } else if !s.settings.wifi {
+                v.devices_error.as_deref().unwrap_or(&card.detail)
+            } else {
+                card.detail.as_str()
+            };
         ui.set_headline(card.headline.into());
         ui.set_detail(detail.into());
         ui.set_action_visible(
             v.state() != Some(Tunnel::Idle) || discovery(s).is_some() || recovery,
         );
-        ui.set_details(card.details.clone().into());
+        let details = if card.details.is_empty()
+            && v.can_pair()
+            && v.message.is_none()
+            && v.failure().is_none()
+            && wifi_error.is_empty()
+            && s.action_pending.is_none()
+        {
+            probe_result(s)
+                .and_then(|result| result.as_ref().err())
+                .map_or("", String::as_str)
+        } else {
+            &card.details
+        };
+        ui.set_details(details.into());
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(
@@ -841,6 +852,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_mode(i32::from(mode == Mode::Proxy));
         ui.set_kill_switch(kill_switch);
         ui.set_auto_connect(v.status.as_ref().is_some_and(|st| st.auto_connect));
+        ui.set_allow_phone_connect(v.status.as_ref().is_some_and(|st| st.allow_phone_connect));
         ui.set_show_speed(card.icon == Icon::Connected);
         ui.set_summary_name(present::link_name(v, phone).into());
         ui.set_summary_meta(present::link_meta(v).into());
@@ -857,11 +869,22 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Pair::Idle => (0, String::new(), String::new()),
             Pair::Failed(why) => (0, String::new(), why.clone()),
             Pair::Waiting { fingerprint } => (1, fingerprint.clone(), String::new()),
+            #[cfg(not(windows))]
             Pair::Done(key) => (2, String::new(), format!("Paired with phone {key}.")),
         };
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());
+        #[cfg(target_os = "linux")]
+        ui.set_pair_command(
+            v.linux_pair_fallback
+                .as_ref()
+                .filter(|(target, _)| {
+                    v.can_pair() && v.paired == 0 && transport(s, false).as_ref() == Some(target)
+                })
+                .map_or("", |(_, command)| command.as_str())
+                .into(),
+        );
         ui.set_pair_enabled(v.can_pair() && link(s, false).ready());
         ui.set_wifi(s.settings.wifi);
         ui.set_wifi_addr(s.wifi_text.clone().into());

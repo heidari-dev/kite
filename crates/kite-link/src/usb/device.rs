@@ -19,6 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Class, subclass and protocol of the interface adb talks to.
 const ADB: (u8, u8, u8) = (0xff, 0x42, 0x01);
+const USB_MEDIA: (u8, u8, u8) = (0x06, 0x01, 0x01);
 /// Bytes per USB transfer; a multiple of every max packet size.
 const TRANSFER: usize = 16 * 1024;
 
@@ -37,14 +38,8 @@ async fn phones() -> io::Result<Vec<Phone>> {
                 .interfaces()
                 .find(|i| (i.class(), i.subclass(), i.protocol()) == ADB)?
                 .interface_number();
-            let serial = info.serial_number()?.to_string();
-            let ok = serial.len() <= 64
-                && !serial.is_empty()
-                && serial
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c));
-            ok.then_some(Phone {
-                serial,
+            Some(Phone {
+                serial: serial(&info)?.to_owned(),
                 info,
                 interface,
             })
@@ -52,14 +47,47 @@ async fn phones() -> io::Result<Vec<Phone>> {
         .collect())
 }
 
-/// The phones on USB as `(serial, state)`. The state is only known once the phone has been asked
-/// to allow this computer, so it is always `device` here.
+fn serial(info: &DeviceInfo) -> Option<&str> {
+    info.serial_number().filter(|s| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+    })
+}
+
+fn device_state(interfaces: impl Iterator<Item = (u8, u8, u8)>) -> Option<&'static str> {
+    let mut media = false;
+    for interface in interfaces {
+        if interface == ADB {
+            return Some("device");
+        }
+        media |= interface == USB_MEDIA;
+    }
+    media.then_some("no-adb")
+}
+
+/// USB descriptors can show an ADB or media interface. Only opening ADB checks authorization.
 pub async fn devices() -> io::Result<Vec<(String, String)>> {
-    Ok(phones()
+    Ok(nusb::list_devices()
         .await?
-        .into_iter()
-        .map(|p| (p.serial, "device".to_string()))
+        .filter_map(|info| {
+            let serial = serial(&info)?;
+            let state = device_state(
+                info.interfaces()
+                    .map(|i| (i.class(), i.subclass(), i.protocol())),
+            )?;
+            Some((serial.to_owned(), state.to_owned()))
+        })
         .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn a_media_interface_without_adb_is_only_a_usb_hint() {
+    assert_eq!(device_state([USB_MEDIA, ADB].into_iter()), Some("device"));
+    assert_eq!(device_state([USB_MEDIA].into_iter()), Some("no-adb"));
+    assert_eq!(device_state([(0x03, 0, 0)].into_iter()), None);
 }
 
 /// Serials in use: one session at a time for each phone.

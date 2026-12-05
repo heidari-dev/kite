@@ -28,6 +28,9 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 
 **The phone is "offline".** Unplug and replug it.
 
+**A USB media device is listed without ADB.** If it is your phone, turn on USB debugging.
+Kite needs a data connection over USB before it can check whether the phone is ready.
+
 **The Kite app is not listening.** Open Kite on the phone and tap Start sharing.
 
 **Over WiFi: nothing is found.**
@@ -46,8 +49,9 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 - **The code does not match even though you typed it right.** Something may be sitting between the
   two devices. Stop, move to a network you trust, or use a USB cable.
 - **The fingerprints differ.** Tap Don't allow. Another device reached the phone first.
-- **Linux says pairing is not allowed.** Pairing needs `sudo`: `sudo kite pair --usb` or
-  `sudo kite pair --wifi`.
+- **Linux says pairing needs administrator access.** Click **Copy pairing command**, then paste
+  it into a terminal and run it with `sudo`. If you lack sudo access, ask an administrator to
+  run it while pairing is open on your phone.
 - **Windows asks for a permission and nothing happens.** Pairing needs an administrator. Run Kite
   again and say yes to the question, or use `kite pair --usb` in a terminal opened as administrator.
 - **You want to start over.** `kite peers` lists the paired phones and `kite peers remove KEY`

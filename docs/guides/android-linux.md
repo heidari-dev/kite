@@ -40,25 +40,25 @@ limits, say yes: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
-Pairing tells each side which device to trust. It changes where all of your traffic can go, so
-Linux asks for `sudo`.
+Pairing tells each side which device to trust. On packaged Linux it needs administrator access.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
 2. In Kite on the phone, open **Computers** and tap **Add computer**. Pairing stays open for two minutes.
-3. On the computer, open a terminal and run:
+3. Choose USB in the desktop app and click **Pair**. If it asks you to use a terminal, click
+   **Copy pairing command** and run the copied command. For terminal-only pairing, run:
 
    ```
    sudo kite pair --usb
    ```
 
-   Kite prints a short fingerprint, like `3F2A 91C0 77D4 0B1E`.
+   Kite shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`.
 4. The phone asks "Allow this computer?" and shows a fingerprint. If it is the same as the one on
    the computer, tap **Allow**. If not, tap Don't allow: something else reached the phone first.
-5. The phone now shows a 6-digit code. Type it in the terminal and press Enter.
+5. The phone now shows a 6-digit code. Enter it in the app or terminal where you started pairing.
 
-Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
-the same WiFi (or the phone's hotspot), and run `sudo kite pair --wifi`.
+Over WiFi, switch on **Share over WiFi** in the phone app and put both devices on the same WiFi
+or the phone's hotspot. Choose WiFi in the desktop app, or run `sudo kite pair --wifi`.
 
 ## 6. Connect
 

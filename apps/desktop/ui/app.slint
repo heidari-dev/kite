@@ -658,60 +658,6 @@ component PairForm inherits VerticalLayout {
     }
 }
 
-export component PairWindow inherits Window {
-    title: "Pair a phone — Kite";
-    icon: @image-url("../../../assets/brand/app-icon.svg");
-    preferred-width: 400px;
-    preferred-height: 240px;
-    min-width: 328px;
-    min-height: 216px;
-    background: Theme.bg;
-
-    property <bool> dark-caption: Theme.dark;
-    callback caption-theme-changed();
-    changed dark-caption => { root.caption-theme-changed(); }
-
-    in property <string> fingerprint;
-    in property <string> display-code;
-    in property <string> message: "Open Kite on your phone and look for the pairing request.";
-    in property <bool> pending;
-    in property <bool> finished;
-    pure callback code-valid(string) -> bool;
-    callback submit(string);
-    callback dismiss();
-
-    ScrollView {
-        content-width: self.width;
-        VerticalLayout {
-            padding: 16px;
-            spacing: 16px;
-            alignment: start;
-
-            Heading { text: "Pair a phone"; }
-            if root.message != "": Note { text: root.message; }
-            if root.display-code != "" && !root.finished: Text {
-                text: root.display-code;
-                color: Theme.text;
-                font-size: 32px * Theme.text-scale;
-                horizontal-alignment: center;
-            }
-            if root.display-code == "" && root.fingerprint != "" && !root.finished: PairForm {
-                fingerprint: root.fingerprint;
-                pending: root.pending;
-                code-valid(code) => { root.code-valid(code) }
-                submit(code) => { root.submit(code); }
-                cancel => { root.dismiss(); }
-            }
-            if root.fingerprint == "" || root.finished: Btn {
-                text: root.finished ? "Done" : "Close";
-                primary: root.finished;
-                init => { self.take-focus(); }
-                clicked => { root.dismiss(); }
-            }
-        }
-    }
-}
-
 export component AppWindow inherits Window {
     title: "Kite";
     icon: @image-url("../../../assets/brand/app-icon.svg");
@@ -750,6 +696,7 @@ export component AppWindow inherits Window {
     in property <bool> kill-switch;
     // The daemon's own setting: connect when the phone is plugged in.
     in property <bool> auto-connect;
+    in property <bool> allow-phone-connect;
     // A tunnel is up: mode and kill switch show what runs and cannot change until it stops.
     in property <bool> locked;
     in property <string> summary-name;
@@ -762,10 +709,16 @@ export component AppWindow inherits Window {
     in property <int> pair-step;
     in property <string> fingerprint;
     in property <string> pair-note;
+    in property <string> pair-command;
+    property <bool> command-copied: false;
+    changed pair-command => { root.command-copied = false; }
     in property <bool> pair-enabled;
     in property <bool> pair-again;
     in-out property <bool> pair-pending;
     in-out property <bool> pair-elevating;
+    in property <bool> pair-canceling;
+    in property <string> pair-display-code;
+    in property <string> pair-display-fingerprint;
     in-out property <string> pair-elevation-note;
 
     callback action();
@@ -777,6 +730,7 @@ export component AppWindow inherits Window {
     callback set-mode(int);
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
+    callback set-allow-phone-connect(bool);
     callback pair-start();
     callback dismiss-recovery();
     pure callback pair-code-valid(string) -> bool;
@@ -791,18 +745,22 @@ export component AppWindow inherits Window {
             if self.action-enabled { power.take-focus(); }
         }
     }
+    changed pair-elevating => {
+        if self.pair-elevating {
+            self.options-open = false;
+        } else if self.show-action && self.action-enabled {
+            self.refocus = false;
+            power.take-focus();
+        }
+    }
     property <bool> options-open: false;
     property <bool> show-details: false;
     property <bool> copied: false;
     property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
 
     in property <bool> action-visible: true;
-    property <bool> show-action: root.action-visible && root.blocker == "" && (root.pair-step == 0 || root.locked);
-    property <bool> pair-from-options: false;
+    property <bool> show-action: root.action-visible && root.blocker == "" && (root.pair-step == 0 || root.locked) && !root.pair-elevating;
     property <bool> pairing-in-progress: root.pair-pending || root.pair-elevating;
-    property <string> elevation-feedback: root.pair-elevating
-        ? "Approve the Windows prompt, then continue in the Kite pairing window."
-        : root.pair-elevation-note;
     out property <bool> show-kite: sky.absolute-position.y + sky.height > sv.absolute-position.y
         && sky.absolute-position.y < sv.absolute-position.y + sv.height;
     property <string> pair-status: root.pair-pending
@@ -868,7 +826,7 @@ export component AppWindow inherits Window {
                 spacing: 4px;
                 Text {
                     text: root.blocker != "" ? "Kite is not available"
-                        : root.pair-step == 1 ? "Pair a phone"
+                        : root.pair-elevating || root.pair-step == 1 ? "Pair a phone"
                         : root.pair-step == 2 ? "Phone paired" : root.headline;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -883,7 +841,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                     overflow: elide;
                 }
-                if root.blocker == "" && root.detail != "" && root.pair-step == 0: Text {
+                if root.blocker == "" && root.detail != "" && root.pair-step == 0 && !root.pair-elevating: Text {
                     text: root.detail;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -945,6 +903,28 @@ export component AppWindow inherits Window {
                 }
             }
 
+            if root.blocker == "" && root.pair-command != "" && root.pair-step == 0: VerticalLayout {
+                spacing: 8px;
+                Note { text: "Pairing needs administrator access. Run this command in a terminal, then return to Kite."; }
+                command := TextInput {
+                    text: root.pair-command;
+                    read-only: true;
+                    wrap: word-wrap;
+                    font-size: 13px * Theme.text-scale;
+                    color: Theme.text;
+                    accessible-label: "Pairing command";
+                }
+                Btn {
+                    text: root.command-copied ? "Copied" : "Copy pairing command";
+                    clicked => {
+                        command.select-all();
+                        command.copy();
+                        root.command-copied = true;
+                    }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+            }
+
             if root.blocker == "" && root.pair-step < 2 && root.pair-status != "": Note {
                 text: root.pair-status;
             }
@@ -987,6 +967,33 @@ export component AppWindow inherits Window {
                 }
             }
 
+            if root.pair-elevating: VerticalLayout {
+                spacing: 8px;
+                Note { text: root.pair-elevation-note; }
+                if root.pair-display-fingerprint != "": Note {
+                    text: "Computer fingerprint: " + root.pair-display-fingerprint;
+                }
+                if root.pair-display-code != "": Text {
+                    text: root.pair-display-code;
+                    color: Theme.text;
+                    font-size: 32px * Theme.text-scale;
+                    horizontal-alignment: center;
+                }
+                Btn {
+                    text: "Cancel pairing";
+                    enabled: !root.pair-canceling;
+                    init => { self.take-focus(); }
+                    clicked => {
+                        root.refocus = true;
+                        root.pair-cancel();
+                    }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+            }
+            if !root.pair-elevating && root.pair-elevation-note != "": Note {
+                text: root.pair-elevation-note;
+            }
+
             if root.blocker == "" && root.pair-step == 1: PairForm {
                 fingerprint: root.fingerprint;
                 pending: root.pair-pending;
@@ -1018,7 +1025,7 @@ export component AppWindow inherits Window {
 
 
 
-            if root.blocker == "" && root.pair-step == 0: OptionsRow {
+            if root.blocker == "" && root.pair-step == 0 && !root.pair-elevating: OptionsRow {
                 open: root.options-open;
                 toggled => { root.options-open = !root.options-open; }
                 revealed(y, h) => { root.reveal(y, h); }
@@ -1146,6 +1153,12 @@ export component AppWindow inherits Window {
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Note { text: "USB only. It repeats your last USB connection."; }
+                    Toggle {
+                        text: "Allow a paired phone to connect";
+                        checked: root.allow-phone-connect;
+                        toggled(on) => { root.set-allow-phone-connect(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
                 }
 
 
@@ -1171,9 +1184,6 @@ export component AppWindow inherits Window {
             padding-right: 16px;
             spacing: 8px;
 
-            if (!root.pair-from-options || !root.options-open || root.main-pair) && root.elevation-feedback != "": Note {
-                text: root.elevation-feedback;
-            }
             if root.pair-again && !root.pairing-in-progress: Note {
                 text: "Open Kite on the phone and start sharing.";
             }
@@ -1183,13 +1193,12 @@ export component AppWindow inherits Window {
                     min-height: 48px;
                     horizontal-stretch: 1;
                     primary: true;
-                    text: !root.locked && !root.pair-from-options && root.pairing-in-progress ? "Starting pairing"
+                    text: !root.locked && root.pairing-in-progress ? "Starting pairing"
                         : root.action-pending != "" ? root.action-pending : root.action-label;
                     enabled: root.show-action && root.action-enabled && root.action-pending == ""
                         && (root.locked || !root.pairing-in-progress);
                     clicked => {
                         if root.main-pair {
-                            root.pair-from-options = false;
                             root.pair-start();
                         } else {
                             root.action();
