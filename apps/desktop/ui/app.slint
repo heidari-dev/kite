@@ -156,12 +156,15 @@ component Btn inherits Rectangle {
     callback clicked();
     callback revealed(length, length);
     public function take-focus() { fs.focus(); }
+    /// The label's colour, for an icon drawn inside the button.
+    out property <color> ink: !root.enabled ? (root.quiet ? Theme.muted.with-alpha(0.5) : Theme.muted)
+        : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
 
     min-height: 44px;
     border-radius: 8px;
     border-width: root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px);
     border-color: root.selected ? Theme.primary : Theme.line;
-    background: !root.enabled ? Theme.line.with-alpha(0.2)
+    background: !root.enabled ? (root.quiet ? transparent : Theme.line.with-alpha(0.2))
         : ta.pressed ? (root.primary ? Theme.primary-hover : Theme.text.with-alpha(0.12))
         : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
         : root.selected ? Theme.primary.with-alpha(0.14)
@@ -204,8 +207,7 @@ component Btn inherits Rectangle {
             accessible-role: AccessibleRole.none;
             font-size: (root.primary ? 16px : 14px) * Theme.text-scale;
             font-weight: root.primary || root.selected ? 700 : 500;
-            color: !root.enabled ? Theme.muted
-                : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
+            color: root.ink;
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
@@ -638,8 +640,8 @@ export component AppWindow inherits Window {
 
             if !root.settings-page: HorizontalLayout {
                 spacing: 12px;
-                alignment: start;
                 Text {
+                    horizontal-stretch: 0;
                     text: "Kite";
                     color: Theme.text;
                     font-size: 25px * Theme.text-scale;
@@ -663,14 +665,30 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Btn {
-                    text: "?";
+                settings-button := Btn {
                     accessible-label: "Settings";
                     width: 44px;
                     quiet: true;
                     enabled: root.blocker == "" && !root.pairing;
                     clicked => { content.content-y = 0px; root.settings-page = true; }
                     revealed(y, h) => { root.reveal(y, h); }
+                    // The gear of the Android app (res/drawable/ic_settings.xml), 24 units drawn at
+                    // 20 px; stroke widths are in pixels, so they are scaled by hand.
+                    for part in [
+                        { width: 2, commands: "M12,5.5 A6.5,6.5 0,1 1,12 18.5 A6.5,6.5 0,1 1,12 5.5 Z M12,9.5 A2.5,2.5 0,1 1,12 14.5 A2.5,2.5 0,1 1,12 9.5 Z" },
+                        { width: 3, commands: "M12,6 L12,2.5 M12,18 L12,21.5 M6,12 L2.5,12 M18,12 L21.5,12 M16.24,7.76 L18.72,5.28 M7.76,7.76 L5.28,5.28 M16.24,16.24 L18.72,18.72 M7.76,16.24 L5.28,18.72" },
+                    ]: Path {
+                        x: (settings-button.width - self.width) / 2;
+                        y: (settings-button.height - self.height) / 2;
+                        width: 20px;
+                        height: 20px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: settings-button.ink;
+                        stroke-width: part.width * 20px / 24;
+                        commands: part.commands;
+                        accessible-role: AccessibleRole.none;
+                    }
                 }
             }
 

@@ -15,7 +15,7 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 - The fixed 396 × 524 window has a connection page and a Settings page. The connection page shows
   the next step until the phone is reachable. Click the kite or use the primary button to act.
   While connected, the window shows the phone, transport, duration and transfer rates.
-- Open Settings with the `?` button to select USB or WiFi, choose a phone or enter its IP address,
+- Open Settings with the gear button to select USB or WiFi, choose a phone or enter its IP address,
   switch between Full and Proxy only, manage the kill switch and automatic connections, or pair
   another phone. Error details can be viewed and copied there. The pages scroll only when the
   system text scale exceeds 125%.
