@@ -172,6 +172,13 @@ fn read_system_prefs(ui: &AppWindow) {
         .name("kite-prefs".into())
         .spawn(move || {
             let (reduced, scale) = system_prefs();
+            // Debug builds only: large text for screenshots without changing the system setting.
+            #[cfg(debug_assertions)]
+            let scale = std::env::var("KITE_TEXT_SCALE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|s| s.is_finite())
+                .map_or(scale, |s| s.clamp(1.0, 3.0));
             READING.store(false, Ordering::Relaxed);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui.upgrade() {
@@ -307,6 +314,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .map_or_else(SharedString::default, |digit| digit.to_string().into())
     });
     ui.set_phones(ModelRc::from(phones));
+    #[cfg(debug_assertions)]
+    debug_preview(&ui);
     let tray = Tray::new()?;
     let (cmds, rx) = unbounded_channel();
     let visible = Arc::new(AtomicBool::new(false));
@@ -387,6 +396,31 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     render(&ui, &tray);
     slint::run_event_loop_until_quit()
+}
+
+/// Debug builds only, for screenshots that must not change the system's settings: `KITE_THEME`
+/// (`dark` or `light`) picks the colours. On Windows, where pairing needs the installed app and
+/// Windows consent, `KITE_PAIR_PREVIEW` (`code` or `done`) shows that step with made-up values.
+#[cfg(debug_assertions)]
+fn debug_preview(ui: &AppWindow) {
+    use slint::language::ColorScheme;
+    let scheme = match std::env::var("KITE_THEME").as_deref() {
+        Ok("dark") => ColorScheme::Dark,
+        Ok("light") => ColorScheme::Light,
+        _ => ColorScheme::Unknown,
+    };
+    if scheme != ColorScheme::Unknown {
+        ui.global::<ui::Palette>().set_color_scheme(scheme);
+    }
+    #[cfg(windows)]
+    if let Ok(step @ ("code" | "done")) = std::env::var("KITE_PAIR_PREVIEW").as_deref() {
+        ui.set_pair_elevating(true);
+        ui.set_pair_display_fingerprint("3F2A 91C0 77D4 0B1E".into());
+        ui.set_pair_display_code("482193".into());
+        if step == "done" {
+            ui.set_pair_phone_fingerprint("8C1D 4E70 B2A9 5F36".into());
+        }
+    }
 }
 
 /// Shows the window each time another launch of Kite knocks, so the app menu works even where
