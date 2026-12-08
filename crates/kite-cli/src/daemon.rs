@@ -837,23 +837,19 @@ impl Daemon {
         self.store_pair_result(attempt.finish(code).await)
     }
 
-    /// Takes display attempt `id` out of the slot, which stays busy until the step ends.
-    fn take_display(
-        &self,
-        id: u64,
-    ) -> Result<(Box<PairAttempt<kite_link::Stream>>, Instant), Response> {
+    /// Takes display attempt `id` out of the slot, which stays busy until the step ends. None if
+    /// that attempt is not waiting.
+    fn take_display(&self, id: u64) -> Option<(Box<PairAttempt<kite_link::Stream>>, Instant)> {
         let mut inner = self.inner();
-        let ended =
-            || Response::err("This pairing has ended. Close this window and click Connect again.");
         if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id() == Some(id))
         {
-            return Err(ended());
+            return None;
         }
         match std::mem::replace(&mut inner.pairing, Pairing::Starting) {
-            Pairing::Waiting(attempt, deadline) => Ok((attempt, deadline)),
+            Pairing::Waiting(attempt, deadline) => Some((attempt, deadline)),
             other => {
                 inner.pairing = other;
-                Err(ended())
+                None
             }
         }
     }
@@ -861,9 +857,8 @@ impl Daemon {
     /// Waits for the phone to report that its user typed the code, and answers with the phone's
     /// fingerprint for the Done step. Stores nothing: see [`PairAttempt::phone_accepted`].
     async fn pair_display_wait(&self, id: u64) -> Response {
-        let (mut attempt, deadline) = match self.take_display(id) {
-            Ok(taken) => taken,
-            Err(response) => return response,
+        let Some((mut attempt, deadline)) = self.take_display(id) else {
+            return pairing_ended();
         };
         let mut restore = Restore {
             daemon: self,
@@ -885,9 +880,8 @@ impl Daemon {
     /// Done (`allow`) or Cancel for display attempt `id`. Done stores the phone, and only after
     /// [`Daemon::pair_display_wait`] saw the phone accept the code; Cancel stores nothing.
     async fn pair_display_answer(&self, id: u64, allow: bool) -> Response {
-        let (attempt, deadline) = match self.take_display(id) {
-            Ok(taken) => taken,
-            Err(response) => return response,
+        let Some((attempt, deadline)) = self.take_display(id) else {
+            return pairing_ended();
         };
         let _restore = Restore {
             daemon: self,
@@ -915,6 +909,10 @@ impl Daemon {
             Err(e) => Response::err(e.to_string()),
         }
     }
+}
+
+fn pairing_ended() -> Response {
+    Response::err("This pairing has ended. Close this window and click Connect again.")
 }
 
 fn peers(keys: Vec<String>) -> Response {
