@@ -41,14 +41,14 @@ query() {
   timeout 2 resolvectl query "$@" --type=A "$name.test." >/dev/null 2>&1 || true
 }
 seen() { grep -Fq "query[A] $1.test" "$2"; }
-query control
-wait_for seen control "$bin/lan-dns.log"
+# The test's DNS servers may still be starting, and a query sent too early is not sent again.
+reaches() { query "$1" --cache=no; seen "$1" "$2"; }
+wait_for reaches control "$bin/lan-dns.log"
 resolvectl dns veth-pc '[fd00:200::1]:1053'
 # Keep the IPv6 LAN resolver routable even when wg-quick tears down its routing rules.
 ip -6 rule add pref 100 to fd00:200::1/128 lookup main
 trap 'ip -6 rule del pref 100 to fd00:200::1/128 lookup main' EXIT
-query control-v6
-wait_for seen control-v6 "$bin/lan6-dns.log"
+wait_for reaches control-v6 "$bin/lan6-dns.log"
 resolvectl dns veth-pc 10.200.0.1
 
 as_kite=(setpriv --reuid=kite --regid=kite --init-groups "--bounding-set=-all,+net_admin"
