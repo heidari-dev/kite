@@ -2,7 +2,7 @@
 <!--
     The layers of docs/design/motion.md, each the size of the stage, so one pivot in pixels fits all:
     art (fade) > slack, snapped, rig (sway about the hand) > taut, pose (lift about B) > rock > kite, tail.
-    The badge sits outside art.
+    The scene draws the taut string to the moving bottom vertex.
 -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -35,14 +35,12 @@
             android:layout_height="match_parent"
             android:clipChildren="false">
 
-            <ImageView
+            <View
                 android:id="@+id/taut"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:alpha="0"
-                android:importantForAccessibility="no"
-                android:scaleType="fitXY"
-                android:src="@drawable/kite_string_taut" />
+                android:importantForAccessibility="no" />
 
             <FrameLayout
                 android:id="@+id/pose"
@@ -73,16 +71,16 @@
                 </FrameLayout>
             </FrameLayout>
         </FrameLayout>
-    </FrameLayout>
 
-    <ImageView
-        android:id="@+id/badge"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:alpha="0"
-        android:importantForAccessibility="no"
-        android:scaleType="fitXY"
-        android:scaleX="0.9"
-        android:scaleY="0.9"
-        android:src="@drawable/kite_badge" />
+        <ImageView
+            android:id="@+id/badge"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0"
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY"
+            android:scaleX="0.9"
+            android:scaleY="0.9"
+            android:src="@drawable/kite_badge" />
+    </FrameLayout>
 </merge>
