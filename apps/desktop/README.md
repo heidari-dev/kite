@@ -17,8 +17,8 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
   While connected, the window shows the phone, transport, duration and transfer rates.
 - Open Settings with the gear button to select USB or WiFi, choose a phone or enter its IP address,
   switch between Full and Proxy only, manage the kill switch and automatic connections, or pair
-  another phone. Error details can be viewed and copied there. The pages scroll only when the
-  system text scale exceeds 125%.
+  another phone. Error details can be viewed and copied there. A page scrolls when it is taller
+  than the window, as with large text or a long error.
 - The daemon must be running and your user must be in the `kite` group. If not, the window says what
   to do.
 - Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its

@@ -179,7 +179,7 @@ pub fn explain(raw: &str) -> (String, String) {
             .map(|f| f.to_uppercase().chain(c).collect::<String>());
         return (first.unwrap_or_default(), String::new());
     } else {
-        "Something went wrong. Show details for the reason."
+        "Something went wrong. See Error details in Settings."
     };
     (plain.into(), raw.into())
 }
@@ -496,7 +496,7 @@ mod tests {
     fn a_long_error_is_cut_to_a_sentence_and_kept_whole() {
         let raw = "could not open the phone: adb failed with a very long message from the platform tools that nobody can act on";
         let (plain, whole) = explain(raw);
-        assert!(plain.len() < 60 && plain.contains("Show details"));
+        assert!(plain.len() < 60 && plain.contains("Error details"));
         assert_eq!(whole, raw);
         let (plain, whole) = explain("error: device 'R58M1234ABC' not found");
         assert!(plain.contains("USB debugging"));

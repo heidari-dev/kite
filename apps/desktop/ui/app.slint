@@ -231,6 +231,9 @@ component Choice inherits Btn {
 }
 
 component Heading inherits Text {
+    // Sits low in its row, so a group keeps some room from the one above.
+    min-height: 26px;
+    vertical-alignment: bottom;
     font-size: 13px * Theme.text-scale;
     font-weight: 700;
     color: Theme.muted;
@@ -250,7 +253,8 @@ component Toggle inherits Rectangle {
     callback toggled(bool);
     callback revealed(length, length);
 
-    min-height: 44px;
+    // Taller when large text wraps the label, so the next row does not draw over it.
+    min-height: max(44px, row.preferred-height);
     accessible-role: AccessibleRole.switch;
     accessible-label: root.text;
     accessible-description: root.subtitle;
@@ -280,7 +284,7 @@ component Toggle inherits Rectangle {
             return reject;
         }
     }
-    HorizontalLayout {
+    row := HorizontalLayout {
         spacing: 12px;
         Rectangle {
             width: 44px;
@@ -588,9 +592,10 @@ export component AppWindow inherits Window {
     property <string> primary-label: root.pair-step == 2 ? "Done"
         : root.pairing ? "Cancel"
         : root.action-pending != "" ? root.action-pending : root.action-label;
-    property <string> wifi-hint: "Turn on Share over WiFi on the phone. Use the same WiFi or hotspot.";
-    out property <bool> show-kite: !root.settings-page && (!root.overflow
-        || content.content-y + 62px + (root.pair-card ? 136px : 190px) > 0px);
+    property <string> wifi-hint: "Same WiFi as the phone, with Share over WiFi on.";
+    // The kite pauses once it is scrolled out of sight.
+    out property <bool> show-kite: !root.settings-page
+        && content.content-y + 62px + (root.pair-card ? 136px : 190px) > 0px;
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
@@ -608,11 +613,13 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The Flickable already scrolls a focused control into view, flush with the edge; this keeps
+    // 8px around it so the focus ring shows.
     function reveal(y: length, h: length) {
-        if root.overflow {
-            if y < 0px {
+        if content.interactive {
+            if y < 8px {
                 content.content-y = min(0px, content.content-y - y + 8px);
-            } else if y + h > content.height {
+            } else if y + h + 8px > content.height {
                 content.content-y = max(content.height - content.content-height,
                     content.content-y + content.height - y - h - 8px);
             }
@@ -629,8 +636,9 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         content-width: self.width;
-        content-height: root.overflow ? max(self.height, body.preferred-height) : self.height;
-        interactive: root.overflow;
+        // A page taller than the window scrolls: large text, a long error or WiFi settings.
+        content-height: max(self.height, body.preferred-height);
+        interactive: self.content-height > self.height;
 
         body := VerticalLayout {
             width: content.width;
@@ -902,139 +910,145 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.settings-page && !root.show-details: VerticalLayout {
-                spacing: 5px;
-                Heading { text: "Transport"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Choice {
-                        text: "USB";
-                        selected: !root.wifi;
-                        enabled: !root.locked;
-                        clicked => { root.set-wifi(false); }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    Choice {
-                        text: "WiFi";
-                        selected: root.wifi;
-                        enabled: !root.locked;
-                        clicked => { root.set-wifi(true); }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                }
-                if !root.wifi && root.phones.length > 0: ComboBox {
-                    min-height: 40px;
-                    min-width: 0px;
-                    model: root.phones;
-                    current-index: root.phone-index;
-                    enabled: !root.locked;
-                    selected => { root.select-phone(self.current-index); }
-                    accessible-label: "USB phone";
-                }
-                if !root.wifi && root.phones.length == 0: Note { text: root.phones-note; }
-                if root.wifi: Rectangle {
-                    height: 40px;
-                    border-radius: 8px;
-                    border-width: addr.has-focus ? 2px : 1px;
-                    border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
-                    background: Theme.surface;
+            // The window measures this list at the width its text would like, not the width it
+            // gets, which is short when large text wraps; its own measure is right.
+            if root.settings-page && !root.show-details: Rectangle {
+                min-height: list.preferred-height;
+                list := VerticalLayout {
+                    spacing: 5px;
+                    Heading { text: "Transport"; }
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        addr := TextInput {
-                            min-width: 0px;
-                            text: root.wifi-addr;
-                            font-size: 15px * Theme.text-scale;
-                            color: Theme.text;
-                            single-line: true;
-                            vertical-alignment: center;
+                        spacing: 6px;
+                        Choice {
+                            text: "USB";
+                            selected: !root.wifi;
                             enabled: !root.locked;
-                            accessible-label: "Phone IP address";
-                            accessible-description: root.wifi-error != "" ? root.wifi-error
-                                : "Leave blank for automatic discovery. " + root.wifi-hint;
-                            changed has-focus => {
-                                if self.has-focus { root.reveal(self.absolute-position.y, self.height); }
+                            clicked => { root.set-wifi(false); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        Choice {
+                            text: "WiFi";
+                            selected: root.wifi;
+                            enabled: !root.locked;
+                            clicked => { root.set-wifi(true); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    if !root.wifi && root.phones.length > 0: ComboBox {
+                        min-height: 40px;
+                        min-width: 0px;
+                        model: root.phones;
+                        current-index: root.phone-index;
+                        enabled: !root.locked;
+                        selected => { root.select-phone(self.current-index); }
+                        accessible-label: "USB phone";
+                    }
+                    if !root.wifi && root.phones.length == 0: Note { text: root.phones-note; }
+                    if root.wifi: Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        border-width: addr.has-focus ? 2px : 1px;
+                        border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            addr := TextInput {
+                                min-width: 0px;
+                                text: root.wifi-addr;
+                                font-size: 15px * Theme.text-scale;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                                enabled: !root.locked;
+                                accessible-label: "Phone IP address";
+                                accessible-description: root.wifi-error != "" ? root.wifi-error
+                                    : "Leave blank for automatic discovery. " + root.wifi-hint;
+                                changed has-focus => {
+                                    if self.has-focus { root.reveal(self.absolute-position.y, self.height); }
+                                }
+                                edited => { root.set-wifi-addr(self.text); }
                             }
-                            edited => { root.set-wifi-addr(self.text); }
+                        }
+                        if addr.text == "": Note {
+                            x: 12px;
+                            text: "Auto";
+                            vertical-alignment: center;
+                            height: parent.height;
+                            accessible-role: AccessibleRole.none;
                         }
                     }
-                    if addr.text == "": Note {
-                        x: 12px;
-                        text: "Auto";
-                        vertical-alignment: center;
-                        height: parent.height;
-                        accessible-role: AccessibleRole.none;
+                    if root.wifi: Note {
+                        text: root.wifi-error != "" ? root.wifi-error : root.wifi-hint;
                     }
-                }
-                if root.wifi: Note {
-                    text: root.wifi-error != "" ? root.wifi-error : root.wifi-hint;
-                }
 
-                Heading { text: "Mode"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Choice {
-                        text: "Full";
-                        selected: root.mode == 0;
-                        enabled: !root.locked;
-                        clicked => { root.set-mode(0); }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    Choice {
-                        text: "Proxy only";
-                        selected: root.mode == 1;
-                        enabled: !root.locked;
-                        clicked => { root.set-mode(1); }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                }
-                Toggle {
-                    text: "Kill switch";
-                    subtitle: "Block traffic if phone drops";
-                    checked: root.kill-switch;
-                    enabled: root.mode == 0 && !root.locked;
-                    toggled(on) => { root.set-kill-switch(on); }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
-                Toggle {
-                    text: "Auto-connect on USB plug-in";
-                    checked: root.auto-connect;
-                    toggled(on) => { root.set-auto-connect(on); }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
-                Toggle {
-                    text: "Allow paired phone to start connect";
-                    subtitle: "Only when plugged in by USB";
-                    checked: root.allow-phone-connect;
-                    toggled(on) => { root.set-allow-phone-connect(on); }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Btn {
-                        text: "+ Pair another phone";
-                        enabled: root.pair-enabled;
-                        clicked => {
-                            content.content-y = 0px;
-                            root.settings-page = false;
-                            root.pair-start();
+                    Heading { text: "Mode"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Choice {
+                            text: "Full";
+                            selected: root.mode == 0;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(0); }
+                            revealed(y, h) => { root.reveal(y, h); }
                         }
+                        Choice {
+                            text: "Proxy only";
+                            selected: root.mode == 1;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(1); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    Toggle {
+                        text: "Kill switch";
+                        subtitle: "Block traffic if phone drops";
+                        checked: root.kill-switch;
+                        enabled: root.mode == 0 && !root.locked;
+                        toggled(on) => { root.set-kill-switch(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
-                    if root.details != "": Btn {
-                        text: "Error details";
-                        clicked => { content.content-y = 0px; root.show-details = true; }
+                    Toggle {
+                        text: "Auto-connect on USB plug-in";
+                        checked: root.auto-connect;
+                        toggled(on) => { root.set-auto-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
+                        text: "Allow paired phone to start connect";
+                        subtitle: "Only when plugged in by USB";
+                        checked: root.allow-phone-connect;
+                        toggled(on) => { root.set-allow-phone-connect(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Btn {
+                            text: "+ Pair another phone";
+                            enabled: root.pair-enabled;
+                            clicked => {
+                                content.content-y = 0px;
+                                root.settings-page = false;
+                                root.pair-start();
+                            }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        if root.details != "": Btn {
+                            text: "Error details";
+                            clicked => { content.content-y = 0px; root.show-details = true; }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
                     }
                 }
             }
-            if root.settings-page && root.show-details: Rectangle { vertical-stretch: 1; }
             if root.settings-page && root.show-details: VerticalLayout {
                 spacing: 8px;
+                vertical-stretch: 1;
                 Heading { text: "Error details"; }
                 Rectangle {
                     min-height: 150px;
+                    vertical-stretch: 1;
                     border-radius: 8px;
                     background: Theme.surface;
                     VerticalLayout {
@@ -1042,7 +1056,7 @@ export component AppWindow inherits Window {
                         raw := TextInput {
                             read-only: true;
                             text: root.details;
-                            wrap: char-wrap;
+                            wrap: word-wrap;
                             font-size: 13px * Theme.text-scale;
                             color: Theme.text;
                             accessible-label: "Error details";
