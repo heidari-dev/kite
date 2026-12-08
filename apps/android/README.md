@@ -43,36 +43,49 @@ upgrading the plugin.
 
 ## Try it
 
-Install the APK and open Kite. For USB, enable USB debugging in Android's
-Developer options, connect with a USB data cable, and approve Android's debugging prompt for
-your computer. **USB setup** in Kite shows these steps.
+Install the APK, open Kite and tap the kite to start sharing; tap it again to stop. For USB, turn
+on USB debugging in Android's Developer options, plug in a USB data cable and approve Android's
+debugging prompt for your computer. The steps under the kite tick themselves as you go.
 
-On the phone, tap **Add computer** under **Computers** to open pairing for two minutes. Choose
-**Pair a phone** in Kite on the computer or run `kite pair --usb`. Compare the fingerprints on
-both devices, tap **Allow** on the phone if they match, then enter the code on the computer.
-Connect from Kite on the computer or run:
+While no computer is paired, pairing is open. On the computer, click **Pair a phone** in Kite. It
+shows a 6-digit code; type it into the six boxes on the phone. A match shows a green tick and
+"Now click Done on your computer". The phone keeps the computer only once you click **Done** there,
+and only then says Paired. A wrong code costs one of three tries; Cancel, or the code's two
+minutes running out, ends the attempt.
+
+To pair another computer, tap **+ Add computer** under **Computers**; pairing stays open for two
+minutes. With a computer already on the cable, the new one joins over WiFi, and the phone offers
+**Share over WiFi**. Remove a computer under **Computers** to require pairing again.
+
+Computers connect from Kite on the computer, or with:
 
 ```
 kite connect --usb
 ```
 
-The phone shows how many computers are connected. Tap **Stop sharing** to disconnect them.
-Previously paired computers can reconnect after sharing starts again. Remove a computer from
-**Computers** to require pairing again.
+When a paired computer is on the cable but not connected, the phone shows **Connect**, which asks
+that computer to connect. The phone never starts a connection over WiFi, and a Disconnect on the
+computer stops these requests until the computer connects again.
 
-Share over WiFi (off by default) also makes the relay listen on TCP port 47810 of the phone's
-WiFi, hotspot and ethernet addresses, and announce `_kite._tcp` while it does. It never listens on
-mobile data or a VPN interface, and the screen shows the addresses it listens on. Computers still
-need to be paired, and a stranger on the network is dropped after the handshake unless pairing is
-open.
+`kite pair --usb` still works the older way: the phone asks "Allow this computer?" with the
+computer's fingerprint, then shows a code to type on the computer.
+
+Share over WiFi (Settings, off by default) also makes the relay listen on TCP port 47810 of the
+phone's WiFi, hotspot and ethernet addresses, and announce `_kite._tcp` while it does. It never
+listens on mobile data or a VPN interface, and Settings shows the addresses it listens on. Computers
+still need to be paired, and a stranger on the network is dropped after the handshake unless
+pairing is open.
 
 The relay's private key is stored in the app's no-backup directory, encrypted with an AES key that
 stays in Android Keystore; the paired computers' public keys are stored next to it.
 
 ## The screen
 
-The screen shows sharing status, live speed while connected, and a Computers section for pairing
-and removal. Start and Stop use the same bottom button.
+The kite is the power button. Under it: what sharing is doing, live speed while connected, three
+setup steps while no computer is connected, the pairing card while a computer pairs, and
+**Computers**. A bar at the bottom holds the one other action when there is one: Connect, Cancel or
+Try again. The gear opens Settings: Share over WiFi, battery and notification settings, Developer
+options, and diagnostics after an error. The pairing card sets `FLAG_SECURE` while it shows.
 The kite follows [docs/design/motion.md](../../docs/design/motion.md): each layer is a vector
 drawable in its own `ImageView` (`res/layout/view_kite.xml`), moved with property animators, and
 the numbers live in `KiteMotion.kt`. It rests while sharing is off, leans back and wobbles while it
@@ -84,18 +97,20 @@ states instead of moving. Light and dark follow the system.
 
 To check first run on a test phone:
 
-1. With a fresh install, check that **Start sharing** is the only primary action. Start sharing and check
-   that **USB setup** explains USB debugging, the data cable and Android's trust prompt.
-2. Try pairing before tapping **Add computer**. Kite should show no approval prompt. Open
-   pairing and try again. Deny the request and verify that no code appears. Retry, compare the
-   fingerprints, allow the request and complete pairing with the displayed code.
-3. Connect and check the connected count. Stop and start sharing, then reconnect from the same
-   computer without pairing again. Check that the **Share over WiFi** setting persists.
+1. With a fresh install, check that step 1 says to tap the kite and that tapping it starts sharing.
+   Plug in with USB debugging off, then on, and check that step 2 ticks itself.
+2. Click **Pair a phone** on the computer. Type a wrong code once, then the right one. Check that the
+   phone shows "Now click Done on your computer" and not Paired, then click Done and check that the
+   computer appears under **Computers**. Repeat with Cancel on the computer instead of Done and check
+   that the phone says pairing ended.
+3. Connect and check the connected count. Stop and start sharing with the kite, then reconnect from
+   the same computer without pairing again. Check that **Share over WiFi** persists.
 
 ## Screenshots
 
 The `Android screens` workflow (push to main, or run it by hand) boots an emulator, installs the debug
-APK and saves screenshots of the main screen in light and dark: stopped, waiting for a computer and
-pairing open. They are the `android-screens` artifact of the run. `scripts/android-screens.sh` does
+APK and saves screenshots in light and dark: not sharing, waiting for a computer, plugged in and
+Settings, plus waiting with large text. A pairing needs a computer, so the pairing card is not among
+them. They are the `android-screens` artifact of the run. `scripts/android-screens.sh` does
 the driving. Screenshots show a secure window black, so the script starts a debuggable build with
-`--ez screenshots true`, which skips `FLAG_SECURE`; release builds never do.
+`--ez screenshots true`, which skips `FLAG_SECURE` on the pairing card; release builds never do.
