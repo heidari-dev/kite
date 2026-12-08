@@ -45,8 +45,12 @@ Pairing tells each side which device to trust. On packaged Linux it needs admini
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
 2. In Kite on the phone, open **Computers** and tap **Add computer**. Pairing stays open for two minutes.
-3. Choose USB in the desktop app and click **Pair**. If it asks you to use a terminal, click
-   **Copy pairing command** and run the copied command. For terminal-only pairing, run:
+3. Choose USB in the desktop app and click **Pair**. The window shows a 6-digit code: enter it in
+   Kite on the phone. When the phone shows Paired, click **Done** on the computer, or **Cancel** if
+   it does not; the computer trusts the phone only after Done.
+
+   If the app asks you to use a terminal, click **Copy pairing command** and run the copied
+   command, then go on with step 4. For terminal-only pairing, run:
 
    ```
    sudo kite pair --usb
