@@ -291,7 +291,7 @@ impl Kite {
             altitude: Tween::at(0.0),
             wobble: Loop::new(6.0, 700.0),
             sway_rig: Loop::new(1.6, 4800.0),
-            sway_rock: Loop::new(3.5, 3700.0),
+            sway_rock: Loop::new(3.5, 4800.0),
             flutter: Loop::new(10.0, 1400.0),
             rate: 1.0,
             dropped: 0.0,
@@ -532,7 +532,7 @@ impl Kite {
 
     fn loops(&mut self, pose_ms: f32) {
         self.sway_rig.start(pose_ms);
-        // Start the faster roll after the larger rig begins to sway.
+        // A one-eighth cycle behind the rig.
         self.sway_rock.start(pose_ms + 600.0);
         self.flutter.start(pose_ms);
     }
@@ -620,14 +620,15 @@ impl Kite {
 
     fn fail(&mut self, from: Show) {
         if matches!(from, Show::Connecting | Show::Connected) {
-            self.move_pose(REST, 480.0, OUT);
-            self.altitude.to(0.0, 0.0, 480.0, OUT);
-            self.loops_leave();
-            self.taut.to(0.0, 0.0, 160.0, OUT);
-            self.slack.to(0.0, 0.0, 160.0, OUT);
-            self.snapped.to(1.0, 260.0, 120.0, OUT);
-            self.badge.to(1.0, 360.0, 160.0, OUT);
-            self.badge_scale.to(1.0, 360.0, 160.0, OUT);
+            // The same fall, then the string snaps and the badge arrives as the kite lands.
+            self.fall();
+            self.altitude.to(0.0, 180.0, 720.0, SINE);
+            self.taut.to(0.0, 300.0, 250.0, OUT);
+            self.slack
+                .go(&[leg(300.0, 250.0, 1.0, OUT), leg(250.0, 120.0, 0.0, OUT)]);
+            self.snapped.to(1.0, 800.0, 120.0, OUT);
+            self.badge.to(1.0, 750.0, 160.0, OUT);
+            self.badge_scale.to(1.0, 750.0, 160.0, OUT);
         } else {
             // At rest only the last two steps run; from a fall already on its way they keep
             // their place in it.
@@ -827,12 +828,14 @@ mod tests {
         k.show(Show::Connected);
         run(&mut k, 1000.0);
         k.show(Show::Error);
-        let early = run(&mut k, 240.0);
+        let early = run(&mut k, 400.0);
         assert!(early.snapped < 0.5 && early.badge < 0.1);
         let late = run(&mut k, 700.0);
         assert!(late.snapped > 0.99 && late.badge > 0.99 && late.slack < 0.01);
         assert!(near(late.points[3], (20.0, 50.0)));
         assert_eq!(late.badge_scale, 1.0);
+        assert_eq!(late.altitude, 0.0);
+        assert!(!k.animating());
     }
 
     #[test]
