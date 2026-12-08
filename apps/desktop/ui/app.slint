@@ -305,6 +305,8 @@ component Toggle inherits Rectangle {
                 x: root.checked ? 24px : 4px;
                 border-radius: 8px;
                 background: root.checked ? Theme.on-primary : Theme.line;
+                // Moves with the track's colour, not ahead of it.
+                animate x, background { duration: Theme.reduced-motion ? 0ms : 140ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
             }
         }
         VerticalLayout {
