@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get install -y --no-install-recommends libfontconfig1-dev squashfs-tools
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev squashfs-tools
       - run: cargo build --release --locked -p kite-cli -p kite-desktop
       - name: Build the packages and the command line tarball
         env:

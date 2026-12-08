@@ -55,7 +55,9 @@ jobs:
         with:
           persist-credentials: false
       # Slint finds system fonts through fontconfig.
-      - run: sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The Windows-only code (kite-win, the pipe, TUN mode) is not built on Linux.
@@ -87,7 +89,9 @@ jobs:
         with:
           persist-credentials: false
       - if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev
       - if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace
 
@@ -158,7 +162,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: command -v dig capsh || sudo apt-get install -y --no-install-recommends bind9-dnsutils libcap2-bin
+      - run: command -v dig capsh || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bind9-dnsutils libcap2-bin; }
       # The second VPN in the test: WireGuard by wg-quick, with an nftables kill switch.
       - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends wireguard-tools nftables dnsmasq-base systemd-resolved polkitd
       - run: cargo build --release -p kite-cli
@@ -293,7 +297,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get install -y --no-install-recommends libfontconfig1-dev squashfs-tools desktop-file-utils shellcheck
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev squashfs-tools desktop-file-utils shellcheck
       - run: shellcheck scripts/*.sh packaging/linux/deb/* packaging/linux/appimage/AppRun
       - run: desktop-file-validate packaging/linux/kite.desktop packaging/linux/kite-autostart.desktop
       - run: cargo build --release --locked -p kite-cli -p kite-desktop

@@ -45,7 +45,7 @@ jobs:
           load: true
           tags: kite:test
       - run: docker image ls kite:test
-      - run: command -v dig || sudo apt-get install -y --no-install-recommends bind9-dnsutils
+      - run: command -v dig || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bind9-dnsutils; }
       - run: cargo build --release --locked -p kite-relay --example relay-dev
       - name: Pairing, proxy mode and TUN mode in containers
         run: bash scripts/container-test.sh kite:test target/release/examples/relay-dev
