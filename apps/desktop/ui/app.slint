@@ -784,7 +784,7 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
                 spacing: 6px;
                 Note {
-                    text: "When Kite on your phone shows Paired, click Done. If it does not, click Cancel.";
+                    text: "When Kite on your phone says Code accepted, click Done. If it does not, click Cancel.";
                     horizontal-alignment: center;
                 }
                 Note {
@@ -794,7 +794,7 @@ export component AppWindow inherits Window {
                 Btn {
                     text: "Done";
                     primary: true;
-                    description: "My phone shows Paired";
+                    description: "My phone says Code accepted";
                     enabled: !root.pair-canceling && !root.pair-pending;
                     clicked => { root.pair-confirm(); }
                     revealed(y, h) => { root.reveal(y, h); }
@@ -865,7 +865,8 @@ export component AppWindow inherits Window {
                 Btn {
                     min-height: 48px;
                     horizontal-stretch: 1;
-                    primary: true;
+                    // Cancel steps back while the Done button above is the one to press.
+                    primary: root.pair-phone-fingerprint == "";
                     property <int> pairing-step: root.pair-step;
                     changed pairing-step => {
                         if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {

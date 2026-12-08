@@ -862,7 +862,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             if recovery {
                 "Pair again"
             } else if v.paired == 0 && card.action == Action::Connect {
-                "Pair"
+                "Pair a phone"
             } else {
                 card.label
             }

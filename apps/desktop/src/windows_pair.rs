@@ -618,7 +618,7 @@ async fn exchange(
         return Ok(None);
     }
     // Whatever answered the dial can claim the phone accepted, so only the person at this
-    // computer, who sees the phone show Paired, may have the phone stored.
+    // computer, who sees the phone say Code accepted, may have the phone stored.
     let mut clicked = [0];
     let done = tokio::time::timeout_at(deadline, pipe.read_exact(&mut clicked)).await;
     if !matches!(done, Ok(Ok(_))) || clicked[0] != DONE {

@@ -142,7 +142,7 @@ pub enum Cmd {
     },
     #[cfg(not(windows))]
     PairCancel,
-    /// Done: the phone shows Paired.
+    /// Done: the phone says the code was accepted.
     #[cfg(not(windows))]
     PairConfirm,
     /// The window opened: ask for everything now.
@@ -188,7 +188,8 @@ pub enum Pair {
         attempt: kite_ipc::DisplayPairing,
     },
     /// The phone accepted the code. Nothing is stored until the user clicks Done, which they
-    /// should only do once the phone shows Paired: whatever answered the dial can claim a match.
+    /// should only do once the phone says Code accepted: whatever answered the dial can claim a
+    /// match.
     /// The fingerprint is the phone's.
     #[cfg(not(windows))]
     Confirm {
