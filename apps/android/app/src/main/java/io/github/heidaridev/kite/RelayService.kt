@@ -27,6 +27,8 @@ import java.util.concurrent.Executors
 class RelayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var running: Relay? = null
     private var shown = ""
     private var previous: Stats? = null
     private var previousAt = 0L
@@ -57,32 +59,33 @@ class RelayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        serving = true
+        if (active === this) return START_NOT_STICKY
+        active = this
         error = null
         try {
             startInForeground()
+            hold()
         } catch (e: RuntimeException) {
             // Android 12+ refuses a start from the background, and 14+ a missing type permission.
             fail(e)
             return START_NOT_STICKY
         }
-        hold()
         handler.removeCallbacks(tick)
         handler.post(tick)
         val context = applicationContext
         worker.execute {
-            if (relay != null) return@execute
+            if (active !== this) return@execute
             try {
                 val key = Store.privateKey(context)
                 val peers = Store.peers(context)
-                try {
-                    relay = Relay.start(SOCKET_NAME, key, peers)
+                val started = try {
+                    Relay.start(SOCKET_NAME, key, peers)
                 } finally {
                     key.fill(0)
                 }
                 paired = peers
-                error = null
-                WifiShare.sync(context, relay)
+                running = started
+                if (active === this) WifiShare.sync(context, started)
             } catch (e: Exception) {
                 fail(e)
             } catch (e: LinkageError) {
@@ -93,17 +96,18 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
-        serving = false
+        if (active === this) active = null
         handler.removeCallbacks(tick)
         release()
         val context = applicationContext
         worker.execute {
-            guarded { save(context) }
-            val running = relay
-            relay = null
-            // The listeners go with the relay; this also ends the announcement.
+            val stopped = running
+            running = null
+            if (stopped != null) {
+                guarded { save(context, stopped) }
+                stopped.close()
+            }
             WifiShare.sync(context, null)
-            running?.close()
         }
         super.onDestroy()
     }
@@ -135,8 +139,12 @@ class RelayService : Service() {
     }
 
     private fun fail(e: Throwable) {
-        error = e.message ?: e.javaClass.simpleName
-        stopSelf()
+        handler.post {
+            if (active === this) {
+                error = e.message ?: e.javaClass.simpleName
+                stopSelf()
+            }
+        }
     }
 
     /**
@@ -145,7 +153,7 @@ class RelayService : Service() {
      */
     private fun update(): Long {
         val stats = try {
-            relay?.stats()
+            running?.stats()
         } catch (e: IllegalStateException) {
             null // stopped between the check and the call
         }
@@ -238,17 +246,16 @@ class RelayService : Service() {
         private val worker = Executors.newSingleThreadExecutor()
 
         @Volatile
-        var relay: Relay? = null
-            private set
+        private var active: RelayService? = null
+
+        val relay: Relay? get() = active?.running
 
         @Volatile
         var error: String? = null
             private set
 
         /** The service was started and has not been destroyed; the relay may still be starting. */
-        @Volatile
-        var serving = false
-            private set
+        val serving: Boolean get() = active != null
 
         /** The paired computers' keys as last known and written; the relay's list while it runs. */
         @Volatile
@@ -283,7 +290,7 @@ class RelayService : Service() {
                     val running = relay
                     if (running != null) {
                         running.removePeer(key)
-                        save(app)
+                        save(app, running)
                     } else {
                         val rest = Store.peers(app).filterNot { it.contentEquals(key) }
                         Store.savePeers(app, rest)
@@ -305,8 +312,8 @@ class RelayService : Service() {
             }
         }
 
-        private fun save(context: Context) {
-            val peers = relay?.peers() ?: return
+        private fun save(context: Context, running: Relay? = relay) {
+            val peers = running?.peers() ?: return
             val saved = paired
             if (peers.size == saved.size && peers.zip(saved).all { (a, b) -> a.contentEquals(b) }) return
             Store.savePeers(context, peers)
