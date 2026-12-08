@@ -379,20 +379,19 @@ kite auto-connect [on|off]
 ```
 
 With `on`, the daemon connects by itself when a phone is plugged in by USB, so the steps are plug
-in, tap Start sharing, done. It repeats the last USB connection that came up: the mode (all traffic
-or proxy), the kill switch and the phone. Until there has been one, it does nothing. It is off
-until you turn it on, and the daemon keeps the choice across restarts. Without an argument the
-command shows the setting. The desktop app has the same switch.
+in, start sharing on the phone (tap the kite on Android), done. It repeats the last USB connection
+that came up: the mode (all traffic or proxy), the kill switch and the phone. Until there has been
+one, it does nothing. It is off until you turn it on, and the daemon keeps the choice across
+restarts. Without an argument the command shows the setting. The desktop app has the same switch.
 
 The daemon looks every 5 seconds, and only while the setting is on and no tunnel is up or
 reconnecting. If the remembered phone is plugged in (or, when it is not, exactly one phone is), it
 tries to connect. If that fails, for example because the phone app is not sharing yet, it tries
 again, a little less often after each failure (every 5 s at first, at most every 20 s), so you can
-tap Start sharing after plugging in. If the phone has not answered after six tries, about a minute
-and a half, Kite stops trying until the phone is unplugged and plugged in again, as after
-Disconnect. With several phones and none of them the
-remembered one, it does nothing. Pairing is unchanged: a phone that is not paired is refused as
-before.
+start sharing on the phone after plugging in. If the phone has not answered after six tries, about a
+minute and a half, Kite stops trying until the phone is unplugged and plugged in again, as after
+Disconnect. With several phones and none of them the remembered one, it does nothing. Pairing is
+unchanged: a phone that is not paired is refused as before.
 
 When you press Disconnect while the phone stays plugged in, the daemon does not connect again until
 the phone has been unplugged and plugged in again. USB only: there is no automatic connection over

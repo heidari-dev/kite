@@ -5,8 +5,8 @@ and say what the Kite window or `kite status` printed. Leave out pairing codes.
 
 ## Before anything else
 
-1. Is Kite open on the phone, with **Start sharing** pressed? On an iPhone, Kite must also be the app
-   on the screen.
+1. Is Kite open and sharing on the phone? On Android, tap the kite; on an iPhone, tap **Start sharing**
+   and keep Kite the app on the screen.
 2. Is the phone's screen allowed to stay on, and is Kite exempt from battery limits? Android stops
    background apps with the screen off.
 3. Restart the connection: Disconnect, then Connect.
@@ -31,7 +31,8 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 **A USB media device is listed without ADB.** If it is your phone, turn on USB debugging.
 Kite needs a data connection over USB before it can check whether the phone is ready.
 
-**The Kite app is not listening.** Open Kite on the phone and tap Start sharing.
+**The Kite app is not listening.** Open Kite on the phone and start sharing: tap the kite on Android,
+**Start sharing** on an iPhone.
 
 **Over WiFi: nothing is found.**
 - Switch on **Share over WiFi** in the Android app. The iPhone app needs no switch.
