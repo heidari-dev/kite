@@ -374,7 +374,8 @@ component Sky inherits Rectangle {
         property <float> travel: 0.32 * root.f.altitude;
         y: root.height * (0.68 + self.travel);
         width: root.width;
-        height: root.height * 0.34;
+        // From the width: a path keeps its aspect ratio, so a lower sky would leave gaps at the sides.
+        height: self.width * 64 / 360;
         opacity: root.f.art;
         visible: root.f.altitude < 1;
 
@@ -398,6 +399,9 @@ component Sky inherits Rectangle {
     Path {
         width: root.width;
         height: root.height;
+        // In pixels: without a viewbox the path is stretched to fill the sky, corner to corner.
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
         stroke: Theme.kite-ink;
         stroke-width: 2px;
         stroke-line-cap: round;
