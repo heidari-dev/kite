@@ -316,11 +316,15 @@ mod tests {
             verify_reader(&writer, pid, &image).unwrap();
             assert!(verify_reader(&writer, 0, &image).is_err());
             assert!(verify_reader(&writer, pid, Path::new("other.exe")).is_err());
-            assert!(reader.write_all(b"x").await.is_err());
             writer.write_all(b"123456").await.unwrap();
             let mut code = [0; 6];
             reader.read_exact(&mut code).await.unwrap();
             assert_eq!(&code, b"123456");
+            // The window's one byte back: the Done click.
+            reader.write_all(b"\x07").await.unwrap();
+            let mut done = [0];
+            writer.read_exact(&mut done).await.unwrap();
+            assert_eq!(done, [7]);
             reader.disconnect().unwrap();
             // An overlapped write can return before the disconnect is delivered.
             while writer.write_all(b".").await.is_ok() {
