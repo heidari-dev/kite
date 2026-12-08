@@ -23,9 +23,9 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
   to do.
 - Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its
   own user to pair. When authorized, the window shows a six-digit code: type it in Kite on your
-  phone. When the phone shows Paired, click **Done** on the computer. The computer trusts the phone
-  only after that click, so click Cancel if the phone does not show Paired. Older phones show a
-  code to enter on the computer instead.
+  phone. When the phone says Code accepted, click **Done** on the computer; the phone then shows
+  Paired. The computer trusts the phone only after that click, so click Cancel if the phone does
+  not accept the code. Older phones show a code to enter on the computer instead.
   If the daemon refuses pairing, click **Copy pairing command** and run it in a terminal with sudo
   access. After pairing succeeds, return to the app and click **Connect**.
 - The phone is reached by USB or over WiFi. For WiFi, Share over WiFi must be on in the phone app and
@@ -47,10 +47,11 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the service is not
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
-administrator. Open Kite on the phone, then choose Pair on the computer and approve Windows
-consent. With Android, enter the code shown in the main Kite window on the phone, then click
-**Done** once the phone shows Paired. For WiFi, open pairing on Android before requesting a code.
-If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
+administrator. Open Kite on the phone, then click **Pair a phone** on the computer and approve
+Windows consent. With Android, enter the code shown in the main Kite window on the phone, then click
+**Done** once the phone says Code accepted. For WiFi, open pairing on Android before requesting a
+code. If a connection is active, click Disconnect before pairing. The settings file is
+`%APPDATA%\kite\desktop.json`.
 
 While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is
 plugged in by USB with USB debugging allowed. It uses the mode and kill switch of the last

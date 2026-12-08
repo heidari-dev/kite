@@ -95,8 +95,8 @@ pub enum Request {
     PairDisplayWait {
         attempt: u64,
     },
-    /// The user's answer for `attempt`: `allow` (Done, once the phone shows Paired) stores the
-    /// phone and is refused before `PairDisplayWait` succeeded; false cancels.
+    /// The user's answer for `attempt`: `allow` (Done, once the phone says Code accepted) stores
+    /// the phone and is refused before `PairDisplayWait` succeeded; false cancels.
     PairDisplayAnswer {
         attempt: u64,
         allow: bool,

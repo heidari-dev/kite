@@ -25,8 +25,9 @@
 //! ([`PairAttempt::phone_accepted`], then [`PairAttempt::confirm_display_with_io`]); it sends `OK`,
 //! the phone answers `OK` and stores the computer, and the computer stores the phone. The computer
 //! cannot check the code itself here: whatever answered its dial can work the code out and report
-//! a match, so the click, made once the phone shows Paired, is what ties the key to the user's
-//! phone. The computer waits the whole [`CODE_LIFETIME`] for the phone, not one protocol step.
+//! a match, so the click, made once the phone says Code accepted, is what ties the key to the
+//! user's phone. The computer waits the whole [`CODE_LIFETIME`] for the phone, not one protocol
+//! step.
 
 use crate::noise::{self, Purpose, Session, StaticKey, KEY_LEN};
 use snow::params::HashChoice;
@@ -813,7 +814,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
     /// and returns the phone's key to show as a fingerprint. Nothing is trusted yet: whatever
     /// answered the dial (a rogue host on the LAN, a process on the adb port, an app holding the
     /// phone's socket) can work out the code and report a match at once, so only a person who
-    /// sees the phone show Paired may go on to [`PairAttempt::confirm_display_with_io`].
+    /// sees the phone say Code accepted may go on to [`PairAttempt::confirm_display_with_io`].
     pub async fn phone_accepted(&mut self, deadline: Instant) -> io::Result<[u8; KEY_LEN]> {
         if self.display_id.is_none() || self.accepted {
             return Err(denied("wrong pairing mode"));

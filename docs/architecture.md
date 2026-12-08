@@ -218,10 +218,10 @@ then yamux inside the encrypted frames. After the handshake each side holds the 
 computer the phone has not paired is refused, unless the user has opened pairing in the app. Pairing
 derives a 6-digit code from the handshake. Older phones show it and the user types it on the
 computer. The Android app works the other way: the computer shows the code, the user types it on the
-phone, and once the phone shows Paired the user clicks Done on the computer. Only that click makes the
-computer store the phone, because whatever answered its dial could work out the code and claim a
-match; the phone stores the computer only after the computer's final OK. The computer waits the
-code's whole two minutes for the phone, not one protocol step.
+phone, and once the phone says Code accepted the user clicks Done on the computer. Only that click
+makes the computer store the phone, because whatever answered its dial could work out the code and
+claim a match; the phone stores the computer and shows Paired only after the computer's final OK.
+The computer waits the code's whole two minutes for the phone, not one protocol step.
 Where the code comes from, why a man in the middle cannot match it, and the limits on attempts are in
 [`kite-relay/src/pair.rs`](../crates/kite-relay/src/pair.rs) and the
 [threat model](threat-model.md).
