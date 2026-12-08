@@ -13,6 +13,7 @@
     <color name="kite_ripple">#33000000</color>
     <color name="kite_ripple_outline">#33E4572E</color>
     <color name="kite_success">#93D6B0</color>
+    <color name="kite_step_current">#2F1F1F</color>
     <color name="scene_overcast_top">#202A37</color>
     <color name="scene_overcast_bottom">#354455</color>
     <color name="scene_clear_top">#101F3E</color>
