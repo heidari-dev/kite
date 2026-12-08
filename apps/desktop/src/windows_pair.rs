@@ -1,4 +1,9 @@
 //! Keep Windows consent and service pairing in a headless process.
+//!
+//! The elevated helper talks to the daemon and reports to this window over a private pipe:
+//! this computer's fingerprint, the code, the phone's fingerprint once the phone accepted the
+//! code, and the result. The window sends one byte back, when the user clicks Done; only then
+//! does the helper ask the daemon to store the phone.
 
 use crate::daemon::call;
 use crate::ui::AppWindow;
@@ -25,13 +30,19 @@ const CODE: u8 = 2;
 const COMPLETE: u8 = 3;
 const FAILED: u8 = 4;
 const LEGACY_PHONE: u8 = 5;
+/// The phone accepted the code; its fingerprint follows.
+const ACCEPTED: u8 = 6;
+/// From the window: the user clicked Done.
+const DONE: u8 = 7;
 const FINGERPRINT_LEN: usize = 19;
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+/// The code's lifetime, for the phone and the Done click together, with a margin.
 const ANSWER_WAIT: Duration = Duration::from_secs(125);
 
 enum Update {
     Fingerprint(String),
     Code(String),
+    Accepted(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -97,22 +108,40 @@ fn arguments(transport: &Transport) -> Option<String> {
 
 pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static {
     let active = Rc::new(RefCell::new(None));
+    let done = Rc::new(RefCell::new(None::<oneshot::Sender<()>>));
     let cancel = {
-        let (active, handle) = (active.clone(), ui.as_weak());
+        let (active, done, handle) = (active.clone(), done.clone(), ui.as_weak());
         move || {
+            done.borrow_mut().take();
             let sender: Option<oneshot::Sender<()>> = active.borrow_mut().take();
             if let Some(sender) = sender {
                 let _ = sender.send(());
                 if let Some(ui) = handle.upgrade().filter(|ui| ui.get_pair_elevating()) {
                     ui.set_pair_canceling(true);
-                    ui.set_pair_display_code("".into());
-                    ui.set_pair_display_fingerprint("".into());
+                    clear(&ui);
                     ui.set_pair_elevation_note("Canceling pairing.".into());
                 }
             }
         }
     };
     ui.on_pair_cancel(cancel.clone());
+    {
+        let (done, handle) = (done.clone(), ui.as_weak());
+        ui.on_pair_confirm(move || {
+            let Some(ui) = handle
+                .upgrade()
+                .filter(|ui| ui.get_pair_phone_fingerprint() != "")
+            else {
+                return;
+            };
+            if let Some(sender) = done.borrow_mut().take() {
+                if sender.send(()).is_ok() {
+                    clear(&ui);
+                    ui.set_pair_elevation_note("Finishing pairing.".into());
+                }
+            }
+        });
+    }
 
     let handle = ui.as_weak();
     let commands = cmds.clone();
@@ -151,9 +180,10 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
         };
         let (cancel, canceled) = oneshot::channel();
         active.replace(Some(cancel));
+        let (clicked, confirmed) = oneshot::channel();
+        done.replace(Some(clicked));
         ui.set_pair_elevation_note("Approve the Windows administrator prompt.".into());
-        ui.set_pair_display_code("".into());
-        ui.set_pair_display_fingerprint("".into());
+        clear(&ui);
         ui.set_pair_elevating(true);
         let (handle, cmds) = (ui.as_weak(), commands.clone());
         let started = std::thread::Builder::new()
@@ -161,7 +191,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
             .spawn(move || {
                 let status_ui = handle.clone();
                 let result = runtime().and_then(|rt| {
-                    rt.block_on(receive(&args, canceled, move |update| {
+                    rt.block_on(receive(&args, canceled, confirmed, move |update| {
                         let _ = status_ui.upgrade_in_event_loop(move |ui| {
                             if ui.get_pair_canceling() || !ui.get_pair_elevating() {
                                 return;
@@ -176,6 +206,9 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
                                         "Enter this code in Kite on your phone.".into(),
                                     );
                                     ui.set_pair_display_code(code.into());
+                                }
+                                Update::Accepted(fingerprint) => {
+                                    ui.set_pair_phone_fingerprint(fingerprint.into());
                                 }
                             }
                         });
@@ -209,8 +242,7 @@ fn finish(
     result: io::Result<bool>,
 ) {
     let canceled = ui.get_pair_canceling();
-    ui.set_pair_display_code("".into());
-    ui.set_pair_display_fingerprint("".into());
+    clear(ui);
     ui.set_pair_elevating(false);
     ui.set_pair_canceling(false);
 
@@ -257,6 +289,12 @@ fn finish(
     let _ = cmds.send(cmd);
 }
 
+fn clear(ui: &AppWindow) {
+    ui.set_pair_display_code("".into());
+    ui.set_pair_display_fingerprint("".into());
+    ui.set_pair_phone_fingerprint("".into());
+}
+
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -266,6 +304,7 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
 async fn receive(
     args: &str,
     mut canceled: oneshot::Receiver<()>,
+    done: oneshot::Receiver<()>,
     show: impl FnMut(Update),
 ) -> io::Result<bool> {
     let (nonce, mut listener) = pairing_listener()?;
@@ -300,8 +339,12 @@ async fn receive(
                 };
             }
             process.verify_writer(&listener)?;
-            let outcome = timeout(COMMAND_WAIT + ANSWER_WAIT, read_channel(&mut listener, show))
-                .await.map_err(|_| io::Error::other("Pairing timed out."))??;
+            let (reader, writer) = tokio::io::split(&mut listener);
+            let outcome = timeout(
+                COMMAND_WAIT * 2 + ANSWER_WAIT,
+                read_channel(reader, writer, done, show),
+            )
+            .await.map_err(|_| io::Error::other("Pairing timed out."))??;
             if outcome.is_some() {
                 // The helper keeps the writer open until the result has been read.
                 listener.disconnect()?;
@@ -345,15 +388,34 @@ async fn wait_for_exit(process: &PairingProcess, wait: Duration) -> io::Result<u
     .map_err(|_| io::Error::other("The pairing helper did not exit."))?
 }
 
+/// Reads the helper's reports in order and sends [`DONE`] once `done` fires after the phone
+/// accepted the code.
 async fn read_channel(
     mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    mut done: oneshot::Receiver<()>,
     mut show: impl FnMut(Update),
 ) -> io::Result<Option<Outcome>> {
     let mut fingerprint_seen = false;
     let mut code_seen = false;
+    let mut accepted = false;
+    let mut waiting = true;
+    let mut confirmed = false;
     let mut tag = [0];
     loop {
-        match reader.read(&mut tag).await {
+        let read = tokio::select! {
+            biased;
+            clicked = &mut done, if accepted && waiting => {
+                waiting = false;
+                if clicked.is_ok() {
+                    timeout(Duration::from_secs(1), writer.write_all(&[DONE])).await??;
+                    confirmed = true;
+                }
+                continue;
+            }
+            read = reader.read(&mut tag) => read,
+        };
+        match read {
             Ok(0) => return Ok(None),
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(None),
             Err(error) => return Err(error),
@@ -382,7 +444,18 @@ async fn read_channel(
                 code_seen = true;
                 show(Update::Code(code.to_owned()));
             }
-            COMPLETE if code_seen => return Ok(Some(Outcome::Paired)),
+            ACCEPTED if code_seen && !accepted => {
+                let mut fingerprint = [0; FINGERPRINT_LEN];
+                reader.read_exact(&mut fingerprint).await?;
+                let fingerprint =
+                    std::str::from_utf8(&fingerprint).map_err(|_| invalid_message())?;
+                if !valid_fingerprint(fingerprint) {
+                    return Err(invalid_message());
+                }
+                accepted = true;
+                show(Update::Accepted(fingerprint.to_owned()));
+            }
+            COMPLETE if confirmed => return Ok(Some(Outcome::Paired)),
             FAILED => return Ok(Some(Outcome::Failed)),
             LEGACY_PHONE if fingerprint_seen && !code_seen => return Ok(Some(Outcome::Legacy)),
             _ => return Err(invalid_message()),
@@ -466,7 +539,7 @@ async fn send_frame(mut pipe: impl AsyncWrite + Unpin, frame: &[u8]) -> io::Resu
 }
 
 async fn exchange(
-    mut pipe: impl AsyncWrite + Unpin,
+    mut pipe: impl AsyncRead + AsyncWrite + Unpin,
     request: Request,
 ) -> io::Result<Option<Outcome>> {
     send_frame(&mut pipe, &[HEARTBEAT]).await?;
@@ -517,24 +590,50 @@ async fn exchange(
         deny(socket, pairing.attempt).await;
         return Ok(None);
     }
+    let deadline = tokio::time::Instant::now() + ANSWER_WAIT;
+    let wait = Request::PairDisplayWait {
+        attempt: pairing.attempt,
+    };
+    let accepted = tokio::select! {
+        biased;
+        () = heartbeat(&mut pipe) => {
+            // Closing the wait's connection ends the attempt; deny it in case it already ended.
+            deny(socket, pairing.attempt).await;
+            return Ok(None);
+        }
+        result = call(socket, &wait, ANSWER_WAIT) => result,
+    };
+    let fingerprint = accepted
+        .ok()
+        .and_then(|reply| reply.fingerprint)
+        .filter(|text| valid_fingerprint(text));
+    let Some(fingerprint) = fingerprint else {
+        deny(socket, pairing.attempt).await;
+        return Ok(Some(Outcome::Failed));
+    };
+    let mut frame = [ACCEPTED; FINGERPRINT_LEN + 1];
+    frame[1..].copy_from_slice(fingerprint.as_bytes());
+    if send_frame(&mut pipe, &frame).await.is_err() {
+        deny(socket, pairing.attempt).await;
+        return Ok(None);
+    }
+    // Whatever answered the dial can claim the phone accepted, so only the person at this
+    // computer, who sees the phone show Paired, may have the phone stored.
+    let mut clicked = [0];
+    let done = tokio::time::timeout_at(deadline, pipe.read_exact(&mut clicked)).await;
+    if !matches!(done, Ok(Ok(_))) || clicked[0] != DONE {
+        deny(socket, pairing.attempt).await;
+        return Ok(None);
+    }
     let answer = Request::PairDisplayAnswer {
         attempt: pairing.attempt,
         allow: true,
     };
-    tokio::select! {
-        biased;
-        () = heartbeat(&mut pipe) => {
-            // The daemon watches for the answer connection closing before it stores trust.
-            deny(socket, pairing.attempt).await;
-            Ok(None)
+    match call(socket, &answer, COMMAND_WAIT).await {
+        Ok(reply) if reply.peers.as_ref().is_some_and(|peers| !peers.is_empty()) => {
+            Ok(Some(Outcome::Paired))
         }
-        result = call(socket, &answer, ANSWER_WAIT) => {
-            if result.is_ok_and(|reply| reply.peers.is_some_and(|peers| !peers.is_empty())) {
-                Ok(Some(Outcome::Paired))
-            } else {
-                Ok(Some(Outcome::Failed))
-            }
-        }
+        _ => Ok(Some(Outcome::Failed)),
     }
 }
 
@@ -550,29 +649,52 @@ async fn deny(socket: &Path, attempt: u64) {
 mod tests {
     use super::*;
 
+    /// Runs [`read_channel`] on `data`, with Done clicked when `click` is set. Returns the
+    /// outcome and what the window wrote back.
+    async fn channel(
+        data: &[u8],
+        click: bool,
+        show: impl FnMut(Update),
+    ) -> (io::Result<Option<Outcome>>, Vec<u8>) {
+        let (clicked, done) = oneshot::channel();
+        // Not clicked: the sender stays alive, as while the user looks at the phone.
+        let _unclicked = if click {
+            clicked.send(()).unwrap();
+            None
+        } else {
+            Some(clicked)
+        };
+        let mut sent = Vec::new();
+        let result = read_channel(data, &mut sent, done, show).await;
+        (result, sent)
+    }
+
+    const PAIRED: &[u8] = b"\0\x013F2A 91C0 77D4 0B1E\x02012345\0\x060B1E 77D4 91C0 3F2A\0\x03";
+
     #[tokio::test]
     async fn channel_validates_order_payloads_and_completion() {
         let mut shown = Vec::new();
-        let data = &b"\0\x013F2A 91C0 77D4 0B1E\x02012345\0\x03"[..];
-        let result = read_channel(data, |update| match update {
+        let (result, sent) = channel(PAIRED, true, |update| match update {
             Update::Fingerprint(fingerprint) => shown.push(fingerprint),
             Update::Code(code) => shown.push(code),
+            Update::Accepted(fingerprint) => shown.push(fingerprint),
         })
-        .await
-        .unwrap();
-        assert_eq!(shown, ["3F2A 91C0 77D4 0B1E", "012345"]);
+        .await;
+        assert_eq!(
+            shown,
+            ["3F2A 91C0 77D4 0B1E", "012345", "0B1E 77D4 91C0 3F2A"]
+        );
+        assert_eq!(sent, [DONE]);
+        let result = result.unwrap();
         assert_eq!(result, Some(Outcome::Paired));
         assert!(pairing_result(PAIRED_EXIT_CODE, result).unwrap());
         assert!(pairing_result(PAIRED_EXIT_CODE, None).is_err());
-        let legacy = read_channel(&b"\x013F2A 91C0 77D4 0B1E\x05"[..], |_| {})
-            .await
-            .unwrap();
-        assert_eq!(legacy, Some(Outcome::Legacy));
-        assert_eq!(
-            read_channel(&b"\x04"[..], |_| {}).await.unwrap(),
-            Some(Outcome::Failed)
-        );
-        assert_eq!(read_channel(&b"\0"[..], |_| {}).await.unwrap(), None);
+        let (legacy, _) = channel(b"\x013F2A 91C0 77D4 0B1E\x05", false, |_| {}).await;
+        assert_eq!(legacy.unwrap(), Some(Outcome::Legacy));
+        let (failed, _) = channel(b"\x04", false, |_| {}).await;
+        assert_eq!(failed.unwrap(), Some(Outcome::Failed));
+        let (closed, _) = channel(b"\0", false, |_| {}).await;
+        assert_eq!(closed.unwrap(), None);
         for malformed in [
             &b"\x02012345"[..],
             &b"\x013F2A_91C0 77D4 0B1E"[..],
@@ -580,9 +702,19 @@ mod tests {
             &b"\x013F2A 91C0 77D4 0B1E\x02012345\x02123456"[..],
             &b"\x013F2A 91C0 77D4 0B1E\x02012"[..],
             &b"\x013F2A 91C0 77D4 0B1E\x03"[..],
+            &b"\x013F2A 91C0 77D4 0B1E\x02012345\x03"[..],
+            &b"\x013F2A 91C0 77D4 0B1E\x060B1E 77D4 91C0 3F2A"[..],
         ] {
-            assert!(read_channel(malformed, |_| {}).await.is_err());
+            assert!(channel(malformed, false, |_| {}).await.0.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn without_done_the_window_sends_nothing_and_accepts_no_success() {
+        // The helper must not claim success unless the window sent Done.
+        let (result, sent) = channel(PAIRED, false, |_| {}).await;
+        assert!(result.is_err());
+        assert!(sent.is_empty());
     }
 
     #[test]

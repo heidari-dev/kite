@@ -653,6 +653,12 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         ui.on_pair_cancel(move || {
             let _ = c.send(Cmd::PairCancel);
         });
+        let (c, handle) = (cmds.clone(), ui.as_weak());
+        ui.on_pair_confirm(move || {
+            if let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_pending()) {
+                ui.set_pair_pending(c.send(Cmd::PairConfirm).is_ok());
+            }
+        });
     }
 }
 
@@ -769,7 +775,9 @@ fn render(ui: &AppWindow, tray: &Tray) {
             s.found = None;
         }
         let mut target = None;
-        if (s.open || s.view.paired > 0)
+        // With the window closed only a USB phone is looked for: nothing goes out on the network.
+        let usb = matches!(current, Some(Transport::Usb { .. }));
+        if (s.open || (s.view.paired > 0 && usb))
             && s.view.can_pair()
             && s.action_pending.is_none()
             && matches!(s.view.pair, Pair::Idle | Pair::Failed(_))
@@ -908,7 +916,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Pair::Failed(why) => (0, String::new(), why.clone()),
             Pair::Waiting { fingerprint } => (1, fingerprint.clone(), String::new()),
             #[cfg(not(windows))]
-            Pair::Display { .. } => (3, String::new(), String::new()),
+            Pair::Display { .. } | Pair::Confirm { .. } => (3, String::new(), String::new()),
             #[cfg(not(windows))]
             Pair::Done(_) => (2, String::new(), String::new()),
         };
@@ -924,6 +932,11 @@ fn render(ui: &AppWindow, tray: &Tray) {
             ui.set_pair_display_code("".into());
             ui.set_pair_display_fingerprint("".into());
         }
+        #[cfg(not(windows))]
+        ui.set_pair_phone_fingerprint(match &v.pair {
+            Pair::Confirm { fingerprint, .. } => fingerprint.as_str().into(),
+            _ => "".into(),
+        });
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());

@@ -6,7 +6,8 @@
 //! The JSON file is read again for each request, so editing it changes what the window shows. Its
 //! keys match the daemon's response fields. Set `probe_paired` to false or true to simulate an
 //! available phone. For a desktop code, set `fingerprint` and `display_pairing` (an attempt ID
-//! and a six-digit code). A missing field gives an empty answer.
+//! and a six-digit code); the phone then "accepts" at once with `phone_fingerprint`, and Done
+//! answers with `peers`. A missing field gives an empty answer.
 
 #[cfg(unix)]
 use kite_ipc::{read_line, Request, Response, MAX_REQUEST};
@@ -36,6 +37,10 @@ fn answer(state: &serde_json::Value, req: &Request, totals: &mut [u64; 2]) -> Re
         Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
             r["display_pairing"] = state["display_pairing"].clone();
             "fingerprint"
+        }
+        Request::PairDisplayWait { .. } => {
+            r["fingerprint"] = state["phone_fingerprint"].clone();
+            ""
         }
         _ => "",
     };

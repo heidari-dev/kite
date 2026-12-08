@@ -22,8 +22,10 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 - The daemon must be running and your user must be in the `kite` group. If not, the window says what
   to do.
 - Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its
-  own user to pair. When authorized, compare the fingerprint and enter the six digits shown on
-  the connection page in Kite on your phone. Older phones may show a code to enter on the computer.
+  own user to pair. When authorized, the window shows a six-digit code: type it in Kite on your
+  phone. When the phone shows Paired, click **Done** on the computer. The computer trusts the phone
+  only after that click, so click Cancel if the phone does not show Paired. Older phones show a
+  code to enter on the computer instead.
   If the daemon refuses pairing, click **Copy pairing command** and run it in a terminal with sudo
   access. After pairing succeeds, return to the app and click **Connect**.
 - The phone is reached by USB or over WiFi. For WiFi, Share over WiFi must be on in the phone app and
@@ -46,16 +48,18 @@ The app talks to the Kite service over the named pipe `\\.\pipe\kite`. If the se
 running, or your user is not in the local group `kite`, the window says so (an administrator adds
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
 administrator. Open Kite on the phone, then choose Pair on the computer and approve Windows
-consent. With Android, enter the code shown in the main Kite window on the phone. For WiFi,
-open pairing on Android before requesting a code.
+consent. With Android, enter the code shown in the main Kite window on the phone, then click
+**Done** once the phone shows Paired. For WiFi, open pairing on Android before requesting a code.
 If a connection is active, click Disconnect before pairing. The settings file is `%APPDATA%\kite\desktop.json`.
 
-The daemon remembers the transport, mode and kill switch from the last successful connection.
-While idle, it can repeat that connection when a paired phone asks. With no successful connection
-yet, it can use the transport from a pairing completed during the current daemon run and start in
-Full mode with the kill switch off. Turn off **Allow paired phone to start connect** in Settings
-to require starting connections from the computer. This setting is independent of automatic USB
-plug-in connections.
+While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is
+plugged in by USB with USB debugging allowed. It uses the mode and kill switch of the last
+successful connection (Full mode with the kill switch off if there was none), always over USB.
+Nothing is sent over WiFi for this, and nothing is dialled unless such a phone is plugged in. After
+you click Disconnect on the computer, the phone's Connect is ignored until the phone is unplugged
+or you connect from the computer. Turn off **Allow paired phone to start connect** in Settings to
+start connections only from the computer. This setting is independent of automatic USB plug-in
+connections.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
 `ksni` is only for Linux). Windows 11 puts a new icon in the overflow flyout of the taskbar; drag

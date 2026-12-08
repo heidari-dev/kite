@@ -1,4 +1,5 @@
-//! Windows consent and the private, one-way channel for the pairing helper.
+//! Windows consent and the private channel for the pairing helper: the helper reports progress,
+//! and the window sends back only the user's Done click.
 
 use std::ffi::OsString;
 use std::io;
@@ -13,8 +14,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA,
+    OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -32,7 +33,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 pub const PAIRED_EXIT_CODE: u32 = 0x4B495445;
-const WRITER_ACCESS: u32 = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+const WRITER_ACCESS: u32 = FILE_WRITE_DATA | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 fn program_files() -> io::Result<PathBuf> {
     let mut path = null_mut();
@@ -74,7 +75,7 @@ fn pipe_name(parent: u32, nonce: &str) -> io::Result<String> {
     Ok(format!(r"\\.\pipe\kite-pair-{parent}-{nonce}"))
 }
 
-/// Creates a single inbound instance before asking for consent.
+/// Creates a single instance before asking for consent: reports in, the Done click out.
 pub fn pairing_listener() -> io::Result<(String, NamedPipeServer)> {
     let mut id = GUID::from_u128(0);
     // SAFETY: the call writes one GUID into this buffer.
@@ -88,8 +89,8 @@ pub fn pairing_listener() -> io::Result<(String, NamedPipeServer)> {
     );
     let name = pipe_name(std::process::id(), &nonce)?;
     let sid = crate::current_user_sid()?;
-    // Administrators may write data, including when UAC uses a different account.
-    // FILE_CREATE_PIPE_INSTANCE is excluded. The GUI's server handle is read-only.
+    // Administrators may read and write data, including when UAC uses a different account.
+    // FILE_CREATE_PIPE_INSTANCE is excluded, so no one can add an instance of their own.
     let sd = crate::Descriptor::parse(&format!("D:P(A;;GA;;;{sid})(A;;0x{WRITER_ACCESS:x};;;BA)"))?;
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -99,12 +100,11 @@ pub fn pairing_listener() -> io::Result<(String, NamedPipeServer)> {
     // SAFETY: the system copies the live descriptor and attributes during pipe creation.
     let server = unsafe {
         ServerOptions::new()
-            .access_outbound(false)
             .first_pipe_instance(true)
             .reject_remote_clients(true)
             .max_instances(1)
             .in_buffer_size(256)
-            .out_buffer_size(0)
+            .out_buffer_size(16)
             .create_with_security_attributes_raw(
                 &name,
                 (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
@@ -113,7 +113,8 @@ pub fn pairing_listener() -> io::Result<(String, NamedPipeServer)> {
     Ok((nonce, server))
 }
 
-/// Opens the fixed local pipe as its writer and verifies the installed process on the other end.
+/// Opens the fixed local pipe as the helper's end and verifies the installed process on the other
+/// end. The helper writes reports and reads one byte, the Done click.
 pub fn pairing_writer(parent: u32, nonce: &str) -> io::Result<NamedPipeClient> {
     let installed = installed_desktop(&program_files()?, &std::env::current_exe()?)?;
     let pipe = open_writer(parent, nonce)?;
@@ -123,7 +124,7 @@ pub fn pairing_writer(parent: u32, nonce: &str) -> io::Result<NamedPipeClient> {
 
 fn open_writer(parent: u32, nonce: &str) -> io::Result<NamedPipeClient> {
     let name = crate::wide(pipe_name(parent, nonce)?);
-    // SAFETY: these flags open an overlapped write-only handle. Identification-level QoS
+    // SAFETY: these flags open an overlapped read-write handle. Identification-level QoS
     // prevents the server from using the elevated client's identity.
     let pipe = unsafe {
         CreateFileW(

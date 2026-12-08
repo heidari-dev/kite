@@ -142,6 +142,9 @@ pub enum Cmd {
     },
     #[cfg(not(windows))]
     PairCancel,
+    /// Done: the phone shows Paired.
+    #[cfg(not(windows))]
+    PairConfirm,
     /// The window opened: ask for everything now.
     Refresh,
 }
@@ -163,6 +166,8 @@ impl std::fmt::Debug for Cmd {
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
             #[cfg(not(windows))]
             Self::PairCancel => f.write_str("PairCancel"),
+            #[cfg(not(windows))]
+            Self::PairConfirm => f.write_str("PairConfirm"),
             Self::Refresh => f.write_str("Refresh"),
         }
     }
@@ -181,6 +186,14 @@ pub enum Pair {
     Display {
         fingerprint: String,
         attempt: kite_ipc::DisplayPairing,
+    },
+    /// The phone accepted the code. Nothing is stored until the user clicks Done, which they
+    /// should only do once the phone shows Paired: whatever answered the dial can claim a match.
+    /// The fingerprint is the phone's.
+    #[cfg(not(windows))]
+    Confirm {
+        fingerprint: String,
+        attempt: u64,
     },
     /// Paired; the start of the phone's key.
     #[cfg(not(windows))]
@@ -498,9 +511,8 @@ impl Worker {
                                         return;
                                     }
                                     let socket = self.socket.clone();
-                                    let request = Request::PairDisplayAnswer {
+                                    let request = Request::PairDisplayWait {
                                         attempt: attempt.attempt,
-                                        allow: true,
                                     };
                                     self.display_answer = Some(tokio::spawn(async move {
                                         call(&socket, &request, Duration::from_secs(125)).await
@@ -543,15 +555,35 @@ impl Worker {
                 self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
             #[cfg(not(windows))]
+            Cmd::PairConfirm => {
+                if let Pair::Confirm { attempt, .. } = self.view.pair {
+                    let request = Request::PairDisplayAnswer {
+                        attempt,
+                        allow: true,
+                    };
+                    let r = self.ask(request, COMMAND_WAIT).await;
+                    match r.and_then(|r| r.peers?.into_iter().next()) {
+                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                    }
+                }
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
+            }
+            #[cfg(not(windows))]
             Cmd::PairCancel => {
                 if let Some(answer) = self.display_answer.take() {
-                    // Closing the request stream cancels an in-flight confirmation.
+                    // Closing the request stream cancels the wait for the phone.
                     answer.abort();
                 }
-                if let Pair::Display { attempt, .. } = &self.view.pair {
-                    // The confirmation task may not have reached the daemon yet.
+                let attempt = match &self.view.pair {
+                    Pair::Display { attempt, .. } => Some(attempt.attempt),
+                    Pair::Confirm { attempt, .. } => Some(*attempt),
+                    _ => None,
+                };
+                if let Some(attempt) = attempt {
+                    // The wait may not have reached the daemon yet.
                     let request = Request::PairDisplayAnswer {
-                        attempt: attempt.attempt,
+                        attempt,
                         allow: false,
                     };
                     let _ = call(&self.socket, &request, POLL_WAIT).await;
@@ -591,10 +623,17 @@ impl Worker {
         self.view.unreachable = None;
         #[cfg(not(windows))]
         if let Some(answer) = self.display_answer.take_if(|answer| answer.is_finished()) {
+            let shown = match &self.view.pair {
+                Pair::Display { attempt, .. } => Some(attempt.attempt),
+                _ => None,
+            };
             self.view.pair = match answer.await {
-                Ok(Ok(reply)) => match reply.peers.and_then(|peers| peers.into_iter().next()) {
-                    Some(key) => Pair::Done(key.chars().take(8).collect()),
-                    None => Pair::Failed("The daemon did not confirm pairing. Try again.".into()),
+                Ok(Ok(reply)) => match (shown, reply.fingerprint) {
+                    (Some(attempt), Some(fingerprint)) => Pair::Confirm {
+                        fingerprint,
+                        attempt,
+                    },
+                    _ => Pair::Failed("The daemon did not confirm pairing. Try again.".into()),
                 },
                 Ok(Err(CallError::Refused(why) | CallError::Unreachable(why))) => Pair::Failed(why),
                 Err(_) => Pair::Failed("Pairing stopped. Try again.".into()),
@@ -663,7 +702,11 @@ impl Worker {
         // The daemon drops a pairing after two minutes; the code field must go with it.
         let waiting = self.view.status.as_ref().is_some_and(|s| s.pairing);
         let started = self.pair_at.is_some_and(|t| t.elapsed() > PAIR_GRACE);
-        if matches!(self.view.pair, Pair::Waiting { .. }) && !waiting && started {
+        #[cfg(not(windows))]
+        let confirming = matches!(self.view.pair, Pair::Confirm { .. });
+        #[cfg(windows)]
+        let confirming = false;
+        if (matches!(self.view.pair, Pair::Waiting { .. }) || confirming) && !waiting && started {
             self.view.pair = Pair::Failed("The pairing expired. Start it again.".into());
         }
         if !open {
@@ -1015,6 +1058,10 @@ mod tests {
                 }),
                 ..Response::ok()
             },
+            Request::PairDisplayWait { attempt: 7 } => Response {
+                fingerprint: Some("0B1E 77D4 91C0 3F2A".into()),
+                ..Response::ok()
+            },
             Request::PairDisplayAnswer {
                 attempt: 7,
                 allow: true,
@@ -1023,7 +1070,10 @@ mod tests {
                 ..Response::ok()
             },
             Request::Status {} => Response {
-                status: Some(status(State::Idle, None)),
+                status: Some(Status {
+                    pairing: true,
+                    ..status(State::Idle, None)
+                }),
                 ..Response::ok()
             },
             _ => Response::ok(),
@@ -1039,14 +1089,30 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(w.view.pair, Pair::Done(_)));
-        assert!(asked.lock().unwrap().iter().any(|request| matches!(
-            request,
-            Request::PairDisplayAnswer {
-                attempt: 7,
-                allow: true
+        // The phone accepted: the phone's fingerprint and a Done button, nothing stored yet.
+        assert_eq!(
+            w.view.pair,
+            Pair::Confirm {
+                fingerprint: "0B1E 77D4 91C0 3F2A".into(),
+                attempt: 7
             }
-        )));
+        );
+        let allowed = |asked: &[Request]| {
+            asked.iter().any(|request| {
+                matches!(
+                    request,
+                    Request::PairDisplayAnswer {
+                        attempt: 7,
+                        allow: true
+                    }
+                )
+            })
+        };
+        w.poll(false).await;
+        assert!(!allowed(&asked.lock().unwrap()));
+        w.command(Cmd::PairConfirm).await;
+        assert!(matches!(w.view.pair, Pair::Done(_)));
+        assert!(allowed(&asked.lock().unwrap()));
     }
 
     #[tokio::test]

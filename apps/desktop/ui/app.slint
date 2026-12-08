@@ -551,6 +551,8 @@ export component AppWindow inherits Window {
     in property <bool> pair-canceling;
     in property <string> pair-display-code;
     in property <string> pair-display-fingerprint;
+    /// Set once the phone accepted the code: its fingerprint, shown with the Done button.
+    in property <string> pair-phone-fingerprint;
     in-out property <string> pair-elevation-note;
 
     callback action();
@@ -569,6 +571,7 @@ export component AppWindow inherits Window {
     pure callback pair-digit(string, int) -> string;
     callback pair-submit(string);
     callback pair-cancel();
+    callback pair-confirm();
 
     property <bool> settings-page: false;
     property <bool> show-details: false;
@@ -718,7 +721,7 @@ export component AppWindow inherits Window {
                 text: "Open Kite on your phone and look for the pairing request.";
                 horizontal-alignment: center;
             }
-            if !root.settings-page && root.pair-display-code != "": VerticalLayout {
+            if !root.settings-page && root.pair-display-code != "" && root.pair-phone-fingerprint == "": VerticalLayout {
                 spacing: 6px;
                 Note {
                     text: "Enter this code in Kite on your phone";
@@ -750,6 +753,25 @@ export component AppWindow inherits Window {
                 Note {
                     text: "Fingerprint " + root.pair-display-fingerprint;
                     horizontal-alignment: center;
+                }
+            }
+            if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
+                spacing: 6px;
+                Note {
+                    text: "When Kite on your phone shows Paired, click Done. If it does not, click Cancel.";
+                    horizontal-alignment: center;
+                }
+                Note {
+                    text: "Phone fingerprint " + root.pair-phone-fingerprint;
+                    horizontal-alignment: center;
+                }
+                Btn {
+                    text: "Done";
+                    primary: true;
+                    description: "My phone shows Paired";
+                    enabled: !root.pair-canceling && !root.pair-pending;
+                    clicked => { root.pair-confirm(); }
+                    revealed(y, h) => { root.reveal(y, h); }
                 }
             }
             if !root.settings-page && root.pair-step == 1: PairForm {
@@ -964,6 +986,7 @@ export component AppWindow inherits Window {
                 }
                 Toggle {
                     text: "Allow paired phone to start connect";
+                    subtitle: "Only when plugged in by USB";
                     checked: root.allow-phone-connect;
                     toggled(on) => { root.set-allow-phone-connect(on); }
                     revealed(y, h) => { root.reveal(y, h); }
