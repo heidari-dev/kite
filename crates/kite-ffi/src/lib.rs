@@ -913,7 +913,7 @@ mod tests {
         );
         assert_eq!(relay.stats().tunnels, 0);
 
-        let attempt = pair::start_usb_display(dial(&name).await, &computer)
+        let mut attempt = pair::start_usb_display(dial(&name).await, &computer)
             .await
             .unwrap();
         let (_, code) = attempt.displayed_code().unwrap();
@@ -937,7 +937,13 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let phone_public = phone.public().unwrap();
         assert_eq!(
-            attempt.confirm_display(deadline).await.unwrap(),
+            attempt.phone_accepted(deadline).await.unwrap(),
+            phone_public
+        );
+        // The phone keeps the computer only once the user clicks Done on the computer.
+        assert!(relay.peers().is_empty());
+        assert_eq!(
+            attempt.confirm_display_with_io().await.unwrap().0,
             phone_public
         );
         assert_eq!(relay.peers(), vec![computer.public().unwrap().to_vec()]);

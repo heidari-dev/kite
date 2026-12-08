@@ -79,14 +79,24 @@ pub enum Request {
     Pair {
         code: String,
     },
-    /// Requests desktop-displayed pairing on USB. Older phones still use PairStart semantics.
+    /// Starts pairing over USB with the code shown on this computer (`display_pairing`) for the
+    /// user to type on the phone. A phone that shows its own code answers without one: use
+    /// `PairStart` for it.
     PairDisplayStart {
         serial: Option<String>,
     },
+    /// `PairDisplayStart` over WiFi.
     PairDisplayWifiStart {
         addr: Option<String>,
     },
-    /// Approves or cancels exactly the attempt returned to the elevated pairing window.
+    /// Waits, up to the code's lifetime, until the phone of `attempt` says its user typed the
+    /// code, and answers with the phone's `fingerprint`. Stores nothing. Closing the connection
+    /// while it waits cancels the pairing.
+    PairDisplayWait {
+        attempt: u64,
+    },
+    /// The user's answer for `attempt`: `allow` (Done, once the phone shows Paired) stores the
+    /// phone and is refused before `PairDisplayWait` succeeded; false cancels.
     PairDisplayAnswer {
         attempt: u64,
         allow: bool,
@@ -101,6 +111,7 @@ pub enum Request {
     SetAutoConnect {
         on: bool,
     },
+    /// Turns "a paired phone plugged in by USB may ask to connect" on or off. Never over WiFi.
     SetAllowPhoneConnect {
         on: bool,
     },
@@ -231,6 +242,7 @@ pub struct Status {
     /// The daemon connects by itself when the phone is plugged in.
     #[serde(default)]
     pub auto_connect: bool,
+    /// A paired phone plugged in by USB may ask the daemon to connect.
     #[serde(default)]
     pub allow_phone_connect: bool,
 }
@@ -293,7 +305,8 @@ pub struct Response {
     /// Hex public keys: `Peers`, and the phone just paired by `Pair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
-    /// This computer's key as the phone shows it, from `PairStart`.
+    /// This computer's key as the phone shows it, from `PairStart` and `PairDisplayStart`; the
+    /// phone's key from `PairDisplayWait`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,6 +18,15 @@
 //! commitment fixes each side's nonce before it sees the other's, so no side can grind its
 //! inputs until the codes match: an attacker gets one guess in a million per attempt, and the
 //! phone locks pairing after [`MAX_FAILURES`] failed attempts.
+//!
+//! Display mode (the Android app) turns it around: the computer shows the code and the user types
+//! it on the phone. After step 4 the phone checks the typed code and sends `DISPLAY`; the computer
+//! shows the phone's fingerprint and waits for its user to click Done
+//! ([`PairAttempt::phone_accepted`], then [`PairAttempt::confirm_display_with_io`]); it sends `OK`,
+//! the phone answers `OK` and stores the computer, and the computer stores the phone. The computer
+//! cannot check the code itself here: whatever answered its dial can work the code out and report
+//! a match, so the click, made once the phone shows Paired, is what ties the key to the user's
+//! phone. The computer waits the whole [`CODE_LIFETIME`] for the phone, not one protocol step.
 
 use crate::noise::{self, Purpose, Session, StaticKey, KEY_LEN};
 use snow::params::HashChoice;
@@ -121,12 +130,17 @@ impl Pairing {
         self.lock().open_until = Some(Instant::now() + CODE_LIFETIME);
     }
 
-    fn discovery_reply(&self, key: [u8; KEY_LEN]) -> u8 {
+    /// `usb`: the probe came in on the USB socket. Only such a computer can be asked to connect,
+    /// so a phone-side Connect reaches the computer the phone is plugged into, not one on WiFi.
+    fn discovery_reply(&self, key: [u8; KEY_LEN], usb: bool) -> u8 {
         let mut state = self.lock();
         let now = Instant::now();
         let seen_until = now + DISCOVERY_LIFETIME;
         state.seen_until = Some(seen_until);
         if state.peers.contains(&key) {
+            if !usb {
+                return PROBE_PAIRED;
+            }
             state.paired_probe = Some((key, seen_until));
             if state
                 .connect_request
@@ -145,7 +159,8 @@ impl Pairing {
         }
     }
 
-    /// Recent discovery: None while no computer has reached this relay, true for a paired one.
+    /// Recent discovery: None while no computer has reached this relay, true for a paired one
+    /// that probed over USB.
     pub fn discovery(&self) -> Option<bool> {
         let state = self.lock();
         let now = Instant::now();
@@ -156,7 +171,7 @@ impl Pairing {
         })
     }
 
-    /// A local user asks the recently seen, paired computer to connect.
+    /// A local user asks the paired computer that probed over USB in the last 15 s to connect.
     pub fn request_connect(&self) -> bool {
         let mut state = self.lock();
         let now = Instant::now();
@@ -498,7 +513,7 @@ where
 {
     let (mut s, peer) = noise::accept_on(io, key, true).await?;
     if peer.purpose == Purpose::Probe {
-        let response = pairing.discovery_reply(peer.key);
+        let response = pairing.discovery_reply(peer.key, usb);
         send(&mut s, &[response]).await?;
         return Ok(None);
     }
@@ -538,8 +553,9 @@ where
                 result.map_err(|_| denied("pairing timed out"))??;
             }
         }
-        slot.store(peer.key)?;
+        // Stored only once OK is out, so a failed send cannot leave the phone half paired.
         send(&mut s, &[OK]).await?;
+        slot.store(peer.key)?;
         return Ok(None);
     }
     let left = slot.expires.saturating_duration_since(Instant::now());
@@ -699,6 +715,8 @@ pub struct PairAttempt<T> {
     phone: [u8; KEY_LEN],
     code: u32,
     display_id: Option<u64>,
+    /// Display mode: the phone reported that its user typed the matching code.
+    accepted: bool,
 }
 
 impl<T> std::fmt::Debug for PairAttempt<T> {
@@ -778,6 +796,7 @@ where
                 mine[0], mine[1], mine[2], mine[3], mine[4], mine[5], mine[6], mine[7],
             ])
         }),
+        accepted: false,
     })
 }
 
@@ -790,36 +809,45 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         self.display_id
     }
 
-    /// Called only after the desktop user confirms the intended phone reported a match.
-    pub async fn confirm_display(self, deadline: Instant) -> io::Result<[u8; KEY_LEN]> {
-        self.confirm_display_with_io(deadline)
-            .await
-            .map(|(key, _)| key)
-    }
-
-    pub async fn confirm_display_with_io(
-        mut self,
-        deadline: Instant,
-    ) -> io::Result<([u8; KEY_LEN], T)> {
-        if self.display_id.is_none() {
+    /// Display mode: waits until `deadline` for the phone to report that its user typed the code,
+    /// and returns the phone's key to show as a fingerprint. Nothing is trusted yet: whatever
+    /// answered the dial (a rogue host on the LAN, a process on the adb port, an app holding the
+    /// phone's socket) can work out the code and report a match at once, so only a person who
+    /// sees the phone show Paired may go on to [`PairAttempt::confirm_display_with_io`].
+    pub async fn phone_accepted(&mut self, deadline: Instant) -> io::Result<[u8; KEY_LEN]> {
+        if self.display_id.is_none() || self.accepted {
             return Err(denied("wrong pairing mode"));
         }
-        tokio::time::timeout_at(deadline, async {
-            if status(&mut self.session).await? != DISPLAY {
-                return Err(denied(
-                    "The phone declined pairing. Click Connect to try again.",
-                ));
-            }
-            send(&mut self.session, &[OK]).await?;
-            if status(&mut self.session).await? != OK {
-                return Err(denied(
-                    "Pairing ended on the phone. Click Connect to try again.",
-                ));
-            }
-            Ok((self.phone, self.session.into_io()))
-        })
-        .await
-        .map_err(|_| denied("The code expired. Close this window and click Connect again."))?
+        // The whole code lifetime, not one step: the user is typing on the phone meanwhile.
+        let mut answer = [0u8; 1];
+        tokio::time::timeout_at(deadline, self.session.read_exact(&mut answer))
+            .await
+            .map_err(|_| {
+                denied("The code expired. Close this window and click Connect again.")
+            })??;
+        if answer[0] != DISPLAY {
+            return Err(denied(
+                "The phone declined pairing. Click Connect to try again.",
+            ));
+        }
+        self.accepted = true;
+        Ok(self.phone)
+    }
+
+    /// Display mode: call only after the user on this computer confirmed that the phone shows
+    /// Paired. Has the phone store this computer and returns the phone's key to store on this
+    /// side, with the stream for the caller to close.
+    pub async fn confirm_display_with_io(mut self) -> io::Result<([u8; KEY_LEN], T)> {
+        if !self.accepted {
+            return Err(denied("the phone has not accepted the code"));
+        }
+        send(&mut self.session, &[OK]).await?;
+        if status(&mut self.session).await? != OK {
+            return Err(denied(
+                "Pairing ended on the phone. Click Connect to try again.",
+            ));
+        }
+        Ok((self.phone, self.session.into_io()))
     }
 
     /// Checks `typed` against this side's code and, if it matches, has the phone store this
@@ -1016,7 +1044,7 @@ mod tests {
                 let (desktop, android) = duplex(4096);
                 let (result, accepted) = tokio::join!(
                     probe_on(desktop, computer, trusted),
-                    accept_android(android, phone, pairing),
+                    accept_android_usb(android, phone, pairing),
                 );
                 assert!(accepted.unwrap().is_none());
                 result.unwrap()
@@ -1083,20 +1111,173 @@ mod tests {
             let phone = phone.clone();
             tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
         };
-        let attempt = start_usb_display(desktop, &computer).await.unwrap();
+        let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
         let (_, code) = attempt.displayed_code().unwrap();
         let (id, peer, verified) = pairing.usb_request().unwrap();
         assert_eq!(peer, computer.public().unwrap());
         assert!(!verified);
         assert!(pairing.peers().is_empty());
         assert_eq!(pairing.answer_usb(id, Some(&code)), Some(true));
-        let paired = attempt
-            .confirm_display(Instant::now() + CODE_LIFETIME)
+        let accepted = attempt
+            .phone_accepted(Instant::now() + CODE_LIFETIME)
             .await
             .unwrap();
+        assert_eq!(accepted, phone.public().unwrap());
+        // The phone stores this computer only after the person at the computer clicks Done.
+        assert!(pairing.peers().is_empty());
+        let (paired, _) = attempt.confirm_display_with_io().await.unwrap();
         assert!(task.await.unwrap().unwrap().is_none());
         assert_eq!(paired, phone.public().unwrap());
         assert_eq!(pairing.peers(), vec![peer]);
+    }
+
+    #[tokio::test]
+    async fn a_responder_that_reports_a_match_is_not_trusted_without_the_click() {
+        let (computer, rogue) = (key(), key());
+        let rogue_public = rogue.public().unwrap();
+        for done in [false, true] {
+            let (desktop, far) = duplex(4096);
+            let rogue = rogue.clone();
+            // It answers the dial instead of the phone, works out the code itself and claims at
+            // once that the phone's user typed it. Returns whether the computer said OK.
+            let task = tokio::spawn(async move {
+                let (mut s, _) = noise::accept_on(far, &rogue, true).await?;
+                let mine = random()?;
+                let mut msg = [DISPLAY; 1 + 32];
+                msg[1..].copy_from_slice(&commit(&mine)?);
+                send(&mut s, &msg).await?;
+                let mut theirs = [0u8; 32];
+                s.read_exact(&mut theirs).await?;
+                send(&mut s, &mine).await?;
+                send(&mut s, &[DISPLAY]).await?;
+                let mut next = [0u8; 1];
+                let trusted = s.read(&mut next).await? == 1 && next[0] == OK;
+                if trusted {
+                    send(&mut s, &[OK]).await?;
+                }
+                io::Result::Ok(trusted)
+            });
+            let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+            let shown = attempt
+                .phone_accepted(Instant::now() + CODE_LIFETIME)
+                .await
+                .unwrap();
+            assert_eq!(
+                shown, rogue_public,
+                "the fingerprint shown is the responder's"
+            );
+            if done {
+                // Only a person who clicks Done trusts it; on a real phone they would see no tick.
+                let (pinned, _) = attempt.confirm_display_with_io().await.unwrap();
+                assert_eq!(pinned, rogue_public);
+                assert!(task.await.unwrap().unwrap());
+            } else {
+                // Cancel, or the code expires: the attempt is dropped and nothing is sent.
+                drop(attempt);
+                assert!(!task.await.unwrap().unwrap_or(false));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn confirming_before_the_phone_accepts_is_refused() {
+        let pairing = Arc::new(Pairing::new(vec![]));
+        pairing.set_usb_foreground(true);
+        let (phone, computer) = (key(), key());
+        let (desktop, android) = duplex(4096);
+        let task = {
+            let (pairing, phone) = (pairing.clone(), phone.clone());
+            tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
+        };
+        let attempt = start_usb_display(desktop, &computer).await.unwrap();
+        let e = attempt.confirm_display_with_io().await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(task.await.unwrap().is_err());
+        assert!(pairing.peers().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_computer_waits_the_whole_code_lifetime_for_the_phone() {
+        let pairing = Arc::new(Pairing::new(vec![]));
+        pairing.set_usb_foreground(true);
+        let (phone, computer) = (key(), key());
+        let (desktop, android) = duplex(4096);
+        let task = {
+            let (pairing, phone) = (pairing.clone(), phone.clone());
+            tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
+        };
+        let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+        let deadline = Instant::now() + CODE_LIFETIME;
+        let (_, code) = attempt.displayed_code().unwrap();
+        // A slow user: far past the 10 s a single protocol step may take.
+        let typing = async {
+            tokio::time::sleep(CODE_LIFETIME - Duration::from_secs(20)).await;
+            let (id, _, _) = pairing.usb_request().unwrap();
+            pairing.answer_usb(id, Some(&code))
+        };
+        let (accepted, typed) = tokio::join!(attempt.phone_accepted(deadline), typing);
+        assert_eq!(typed, Some(true));
+        assert_eq!(accepted.unwrap(), phone.public().unwrap());
+        attempt.confirm_display_with_io().await.unwrap();
+        assert!(task.await.unwrap().unwrap().is_none());
+        assert_eq!(pairing.peers(), vec![computer.public().unwrap()]);
+        assert_eq!(pairing.lock().failures, 0, "a slow user burnt a try");
+
+        // Past the lifetime the computer gives up, and that costs one try, not several.
+        pairing.lock().peers.clear();
+        let (desktop, android) = duplex(4096);
+        let task = {
+            let (pairing, phone) = (pairing.clone(), phone.clone());
+            tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
+        };
+        let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+        let e = attempt
+            .phone_accepted(Instant::now() + CODE_LIFETIME)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        drop(attempt);
+        assert!(task.await.unwrap().is_err());
+        assert_eq!(pairing.lock().failures, 1);
+        assert!(pairing.peers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_connect_request_goes_only_to_a_computer_on_usb() {
+        let (phone, computer) = (key(), key());
+        let pinned = [phone.public().unwrap()];
+        let pairing = Pairing::new(vec![computer.public().unwrap()]);
+        let (desktop, android) = duplex(4096);
+        let (reply, accepted) = tokio::join!(
+            probe_on(desktop, &computer, &pinned),
+            accept_android(android, &phone, &pairing),
+        );
+        assert_eq!(reply.unwrap(), PhoneAvailability::Paired);
+        assert!(accepted.unwrap().is_none());
+        // Seen over WiFi only: the phone has no computer to ask.
+        assert_eq!(pairing.discovery(), Some(false));
+        assert!(!pairing.request_connect());
+
+        let (desktop, android) = duplex(4096);
+        let (reply, _) = tokio::join!(
+            probe_on(desktop, &computer, &pinned),
+            accept_android_usb(android, &phone, &pairing),
+        );
+        assert_eq!(reply.unwrap(), PhoneAvailability::Paired);
+        assert!(pairing.request_connect());
+        // A WiFi probe of the same computer is not told about the request.
+        let (desktop, android) = duplex(4096);
+        let (reply, _) = tokio::join!(
+            probe_on(desktop, &computer, &pinned),
+            accept_android(android, &phone, &pairing),
+        );
+        assert_eq!(reply.unwrap(), PhoneAvailability::Paired);
+        let (desktop, android) = duplex(4096);
+        let (reply, _) = tokio::join!(
+            probe_on(desktop, &computer, &pinned),
+            accept_android_usb(android, &phone, &pairing),
+        );
+        assert_eq!(reply.unwrap(), PhoneAvailability::ConnectRequested);
     }
 
     #[tokio::test]
@@ -1131,7 +1312,7 @@ mod tests {
         for answer in [Answer::WrongCode, Answer::Cancel, Answer::Disconnect] {
             let (desktop, android) = duplex(4096);
             let enter_code = async {
-                let attempt = start_usb_display(desktop, &computer).await.unwrap();
+                let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
                 let (_, code) = attempt.displayed_code().unwrap();
                 let (id, _, verified) = pairing.usb_request().unwrap();
                 assert!(!verified);
@@ -1149,7 +1330,7 @@ mod tests {
                     assert!(pairing.usb_request().is_none());
                 }
                 assert!(attempt
-                    .confirm_display(Instant::now() + CODE_LIFETIME)
+                    .phone_accepted(Instant::now() + CODE_LIFETIME)
                     .await
                     .is_err());
             };
