@@ -1,19 +1,9 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { ComboBox, Palette } from "std-widgets.slint";
+// For the debug builds' theme override in main.rs.
+export { Palette }
 
 export enum Kind { disconnected, connecting, connected, error }
 
-export struct SetupStep {
-    title: string,
-    text: string,
-    done: bool,
-}
-
-export struct PhoneRow {
-    serial: string,
-    /// Why it cannot be used yet; empty when it is ready.
-    note: string,
-    selected: bool,
-}
 
 /// Where the kite's parts are, in stage units (64 by 64), already moved by the rig in Rust.
 /// 0 top, 1 left, 2 right, 3 bottom of the diamond, 4 5 6 the tail, 7 8 the taut string.
@@ -22,7 +12,7 @@ export struct KiteFrame {
     x3: float, y3: float, x4: float, y4: float, x5: float, y5: float,
     x6: float, y6: float, x7: float, y7: float, x8: float, y8: float,
     taut: float, slack: float, snapped: float,
-    badge: float, badge-scale: float, art: float,
+    badge: float, badge-scale: float, art: float, altitude: float,
 }
 
 // docs/design/motion.md and assets/brand/README.md. Every pair of text and background colours
@@ -41,293 +31,23 @@ export global Theme {
     out property <color> primary-hover: dark ? #FFA286 : #9C3417;
     out property <color> on-primary: dark ? #161B22 : #FFFFFF;
     out property <color> focus: dark ? #F6F1E7 : #1F2630;
-}
-
-component Btn inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> enabled: true;
-    in property <bool> selected: false;
-    /// The big label of the main button without its fill.
-    in property <bool> large: false;
-    /// Read after the label when the button gets focus.
-    in property <string> description;
-    /// What a screen reader says instead of the text, when the state belongs to it.
-    in property <string> spoken;
-    callback clicked();
-    callback revealed(length, length);
-    public function take-focus() { fs.focus(); }
-
-    min-height: 44px;
-    border-radius: 8px;
-    border-width: root.primary ? 0px : (root.selected ? 2px : 1px);
-    border-color: root.selected ? Theme.primary : Theme.line;
-    background: !root.enabled ? Theme.line.with-alpha(0.2)
-        : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
-        : root.selected ? Theme.primary.with-alpha(0.14)
-        : ta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
-    animate background { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-
-    accessible-role: AccessibleRole.button;
-    accessible-label: root.spoken == "" ? root.text : root.spoken;
-    accessible-description: root.description;
-    accessible-enabled: root.enabled;
-    accessible-checked: root.selected;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => { root.clicked(); }
-    }
-    fs := FocusScope {
-        enabled: root.enabled;
-        focus-on-click: false;
-        changed has-focus => {
-            if self.has-focus {
-                root.revealed(root.absolute-position.y, root.height);
-            }
-        }
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        Text {
-            text: root.text;
-            font-size: (root.primary || root.large ? 17px : 14px) * Theme.text-scale;
-            font-weight: root.primary || root.large || root.selected ? 700 : 500;
-            color: !root.enabled ? Theme.muted
-                : root.primary ? Theme.on-primary : Theme.text;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-    if fs.has-focus: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: root.border-radius + 3px;
-        border-width: 2px;
-        border-color: Theme.focus;
-    }
-}
-
-/// One of a group of choices: a button that says whether it is the chosen one.
-component Choice inherits Btn {
-    accessible-role: AccessibleRole.radio-button;
-    accessible-checkable: true;
-}
-
-component Toggle inherits Rectangle {
-    in property <string> text;
-    in property <bool> checked;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-    callback revealed(length, length);
-
-    min-height: 44px;
-    accessible-role: AccessibleRole.switch;
-    accessible-label: root.text;
-    accessible-checkable: true;
-    accessible-checked: root.checked;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.toggled(!root.checked); } }
-
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => { root.toggled(!root.checked); }
-    }
-    fs := FocusScope {
-        enabled: root.enabled;
-        focus-on-click: false;
-        changed has-focus => {
-            if self.has-focus {
-                root.revealed(root.absolute-position.y, root.height);
-            }
-        }
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) {
-                root.toggled(!root.checked);
-                return accept;
-            }
-            return reject;
-        }
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Rectangle {
-            width: 44px;
-            height: 24px;
-            y: (root.height - self.height) / 2;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: root.checked ? Theme.primary : Theme.line;
-            background: root.checked ? Theme.primary : transparent;
-            opacity: root.enabled ? 1 : 0.5;
-            animate background { duration: Theme.reduced-motion ? 0ms : 140ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                y: 4px;
-                x: root.checked ? 24px : 4px;
-                border-radius: 8px;
-                background: root.checked ? Theme.on-primary : Theme.line;
-                animate x { duration: Theme.reduced-motion ? 0ms : 140ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            }
-        }
-        Text {
-            text: root.text;
-            font-size: 14px * Theme.text-scale;
-            color: root.enabled ? Theme.text : Theme.muted;
-            wrap: word-wrap;
-            vertical-alignment: center;
-        }
-    }
-    if fs.has-focus: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: 8px;
-        border-width: 2px;
-        border-color: Theme.focus;
-    }
-}
-
-component Phone inherits Rectangle {
-    in property <PhoneRow> phone;
-    callback picked();
-    callback revealed(length, length);
-
-    min-height: 52px;
-    border-radius: 8px;
-    border-width: root.phone.selected ? 2px : 1px;
-    border-color: root.phone.selected ? Theme.primary : Theme.line;
-    background: root.phone.selected ? Theme.primary.with-alpha(0.14)
-        : ta.has-hover ? Theme.text.with-alpha(0.06) : Theme.surface;
-    animate background { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-
-    accessible-role: AccessibleRole.radio-button;
-    accessible-label: root.phone.note == "" ? root.phone.serial : root.phone.serial + ". " + root.phone.note;
-    accessible-checkable: true;
-    accessible-checked: root.phone.selected;
-    accessible-action-default => { root.picked(); }
-
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.picked(); }
-    }
-    fs := FocusScope {
-        focus-on-click: false;
-        changed has-focus => {
-            if self.has-focus {
-                root.revealed(root.absolute-position.y, root.height);
-            }
-        }
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) {
-                root.picked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    VerticalLayout {
-        padding: 10px;
-        spacing: 2px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.phone.serial;
-                font-size: 14px * Theme.text-scale;
-                min-width: 0px;
-                horizontal-stretch: 1;
-                font-weight: 600;
-                color: Theme.text;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            // The chosen phone also has a mark, not only a colour.
-            if root.phone.selected: Path {
-                width: 14px;
-                height: 14px;
-                viewbox-width: 14;
-                viewbox-height: 14;
-                stroke: Theme.primary;
-                stroke-width: 2.5px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                commands: "M2 7.5 L5.5 11 L12 3.5";
-            }
-            Rectangle {
-                width: usb.preferred-width + 12px;
-                height: usb.preferred-height + 6px;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: Theme.line;
-                usb := Text {
-                    text: "USB";
-                    font-size: 11px * Theme.text-scale;
-                    font-weight: 600;
-                    color: Theme.text;
-                }
-            }
-        }
-        if root.phone.note != "": Text {
-            text: root.phone.note;
-            font-size: 13px * Theme.text-scale;
-            wrap: char-wrap;
-            color: Theme.muted;
-        }
-    }
-    if fs.has-focus: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: 11px;
-        border-width: 2px;
-        border-color: Theme.focus;
-    }
-}
-
-component Heading inherits Text {
-    font-size: 13px * Theme.text-scale;
-    font-weight: 700;
-    color: Theme.muted;
-}
-
-component Note inherits Text {
-    font-size: 13px * Theme.text-scale;
-    wrap: word-wrap;
-    color: Theme.muted;
+    out property <color> kite-ink: dark ? #FF9B7C : #9C3417;
+    out property <color> kite-face: dark ? #E4572E : #B63E1C;
+    out property <color> overcast-top: dark ? #202A37 : #C7D0D9;
+    out property <color> overcast-bottom: dark ? #354455 : #E4E8EB;
+    out property <color> clear-top: dark ? #101F3E : #78B9EB;
+    out property <color> clear-bottom: dark ? #2A476E : #C8E5F8;
+    out property <color> cloud: dark ? #B3D2F5 : #FFFFFF;
 }
 
 component KiteStage inherits Rectangle {
     in property <KiteFrame> f;
-    in property <string> label;
+    accessible-role: AccessibleRole.none;
 
-    // The stage is 64 units and the picture 0.9 of the tile, so every size follows the width.
-    width: 72px;
-    height: 72px;
-    property <length> pad: root.width * 0.05;
+    // The picture uses a 64-unit stage inside the ring.
+    out property <length> pad: root.width * 0.05;
     property <length> art-size: root.width * 0.9;
-    property <length> unit: root.art-size / 64;
-    border-radius: root.width * 0.175;
-    // The brand colours need the paper tile to be seen on a dark window.
-    background: Theme.dark ? #F6F1E7 : transparent;
-    accessible-role: AccessibleRole.image;
-    accessible-label: root.label;
+    out property <length> unit: root.art-size / 64;
 
     Path {
         x: root.pad;
@@ -350,7 +70,7 @@ component KiteStage inherits Rectangle {
         height: root.art-size;
         viewbox-width: 64;
         viewbox-height: 64;
-        fill: #B63E1C;
+        fill: Theme.kite-face;
         opacity: root.f.art;
         MoveTo { x: root.f.x0; y: root.f.y0; }
         LineTo { x: root.f.x2; y: root.f.y2; }
@@ -365,7 +85,7 @@ component KiteStage inherits Rectangle {
         height: root.art-size;
         viewbox-width: 64;
         viewbox-height: 64;
-        stroke: #B63E1C;
+        stroke: Theme.kite-ink;
         stroke-width: 2 * root.unit;
         stroke-line-cap: round;
         opacity: root.f.slack * root.f.art;
@@ -378,7 +98,7 @@ component KiteStage inherits Rectangle {
         height: root.art-size;
         viewbox-width: 64;
         viewbox-height: 64;
-        stroke: #B63E1C;
+        stroke: Theme.kite-ink;
         stroke-width: 2 * root.unit;
         stroke-line-cap: round;
         opacity: root.f.snapped * root.f.art;
@@ -391,21 +111,7 @@ component KiteStage inherits Rectangle {
         height: root.art-size;
         viewbox-width: 64;
         viewbox-height: 64;
-        stroke: #B63E1C;
-        stroke-width: 2 * root.unit;
-        stroke-line-cap: round;
-        opacity: root.f.taut * root.f.art;
-        MoveTo { x: 6; y: 62; }
-        QuadraticTo { control-x: root.f.x7; control-y: root.f.y7; x: root.f.x8; y: root.f.y8; }
-    }
-    Path {
-        x: root.pad;
-        y: root.pad;
-        width: root.art-size;
-        height: root.art-size;
-        viewbox-width: 64;
-        viewbox-height: 64;
-        stroke: #B63E1C;
+        stroke: Theme.kite-ink;
         stroke-width: 2 * root.unit;
         stroke-line-cap: round;
         opacity: root.f.art;
@@ -441,127 +147,46 @@ component KiteStage inherits Rectangle {
     }
 }
 
-/// One of the three steps of the first run: done, the one to do now, or still to come.
-component StepCard inherits Rectangle {
-    in property <int> number;
-    in property <SetupStep> step;
-    in property <bool> current;
-
-    border-radius: 8px;
-    border-width: root.current ? 2px : 1px;
-    border-color: root.current ? Theme.primary : Theme.line;
-    background: root.current ? Theme.primary.with-alpha(0.14) : Theme.surface;
-    accessible-role: AccessibleRole.text;
-    accessible-label: "Step " + root.number + ", " + root.step.title + ". " + root.step.text
-        + (root.step.done ? " Done." : (root.current ? " This is the step to do now." : ""));
-
-    HorizontalLayout {
-        padding: 12px;
-        spacing: 12px;
-        Rectangle {
-            width: 28px;
-            height: 28px;
-            y: 0px;
-            border-radius: 14px;
-            border-width: root.step.done ? 0px : (root.current ? 2px : 1px);
-            border-color: root.current ? Theme.primary : Theme.line;
-            background: root.step.done ? Theme.text : transparent;
-            Text {
-                text: root.number;
-                font-size: 14px * Theme.text-scale;
-                font-weight: 700;
-                color: root.current ? Theme.text : Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                opacity: root.step.done ? 0 : 1;
-                animate opacity { duration: 200ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-                accessible-role: AccessibleRole.none;
-            }
-            // The mark of a finished step: a fade, which is also what reduced motion keeps.
-            Path {
-                width: 14px;
-                height: 14px;
-                x: 7px;
-                y: 7px;
-                viewbox-width: 14;
-                viewbox-height: 14;
-                stroke: Theme.bg;
-                stroke-width: 2.5px;
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                commands: "M2 7.5 L5.5 11 L12 3.5";
-                opacity: root.step.done ? 1 : 0;
-                animate opacity { duration: 200ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            }
-        }
-        VerticalLayout {
-            spacing: 2px;
-            Text {
-                text: root.step.title;
-                wrap: word-wrap;
-                font-size: 15px * Theme.text-scale;
-                font-weight: 700;
-                color: Theme.text;
-                accessible-role: AccessibleRole.none;
-            }
-            Text {
-                text: root.step.text;
-                wrap: word-wrap;
-                font-size: 13px * Theme.text-scale;
-                color: Theme.muted;
-                accessible-role: AccessibleRole.none;
-            }
-        }
-    }
-}
-
-/// A short label for a setting that applies to the running link.
-component Chip inherits Rectangle {
+component Btn inherits Rectangle {
     in property <string> text;
-    min-width: 0px;
-    border-radius: 6px;
-    border-width: 1px;
-    border-color: Theme.line;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 5px;
-        padding-bottom: 5px;
-        Text {
-            text: root.text;
-            font-size: 13px * Theme.text-scale;
-            font-weight: 600;
-            color: Theme.text;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: AccessibleRole.none;
-        }
-    }
-}
-
-/// The row that shows or hides the settings.
-component OptionsRow inherits Rectangle {
-    in property <bool> open;
-    callback toggled();
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    in property <bool> quiet: false;
+    /// Read after the label when the button gets focus.
+    in property <string> description;
+    callback clicked();
     callback revealed(length, length);
+    public function take-focus() { fs.focus(); }
+    /// The label's colour, for an icon drawn inside the button.
+    out property <color> ink: !root.enabled ? (root.quiet ? Theme.muted.with-alpha(0.5) : Theme.muted)
+        : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
 
     min-height: 44px;
-    accessible-role: AccessibleRole.button;
-    // Not `expandable`: Windows then offers no plain press, and Slint answers no expand request.
-    accessible-label: root.open ? "Options, shown" : "Options, hidden";
-    accessible-action-default => { root.toggled(); }
+    border-radius: 8px;
+    border-width: root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px);
+    border-color: root.selected ? Theme.primary : Theme.line;
+    background: !root.enabled ? (root.quiet ? transparent : Theme.line.with-alpha(0.2))
+        : ta.pressed ? (root.primary ? Theme.primary-hover : Theme.text.with-alpha(0.12))
+        : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
+        : root.selected ? Theme.primary.with-alpha(0.14)
+        : ta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+    animate background { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
 
-    Rectangle {
-        height: 1px;
-        y: 0px;
-        background: Theme.line;
-        opacity: 0.5;
-    }
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-checked: root.selected;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
     ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.toggled(); }
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { fs.focus(); root.clicked(); }
     }
     fs := FocusScope {
+        enabled: root.enabled;
         focus-on-click: false;
         changed has-focus => {
             if self.has-focus {
@@ -570,35 +195,134 @@ component OptionsRow inherits Rectangle {
         }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) {
-                root.toggled();
+                root.clicked();
                 return accept;
             }
             return reject;
         }
     }
     HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
+        padding-left: 12px;
+        padding-right: 12px;
         Text {
-            text: "Options";
-            font-size: 14px * Theme.text-scale;
-            font-weight: 700;
-            color: ta.has-hover ? Theme.text : Theme.muted;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
+            text: root.text;
             accessible-role: AccessibleRole.none;
+            font-size: (root.primary ? 16px : 14px) * Theme.text-scale;
+            font-weight: root.primary || root.selected ? 700 : 500;
+            color: root.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
         }
-        Path {
-            width: 16px;
-            height: 16px;
+    }
+    if root.enabled && fs.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
+/// One of a group of choices: a button that says whether it is the chosen one.
+component Choice inherits Btn {
+    accessible-role: AccessibleRole.radio-button;
+    accessible-checkable: true;
+}
+
+component Heading inherits Text {
+    // Sits low in its row, so a group keeps some room from the one above.
+    min-height: 26px;
+    vertical-alignment: bottom;
+    font-size: 13px * Theme.text-scale;
+    font-weight: 700;
+    color: Theme.muted;
+}
+
+component Note inherits Text {
+    font-size: 13px * Theme.text-scale;
+    wrap: word-wrap;
+    color: Theme.muted;
+}
+
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <string> subtitle;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    callback revealed(length, length);
+
+    // Taller when large text wraps the label, so the next row does not draw over it.
+    min-height: max(44px, row.preferred-height);
+    accessible-role: AccessibleRole.switch;
+    accessible-label: root.text;
+    accessible-description: root.subtitle;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(!root.checked); } }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.toggled(!root.checked); }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        changed has-focus => {
+            if self.has-focus {
+                root.revealed(root.absolute-position.y, root.height);
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    row := HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 44px;
+            height: 24px;
             y: (root.height - self.height) / 2;
-            viewbox-width: 16;
-            viewbox-height: 16;
-            stroke: Theme.muted;
-            stroke-width: 2px;
-            stroke-line-cap: round;
-            stroke-line-join: round;
-            commands: root.open ? "M3 5.5 L8 10.5 L13 5.5" : "M5.5 3 L10.5 8 L5.5 13";
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.checked ? Theme.primary : Theme.line;
+            background: root.checked ? Theme.primary : transparent;
+            opacity: root.enabled ? 1 : 0.5;
+            animate background { duration: Theme.reduced-motion ? 0ms : 140ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                y: 4px;
+                x: root.checked ? 24px : 4px;
+                border-radius: 8px;
+                background: root.checked ? Theme.on-primary : Theme.line;
+                // Moves with the track's colour, not ahead of it.
+                animate x, background { duration: Theme.reduced-motion ? 0ms : 140ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.text;
+                font-size: 14px * Theme.text-scale;
+                color: root.enabled ? Theme.text : Theme.muted;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.none;
+            }
+            if root.subtitle != "": Note {
+                text: root.subtitle;
+                accessible-role: AccessibleRole.none;
+            }
         }
     }
     if fs.has-focus: Rectangle {
@@ -612,239 +336,735 @@ component OptionsRow inherits Rectangle {
     }
 }
 
+component Cloud inherits Path {
+    viewbox-width: 128;
+    viewbox-height: 36;
+    fill: Theme.cloud;
+    commands: "M0 29 Q7 19 23 19 Q32 3 48 10 Q68 -6 84 13 Q111 11 128 29 Q115 34 64 34 Q13 34 0 29 Z";
+}
+
+component Sky inherits Rectangle {
+    in property <KiteFrame> f;
+    in property <float> phase;
+    in property <float> far-phase;
+    in property <bool> action-enabled;
+    in property <string> action-label;
+    callback clicked();
+
+    border-radius: 12px;
+    clip: true;
+    background: @linear-gradient(180deg, Theme.overcast-top 0%, Theme.overcast-bottom 100%);
+
+    Rectangle {
+        opacity: root.f.altitude * root.f.art;
+        background: @linear-gradient(180deg, Theme.clear-top 0%, Theme.clear-bottom 100%);
+    }
+    Cloud {
+        property <float> progress: mod(root.far-phase + 0.53, 1);
+        x: (root.width + self.width) * self.progress - self.width;
+        y: 16px;
+        width: 100px;
+        height: 26px;
+        opacity: root.f.art * (0.17 + 0.25 * root.f.altitude) * (Theme.dark ? 0.55 : 1);
+    }
+    Cloud {
+        x: (root.width + self.width) * root.phase - self.width;
+        y: root.height * 0.42;
+        width: 146px;
+        height: 38px;
+        opacity: root.f.art * (0.22 + 0.44 * root.f.altitude) * (Theme.dark ? 0.5 : 1);
+    }
+    meadow := Rectangle {
+        property <float> travel: 0.32 * root.f.altitude;
+        y: root.height * (0.68 + self.travel);
+        width: root.width;
+        // From the width: a path keeps its aspect ratio, so a lower sky would leave gaps at the sides.
+        height: self.width * 64 / 360;
+        opacity: root.f.art;
+        visible: root.f.altitude < 1;
+
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 360;
+            viewbox-height: 64;
+            fill: Theme.dark ? #354D47 : #A9BE95;
+            commands: "M0 18 C57 23 85 1 139 3 S233 28 281 15 S333 2 360 7 V64 H0 Z";
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 360;
+            viewbox-height: 64;
+            fill: Theme.dark ? #263D35 : #7F9A69;
+            commands: "M0 27 C62 7 96 7 149 19 S244 50 298 31 S343 21 360 24 V64 H0 Z";
+        }
+    }
+    Path {
+        width: root.width;
+        height: root.height;
+        // In pixels: without a viewbox the path is stretched to fill the sky, corner to corner.
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: Theme.kite-ink;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        opacity: root.f.taut * root.f.art;
+        MoveTo { x: -8; y: (root.height + 5px) / 1px; }
+        QuadraticTo {
+            control-x: (stage.x + stage.pad + stage.unit * (root.f.x7 - 17)) / 1px;
+            control-y: (stage.y + stage.pad + stage.unit * root.f.y7) / 1px;
+            x: (stage.x + stage.pad + stage.unit * root.f.x8) / 1px;
+            y: (stage.y + stage.pad + stage.unit * root.f.y8) / 1px;
+        }
+    }
+    stage := KiteStage {
+        width: min(148px, parent.height * 0.79);
+        height: self.width;
+        x: (parent.width - self.width) / 2 + 2px;
+        y: parent.height * (0.21 - 0.13 * root.f.altitude);
+        f: root.f;
+    }
+    Rectangle {
+        x: stage.x + stage.pad + stage.unit * min(root.f.x0, root.f.x1, root.f.x2, root.f.x3) - 9px;
+        y: stage.y + stage.pad + stage.unit * min(root.f.y0, root.f.y1, root.f.y2, root.f.y3) - 9px;
+        width: stage.unit * (max(root.f.x0, root.f.x1, root.f.x2, root.f.x3)
+            - min(root.f.x0, root.f.x1, root.f.x2, root.f.x3)) + 18px;
+        height: stage.unit * (max(root.f.y0, root.f.y1, root.f.y2, root.f.y3)
+            - min(root.f.y0, root.f.y1, root.f.y2, root.f.y3)) + 18px;
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.action-label;
+        accessible-enabled: root.action-enabled;
+        accessible-action-default => { if root.action-enabled { root.clicked(); } }
+        TouchArea {
+            enabled: root.action-enabled;
+            mouse-cursor: root.action-enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+component PairForm inherits VerticalLayout {
+    in property <string> fingerprint;
+    in property <bool> pending;
+    pure callback code-valid(string) -> bool;
+    callback submit(string);
+    callback revealed(length, length);
+
+    property <string> instructions: "Check that the phone shows " + root.fingerprint + ". Allow the request on the phone, then enter its 6-digit code.";
+
+    spacing: 8px;
+    Text {
+        text: root.instructions;
+        wrap: word-wrap;
+        font-size: 14px * Theme.text-scale;
+        color: Theme.text;
+    }
+    Rectangle {
+        min-height: 44px;
+        border-radius: 8px;
+        border-width: code.has-focus ? 2px : 1px;
+        border-color: code.has-focus ? Theme.focus : Theme.line;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            code := TextInput {
+                font-size: 18px * Theme.text-scale;
+                color: Theme.text;
+                input-type: InputType.number;
+                enabled: !root.pending;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-label: "6-digit code from the phone";
+                // The fingerprint is read with the field, which has the focus.
+                accessible-description: root.instructions;
+                init => { self.focus(); }
+                changed has-focus => {
+                    if self.has-focus {
+                        root.revealed(self.absolute-position.y, self.height);
+                    }
+                }
+                accepted => {
+                    if !root.pending && root.code-valid(self.text) {
+                        root.submit(self.text);
+                    }
+                }
+            }
+        }
+        if code.text == "": Text {
+            x: 12px;
+            text: "6-digit code";
+            font-size: 16px * Theme.text-scale;
+            color: Theme.muted;
+            vertical-alignment: center;
+            height: parent.height;
+        }
+    }
+    Btn {
+        text: "Confirm code";
+        enabled: !root.pending && root.code-valid(code.text);
+        description: "Type all 6 digits from the phone.";
+        clicked => { root.submit(code.text); }
+        revealed(y, h) => { root.revealed(y, h); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Kite";
     icon: @image-url("../../../assets/brand/app-icon.svg");
-    // Fits a 1366 by 768 screen at 100%; at 200% the header and the main button stay and the rest
-    // scrolls.
-    preferred-width: 380px;
-    preferred-height: 500px;
-    min-width: 340px;
-    min-height: 320px * Theme.text-scale;
+    preferred-width: 396px;
+    preferred-height: 524px;
+    min-width: 396px;
+    max-width: 396px;
+    min-height: 524px;
+    max-height: 524px;
     background: Theme.bg;
 
-    // The daemon cannot be used: this is all there is to show.
+    property <bool> dark-caption: Theme.dark;
+    callback caption-theme-changed();
+    changed dark-caption => { root.caption-theme-changed(); }
+
     in property <string> blocker;
     in property <Kind> kind;
     in property <KiteFrame> kite;
+    in property <float> cloud-phase: 0.26;
+    in property <float> far-cloud-phase: 0.26;
     in property <string> headline;
     in property <string> detail;
-    // The daemon's or adb's own words behind `detail`, to read or copy.
     in property <string> details;
     in property <string> action-label;
     in property <bool> action-enabled;
-    // The main button pairs instead of connecting: the phone is there and only the pairing is left.
+    in property <string> action-pending;
     in property <bool> main-pair;
-    // Empty unless something is missing before Connect can work; then there are three.
-    in property <[SetupStep]> steps;
-    in property <int> current-step;
-    in property <[PhoneRow]> phones;
+    in property <[string]> phones;
+    in property <int> phone-index: -1;
     in property <string> phones-note;
-    // Reach the phone over WiFi instead of USB, and the address typed for it.
     in property <bool> wifi;
     in property <string> wifi-addr;
     in property <string> wifi-error;
     in property <int> mode;
     in property <bool> kill-switch;
-    // The daemon's own setting: connect when the phone is plugged in.
     in property <bool> auto-connect;
-    // A tunnel is up: mode and kill switch show what runs and cannot change until it stops.
+    in property <bool> allow-phone-connect;
     in property <bool> locked;
+    in property <string> link-pill;
     in property <string> summary-name;
-    in property <string> summary-meta;
-    in property <[string]> chips;
+    in property <string> uptime;
     in property <string> speed-up;
     in property <string> speed-down;
     in property <bool> show-speed;
-    // 0: nothing, 1: waiting for the code, 2: paired.
     in property <int> pair-step;
     in property <string> fingerprint;
     in property <string> pair-note;
+    in property <string> pair-command;
     in property <bool> pair-enabled;
-    in property <string> pair-label: "Pair a phone";
+    in property <bool> pair-again;
+    in-out property <bool> pair-pending;
+    in-out property <bool> pair-elevating;
+    in property <bool> pair-canceling;
+    in property <string> pair-display-code;
+    in property <string> pair-display-fingerprint;
+    /// Set once the phone accepted the code: its fingerprint, shown with the Done button.
+    in property <string> pair-phone-fingerprint;
+    in-out property <string> pair-elevation-note;
 
     callback action();
+    callback kite-visibility-changed();
+    changed show-kite => { root.kite-visibility-changed(); }
     callback select-phone(int);
     callback set-wifi(bool);
     callback set-wifi-addr(string);
     callback set-mode(int);
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
+    callback set-allow-phone-connect(bool);
     callback pair-start();
+    callback dismiss-recovery();
+    pure callback pair-code-valid(string) -> bool;
+    pure callback pair-digit(string, int) -> string;
     callback pair-submit(string);
     callback pair-cancel();
+    callback pair-confirm();
 
-    // Set when a pairing button goes away under the keyboard, so the next one takes the focus.
-    property <bool> refocus: false;
-    property <bool> options-open: false;
+    property <bool> settings-page: false;
     property <bool> show-details: false;
     property <bool> copied: false;
-    property <string> wifi-hint: "Share over WiFi must be on in the Kite app on the phone. The phone and this computer must be on the same WiFi or hotspot.";
-    property <string> pair-text: "This computer is " + root.fingerprint + ". Allow it on the phone if the phone shows the same, then type the 6-digit code the phone shows.";
+    property <bool> command-copied: false;
+    property <bool> overflow: Theme.text-scale > 1.25;
+    property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
+    property <bool> pair-card: root.pairing || root.pair-command != "";
+    property <bool> can-act: root.blocker == "" && (root.pairing
+        ? !root.pair-canceling && (!root.pair-pending || root.pair-elevating)
+        : root.action-enabled && root.action-pending == "");
+    property <string> primary-label: root.pair-step == 2 ? "Done"
+        : root.pairing ? "Cancel"
+        : root.action-pending != "" ? root.action-pending : root.action-label;
+    property <string> wifi-hint: "Same WiFi as the phone, with Share over WiFi on.";
+    // The kite pauses once it is scrolled out of sight.
+    out property <bool> show-kite: !root.settings-page
+        && content.content-y + 62px + (root.pair-card ? 136px : 190px) > 0px;
 
-    changed details => {
-        if self.details == "" {
-            self.show-details = false;
-        }
+    changed pair-command => { root.command-copied = false; }
+    changed details => { if self.details == "" { self.show-details = false; } }
+    changed pair-elevating => {
+        if self.pair-elevating { self.settings-page = false; }
     }
 
-    // Scrolls the content so the control at `window-y` (in the window) with height `h` is in view.
-    function reveal(window-y: length, h: length) {
-        // The header and the main button stay above the scrolling part.
-        if window-y < sv.absolute-position.y {
-            sv.content-y = min(0px, sv.content-y + sv.absolute-position.y + 8px - window-y);
+    function primary-action() {
+        if root.pairing {
+            root.pair-cancel();
+        } else if root.main-pair {
+            root.pair-start();
         } else {
-            sv.content-y = min(0px, max(sv.height - sv.content-height,
-                sv.content-y + (window-y + h > sv.absolute-position.y + sv.height - 8px
-                    ? sv.absolute-position.y + sv.height - 8px - (window-y + h) : 0px)));
+            root.action();
         }
     }
 
-    // Lets go of the "Copied" mark after a moment.
+    // The Flickable already scrolls a focused control into view, flush with the edge; this keeps
+    // 8px around it so the focus ring shows.
+    function reveal(y: length, h: length) {
+        if content.interactive {
+            if y < 8px {
+                content.content-y = min(0px, content.content-y - y + 8px);
+            } else if y + h + 8px > content.height {
+                content.content-y = max(content.height - content.content-height,
+                    content.content-y + content.height - y - h - 8px);
+            }
+        }
+    }
+
     Timer {
         interval: 1500ms;
-        running: root.copied;
-        triggered => { root.copied = false; }
+        running: root.copied || root.command-copied;
+        triggered => { root.copied = false; root.command-copied = false; }
     }
 
-    VerticalLayout {
-        // Always on screen: what the state is and the one button that matters.
-        VerticalLayout {
-            padding: 16px;
-            padding-bottom: 8px;
-            spacing: 12px;
+    content := Flickable {
+        width: root.width;
+        height: root.height;
+        content-width: self.width;
+        // A page taller than the window scrolls: large text, a long error or WiFi settings.
+        content-height: max(self.height, body.preferred-height);
+        interactive: self.content-height > self.height;
 
-            HorizontalLayout {
-                spacing: 16px;
-                KiteStage {
-                    f: root.kite;
-                    // The state is the headline's to say; the picture only needs a name.
-                    label: "Kite";
-                    y: 0px;
+        body := VerticalLayout {
+            width: content.width;
+            height: content.content-height;
+            padding: 16px;
+            spacing: 8px;
+
+            if !root.settings-page: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 0;
+                    text: "Kite";
+                    color: Theme.text;
+                    font-size: 25px * Theme.text-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
                 }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    min-width: 0px;
-                    Text {
-                        text: root.blocker != "" ? "Kite is not available" : root.headline;
-                        wrap: word-wrap;
-                        font-size: 24px * Theme.text-scale;
-                        font-weight: 700;
+                Rectangle {
+                    height: 28px;
+                    width: min(192px, link-label.preferred-width + 18px);
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 14px;
+                    background: Theme.text.with-alpha(0.07);
+                    link-label := Text {
+                        text: root.link-pill;
+                        overflow: elide;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: 12px * Theme.text-scale;
+                        font-weight: 600;
                         color: Theme.text;
                     }
-                    // The phone, how it is reached and for how long. The name is cut when it is
-                    // long; the way and the time are not.
-                    if root.blocker == "" && root.locked && root.summary-name != "": HorizontalLayout {
-                        spacing: 4px;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                settings-button := Btn {
+                    accessible-label: "Settings";
+                    width: 44px;
+                    quiet: true;
+                    enabled: root.blocker == "" && !root.pairing;
+                    clicked => { content.content-y = 0px; root.settings-page = true; }
+                    revealed(y, h) => { root.reveal(y, h); }
+                    // The gear of the Android app (res/drawable/ic_settings.xml), 24 units drawn at
+                    // 20 px; stroke widths are in pixels, so they are scaled by hand.
+                    for part in [
+                        { width: 2, commands: "M12,5.5 A6.5,6.5 0,1 1,12 18.5 A6.5,6.5 0,1 1,12 5.5 Z M12,9.5 A2.5,2.5 0,1 1,12 14.5 A2.5,2.5 0,1 1,12 9.5 Z" },
+                        { width: 3, commands: "M12,6 L12,2.5 M12,18 L12,21.5 M6,12 L2.5,12 M18,12 L21.5,12 M16.24,7.76 L18.72,5.28 M7.76,7.76 L5.28,5.28 M16.24,16.24 L18.72,18.72 M7.76,16.24 L5.28,18.72" },
+                    ]: Path {
+                        x: (settings-button.width - self.width) / 2;
+                        y: (settings-button.height - self.height) / 2;
+                        width: 20px;
+                        height: 20px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: settings-button.ink;
+                        stroke-width: part.width * 20px / 24;
+                        commands: part.commands;
+                        accessible-role: AccessibleRole.none;
+                    }
+                }
+            }
+
+            if !root.settings-page: Sky {
+                height: root.pair-card ? 136px : 190px;
+                f: root.kite;
+                phase: Theme.reduced-motion ? 0.26 : root.cloud-phase;
+                far-phase: Theme.reduced-motion ? 0.26 : root.far-cloud-phase;
+                action-enabled: root.can-act && !root.pairing;
+                action-label: root.primary-label;
+                clicked => { root.primary-action(); }
+            }
+
+            if !root.settings-page: VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.blocker != "" ? "Kite is not available"
+                        : root.pair-step == 2 ? "Phone paired"
+                        : root.pairing ? "Pair a phone" : root.headline;
+                    color: Theme.text;
+                    font-size: 23px * Theme.text-scale;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if !root.pairing || root.pair-step == 2: Note {
+                    text: root.blocker != "" ? root.blocker
+                        : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
+                    horizontal-alignment: center;
+                    wrap: root.overflow || root.blocker != "" || root.details != "" ? word-wrap : no-wrap;
+                    overflow: elide;
+                }
+            }
+
+            if !root.settings-page && root.blocker == "" && root.pair-elevating && root.pair-display-code == "": Note {
+                text: root.pair-elevation-note;
+                horizontal-alignment: center;
+            }
+            if !root.settings-page && !root.locked && !root.pairing && root.pair-elevation-note != "": Note {
+                text: root.pair-elevation-note;
+                horizontal-alignment: center;
+            }
+            if !root.settings-page && !root.locked && root.pair-note != "": Note {
+                text: root.pair-note;
+                horizontal-alignment: center;
+            }
+            if !root.settings-page && root.pair-pending && root.pair-step == 0: Note {
+                text: "Open Kite on your phone and look for the pairing request.";
+                horizontal-alignment: center;
+            }
+            if !root.settings-page && root.pair-display-code != "" && root.pair-phone-fingerprint == "": VerticalLayout {
+                spacing: 6px;
+                Note {
+                    text: "Enter this code in Kite on your phone";
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: center;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Pairing code " + root.pair-display-code;
+                    for i in 6: Rectangle {
+                        width: 42px;
+                        height: 48px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.surface;
                         Text {
-                            text: root.summary-name;
-                            font-size: 14px * Theme.text-scale;
+                            text: root.pair-digit(root.pair-display-code, i);
+                            font-size: 24px * Theme.text-scale;
+                            font-weight: 600;
                             color: Theme.text;
-                            min-width: 0px;
-                            horizontal-stretch: 0;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                }
+                Note {
+                    text: "Fingerprint " + root.pair-display-fingerprint;
+                    horizontal-alignment: center;
+                }
+            }
+            if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
+                spacing: 6px;
+                Note {
+                    text: "When Kite on your phone says Code accepted, click Done. If it does not, click Cancel.";
+                    horizontal-alignment: center;
+                }
+                Note {
+                    text: "Phone fingerprint " + root.pair-phone-fingerprint;
+                    horizontal-alignment: center;
+                }
+                Btn {
+                    text: "Done";
+                    primary: true;
+                    description: "My phone says Code accepted";
+                    enabled: !root.pair-canceling && !root.pair-pending;
+                    clicked => { root.pair-confirm(); }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+            }
+            if !root.settings-page && root.pair-step == 1: PairForm {
+                fingerprint: root.fingerprint;
+                pending: root.pair-pending;
+                code-valid(code) => { root.pair-code-valid(code) }
+                revealed(y, h) => { root.reveal(y, h); }
+                submit(code) => { root.pair-submit(code); }
+            }
+            if !root.settings-page && !root.pairing && root.pair-command != "": VerticalLayout {
+                spacing: 4px;
+                Note {
+                    text: "Pairing needs administrator access.";
+                    horizontal-alignment: center;
+                }
+                command := TextInput {
+                    text: root.pair-command;
+                    visible: false;
+                    enabled: false;
+                    read-only: true;
+                }
+                Btn {
+                    text: root.command-copied ? "Copied" : "Copy pairing command";
+                    description: "Run the command in a terminal with administrator access.";
+                    clicked => {
+                        command.select-all();
+                        command.copy();
+                        root.command-copied = true;
+                    }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+            }
+            if !root.settings-page && root.show-speed && !root.pairing: VerticalLayout {
+                spacing: 8px;
+                Note {
+                    text: root.summary-name;
+                    horizontal-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for stat[i] in ["↓ " + root.speed-down, "↑ " + root.speed-up, root.uptime]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: 6px;
+                        background: Theme.text.with-alpha(0.07);
+                        Text {
+                            text: stat;
+                            accessible-label: i == 0 ? "Download " + root.speed-down
+                                : i == 1 ? "Upload " + root.speed-up : "Connected for " + root.uptime;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 13px * Theme.text-scale;
+                            font-weight: 600;
+                            color: Theme.text;
                             overflow: elide;
                         }
-                        Text {
-                            text: "· " + root.summary-meta;
-                            font-size: 14px * Theme.text-scale;
-                            color: Theme.text;
+                    }
+                }
+            }
+            if !root.settings-page: Rectangle { vertical-stretch: 1; }
+            if !root.settings-page && root.blocker == "": HorizontalLayout {
+                spacing: 8px;
+                Btn {
+                    min-height: 48px;
+                    horizontal-stretch: 1;
+                    // Cancel steps back while the Done button above is the one to press.
+                    primary: root.pair-phone-fingerprint == "";
+                    property <int> pairing-step: root.pair-step;
+                    changed pairing-step => {
+                        if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {
+                            self.take-focus();
                         }
-                        Rectangle { horizontal-stretch: 1; }
                     }
-                    // Two lines are always kept: a message does not move the button, and a wrapped text is
-                    // given the room of its second line.
-                    if root.blocker == "": Text {
-                        text: root.detail;
-                        wrap: word-wrap;
-                        font-size: 13px * Theme.text-scale;
-                        color: Theme.muted;
-                        min-height: 2.5 * 13px * Theme.text-scale;
-                        vertical-alignment: top;
-                    }
+                    text: root.primary-label;
+                    enabled: root.can-act;
+                    description: root.headline + ". " + root.detail;
+                    clicked => { root.primary-action(); }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+                if root.pair-again && !root.pairing: Btn {
+                    text: "Cancel";
+                    clicked => { root.dismiss-recovery(); }
                 }
             }
 
-            if root.blocker == "" && root.pair-step == 0: Btn {
-                text: root.action-label;
-                primary: !root.locked;
-                large: true;
-                enabled: root.action-enabled;
-                min-height: 52px;
-                // The result of the press is the button's own state, so it is read with it.
-                spoken: root.action-label + ", " + root.headline;
-                description: root.detail;
-                // Back from the pairing, the focus returns to where it was.
-                init => {
-                    if root.refocus {
-                        root.refocus = false;
-                        self.take-focus();
-                    }
-                }
-                clicked => {
-                    if root.main-pair {
-                        root.pair-start();
-                    } else {
-                        root.action();
-                    }
-                }
-            }
-        }
-
-        sv := ScrollView {
-            // The content takes the width of the window; long text wraps or is cut, never widens it.
-            content-width: self.width;
-            VerticalLayout {
-                padding: 16px;
-                padding-top: 8px;
-                spacing: 12px;
+            if root.settings-page: HorizontalLayout {
                 alignment: start;
-
-                if root.blocker != "": Text {
-                    text: root.blocker;
-                    wrap: word-wrap;
-                    font-size: 16px * Theme.text-scale;
-                    color: Theme.text;
+                spacing: 12px;
+                Btn {
+                    text: "← Back";
+                    accessible-description: root.show-details ? "Back to settings" : "Back to the connection page";
+                    quiet: true;
+                    init => { self.take-focus(); }
+                    clicked => {
+                        content.content-y = 0px;
+                        if root.show-details {
+                            root.show-details = false;
+                        } else {
+                            root.settings-page = false;
+                        }
+                    }
                 }
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: 23px * Theme.text-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
 
-                // The raw words behind a short message, when the user wants them.
-                if root.blocker == "" && root.details != "": VerticalLayout {
-                    spacing: 8px;
+            // The window measures this list at the width its text would like, not the width it
+            // gets, which is short when large text wraps; its own measure is right.
+            if root.settings-page && !root.show-details: Rectangle {
+                min-height: list.preferred-height;
+                list := VerticalLayout {
+                    spacing: 5px;
+                    Heading { text: "Transport"; }
                     HorizontalLayout {
-                        spacing: 8px;
-                        Btn {
-                            text: root.show-details ? "Hide details" : "Show details";
-                            clicked => { root.show-details = !root.show-details; }
+                        spacing: 6px;
+                        Choice {
+                            text: "USB";
+                            selected: !root.wifi;
+                            enabled: !root.locked;
+                            clicked => { root.set-wifi(false); }
                             revealed(y, h) => { root.reveal(y, h); }
                         }
+                        Choice {
+                            text: "WiFi";
+                            selected: root.wifi;
+                            enabled: !root.locked;
+                            clicked => { root.set-wifi(true); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    if !root.wifi && root.phones.length > 0: ComboBox {
+                        min-height: 40px;
+                        min-width: 0px;
+                        model: root.phones;
+                        current-index: root.phone-index;
+                        enabled: !root.locked;
+                        selected => { root.select-phone(self.current-index); }
+                        accessible-label: "USB phone";
+                    }
+                    if !root.wifi && root.phones.length == 0: Note { text: root.phones-note; }
+                    if root.wifi: Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        border-width: addr.has-focus ? 2px : 1px;
+                        border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            addr := TextInput {
+                                min-width: 0px;
+                                text: root.wifi-addr;
+                                font-size: 15px * Theme.text-scale;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                                enabled: !root.locked;
+                                accessible-label: "Phone IP address";
+                                accessible-description: root.wifi-error != "" ? root.wifi-error
+                                    : "Leave blank for automatic discovery. " + root.wifi-hint;
+                                changed has-focus => {
+                                    if self.has-focus { root.reveal(self.absolute-position.y, self.height); }
+                                }
+                                edited => { root.set-wifi-addr(self.text); }
+                            }
+                        }
+                        if addr.text == "": Note {
+                            x: 12px;
+                            text: "Auto";
+                            vertical-alignment: center;
+                            height: parent.height;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                    if root.wifi: Note {
+                        text: root.wifi-error != "" ? root.wifi-error : root.wifi-hint;
+                    }
+
+                    Heading { text: "Mode"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Choice {
+                            text: "Full";
+                            selected: root.mode == 0;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(0); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        Choice {
+                            text: "Proxy only";
+                            selected: root.mode == 1;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(1); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    Toggle {
+                        text: "Kill switch";
+                        subtitle: "Block traffic if phone drops";
+                        checked: root.kill-switch;
+                        enabled: root.mode == 0 && !root.locked;
+                        toggled(on) => { root.set-kill-switch(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
+                        text: "Auto-connect on USB plug-in";
+                        checked: root.auto-connect;
+                        toggled(on) => { root.set-auto-connect(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
+                        text: "Allow paired phone to start connect";
+                        subtitle: "Only when plugged in by USB";
+                        checked: root.allow-phone-connect;
+                        toggled(on) => { root.set-allow-phone-connect(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 6px;
                         Btn {
-                            text: root.copied ? "Copied" : "Copy";
-                            description: "Copies the details to the clipboard.";
+                            text: "+ Pair another phone";
+                            enabled: root.pair-enabled;
                             clicked => {
-                                root.show-details = true;
-                                raw.select-all();
-                                raw.copy();
-                                root.copied = true;
+                                content.content-y = 0px;
+                                root.settings-page = false;
+                                root.pair-start();
                             }
                             revealed(y, h) => { root.reveal(y, h); }
                         }
+                        if root.details != "": Btn {
+                            text: "Error details";
+                            clicked => { content.content-y = 0px; root.show-details = true; }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
                     }
-                    // Always there, so Copy works with the details hidden.
-                    Rectangle {
-                        clip: true;
-                        height: root.show-details ? raw.preferred-height + 20px : 0px;
-                        border-radius: 8px;
-                        border-width: root.show-details ? 1px : 0px;
-                        border-color: Theme.line;
-                        background: Theme.surface;
+                }
+            }
+            if root.settings-page && root.show-details: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Heading { text: "Error details"; }
+                Rectangle {
+                    min-height: 150px;
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        padding: 10px;
                         raw := TextInput {
-                            x: 10px;
-                            y: 10px;
-                            width: parent.width - 20px;
-                            text: root.details;
                             read-only: true;
-                            // Hidden, it is not a stop for the keyboard or the screen reader.
-                            enabled: root.show-details;
+                            text: root.details;
                             wrap: word-wrap;
                             font-size: 13px * Theme.text-scale;
                             color: Theme.text;
@@ -852,275 +1072,15 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-
-                if root.blocker == "" && root.pair-note != "" && root.pair-step == 0: Note { text: root.pair-note; }
-
-                if root.blocker == "" && root.pair-step == 0 && root.steps.length == 3: VerticalLayout {
-                    spacing: 8px;
-                    for step[i] in root.steps: StepCard {
-                        number: i + 1;
-                        step: step;
-                        current: i == root.current-step;
+                Btn {
+                    text: root.copied ? "Copied" : "Copy error details";
+                    init => { self.take-focus(); }
+                    clicked => {
+                        raw.select-all();
+                        raw.copy();
+                        root.copied = true;
                     }
-                }
-
-                if root.blocker == "" && root.locked && root.pair-step == 0: VerticalLayout {
-                    spacing: 12px;
-                    if root.show-speed: HorizontalLayout {
-                        spacing: 16px;
-                        alignment: center;
-                        // A fixed width, so a number changing does not move the other one.
-                        Text {
-                            text: "↑ " + root.speed-up;
-                            min-width: 130px * Theme.text-scale;
-                            font-size: 14px * Theme.text-scale;
-                            color: Theme.text;
-                            accessible-label: "Upload " + root.speed-up;
-                        }
-                        Text {
-                            text: "↓ " + root.speed-down;
-                            min-width: 130px * Theme.text-scale;
-                            font-size: 14px * Theme.text-scale;
-                            color: Theme.text;
-                            accessible-label: "Download " + root.speed-down;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: "Settings in use";
-                        for chip in root.chips: Chip { text: chip; }
-                    }
-                }
-
-                if root.blocker == "" && root.pair-step == 1: VerticalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: root.pair-text;
-                        wrap: word-wrap;
-                        font-size: 14px * Theme.text-scale;
-                        color: Theme.text;
-                    }
-                    Rectangle {
-                        min-height: 44px;
-                        border-radius: 8px;
-                        border-width: code.has-focus ? 2px : 1px;
-                        border-color: code.has-focus ? Theme.focus : Theme.line;
-                        background: Theme.surface;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            code := TextInput {
-                                font-size: 18px * Theme.text-scale;
-                                color: Theme.text;
-                                input-type: InputType.number;
-                                single-line: true;
-                                vertical-alignment: center;
-                                accessible-label: "6-digit code from the phone";
-                                // The fingerprint is read with the field, which has the focus.
-                                accessible-description: root.pair-text;
-                                init => { self.focus(); }
-                                changed has-focus => {
-                                    if self.has-focus {
-                                        root.reveal(self.absolute-position.y, self.height);
-                                    }
-                                }
-                                accepted => {
-                                    if self.text.character-count == 6 {
-                                        root.refocus = true;
-                                        root.pair-submit(self.text);
-                                    }
-                                }
-                            }
-                        }
-                        if code.text == "": Text {
-                            x: 12px;
-                            text: "6-digit code";
-                            font-size: 16px * Theme.text-scale;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                            height: parent.height;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Btn {
-                            text: "Pair";
-                            primary: true;
-                            enabled: code.text.character-count == 6;
-                            description: code.text.character-count == 6 ? "" : "Type all 6 digits first.";
-                            clicked => {
-                                root.refocus = true;
-                                root.pair-submit(code.text);
-                            }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        Btn {
-                            text: "Cancel";
-                            clicked => {
-                                root.refocus = true;
-                                root.pair-cancel();
-                            }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                    }
-                }
-                if root.blocker == "" && root.pair-step == 2: VerticalLayout {
-                    spacing: 8px;
-                    Btn {
-                        text: "Done";
-                        description: root.pair-note;
-                        init => { self.take-focus(); }
-                        clicked => {
-                            root.refocus = true;
-                            root.pair-cancel();
-                        }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    if root.pair-note != "": Note { text: root.pair-note; }
-                }
-
-                if root.blocker == "" && root.pair-step == 0: OptionsRow {
-                    open: root.options-open;
-                    toggled => { root.options-open = !root.options-open; }
                     revealed(y, h) => { root.reveal(y, h); }
-                }
-
-                if root.blocker == "" && root.pair-step == 0 && root.options-open: VerticalLayout {
-                    spacing: 16px;
-                    if root.locked: Note { text: "These stay as they are until you disconnect."; }
-
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Phone"; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Choice {
-                                text: "USB";
-                                selected: !root.wifi;
-                                enabled: !root.locked;
-                                clicked => { root.set-wifi(false); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                            Choice {
-                                text: "WiFi";
-                                selected: root.wifi;
-                                enabled: !root.locked;
-                                clicked => { root.set-wifi(true); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                        }
-                        if !root.wifi: VerticalLayout {
-                            spacing: 8px;
-                            for item[i] in root.phones: Phone {
-                                phone: item;
-                                picked => { root.select-phone(i); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                            if root.phones-note != "": Note { text: root.phones-note; }
-                        }
-                        if root.wifi: VerticalLayout {
-                            spacing: 8px;
-                            Rectangle {
-                                min-height: 44px;
-                                clip: true;
-                                border-radius: 8px;
-                                border-width: addr.has-focus ? 2px : 1px;
-                                border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
-                                background: Theme.surface;
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    addr := TextInput {
-                                        min-width: 0px;
-                                        text: root.wifi-addr;
-                                        font-size: 16px * Theme.text-scale;
-                                        color: Theme.text;
-                                        single-line: true;
-                                        vertical-alignment: center;
-                                        enabled: !root.locked;
-                                        accessible-label: "Phone address";
-                                        accessible-description: root.wifi-error != "" ? root.wifi-error : "Leave it empty to find the phone automatically. " + root.wifi-hint;
-                                        changed has-focus => {
-                                            if self.has-focus {
-                                                root.reveal(self.absolute-position.y, self.height);
-                                            }
-                                        }
-                                        edited => { root.set-wifi-addr(self.text); }
-                                    }
-                                }
-                                if addr.text == "": Text {
-                                    x: 12px;
-                                    text: "Find it automatically";
-                                    font-size: 16px * Theme.text-scale;
-                                    color: Theme.muted;
-                                    vertical-alignment: center;
-                                    height: parent.height;
-                                }
-                            }
-                            if root.wifi-error != "": Text {
-                                text: root.wifi-error;
-                                wrap: word-wrap;
-                                font-size: 13px * Theme.text-scale;
-                                font-weight: 600;
-                                color: Theme.text;
-                            }
-                            Note { text: root.wifi-hint; }
-                        }
-                    }
-
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Share"; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Choice {
-                                text: "Full";
-                                selected: root.mode == 0;
-                                enabled: !root.locked;
-                                clicked => { root.set-mode(0); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                            Choice {
-                                text: "Proxy only";
-                                selected: root.mode == 1;
-                                enabled: !root.locked;
-                                clicked => { root.set-mode(1); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                        }
-                        Note {
-                            text: root.mode == 0
-                                ? "All traffic of this computer goes through the phone."
-                                : "A SOCKS5 proxy on 127.0.0.1:1080. Only programs set to use it go through the phone.";
-                        }
-                        Toggle {
-                            text: "Block traffic if the phone disconnects";
-                            enabled: root.mode == 0 && !root.locked;
-                            checked: root.kill-switch;
-                            toggled(on) => { root.set-kill-switch(on); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        Toggle {
-                            text: "Connect when the phone is plugged in";
-                            checked: root.auto-connect;
-                            toggled(on) => { root.set-auto-connect(on); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        Note { text: "USB only. It repeats your last USB connection."; }
-                    }
-
-                    VerticalLayout {
-                        spacing: 8px;
-                        Heading { text: "Pairing"; }
-                        Btn {
-                            text: root.pair-label;
-                            enabled: root.pair-enabled;
-                            clicked => { root.pair-start(); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                    }
                 }
             }
         }

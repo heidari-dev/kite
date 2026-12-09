@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 /// Time between polls while the window is open, and while only the tray is.
 const POLL_OPEN: Duration = Duration::from_secs(1);
@@ -16,12 +17,100 @@ const POLL_TRAY: Duration = Duration::from_secs(3);
 const SLOW: Duration = Duration::from_secs(3);
 /// The daemon answers a poll at once; a command may take long (pairing dials the phone).
 const POLL_WAIT: Duration = Duration::from_secs(5);
-const COMMAND_WAIT: Duration = Duration::from_secs(35);
+pub(crate) const COMMAND_WAIT: Duration = Duration::from_secs(35);
 /// Connecting this long gets a hint about the phone.
 const SLOW_CONNECT: Duration = Duration::from_secs(15);
 
-const NO_FINGERPRINT: &str = "The daemon did not say which computer this is, so the phone's \
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Discovery {
+    pub paired: bool,
+    pub pair_requested: bool,
+}
+
+pub type ProbeResult = Result<Discovery, String>;
+
+pub async fn discover(
+    socket: PathBuf,
+    mut selected: watch::Receiver<Option<Transport>>,
+    publish: impl Fn(Transport, ProbeResult),
+) {
+    loop {
+        let target = selected.borrow_and_update().clone();
+        if let Some(transport) = target {
+            let request = Request::Probe {
+                transport: transport.clone(),
+            };
+            let reply = tokio::select! {
+                result = call(&socket, &request, Duration::from_secs(7)) => result,
+                changed = selected.changed() => {
+                    if changed.is_err() { return; }
+                    continue;
+                }
+            };
+            if let Some(result) = probe_result(reply) {
+                publish(transport, result);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(SLOW) => {},
+                changed = selected.changed() => if changed.is_err() { return; },
+            }
+        } else if selected.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeResult> {
+    Some(match reply {
+        Ok(r) => r
+            .pair_requested
+            .map(|pair_requested| Discovery {
+                paired: r.probe_paired.unwrap_or(false),
+                pair_requested,
+            })
+            .ok_or_else(|| "The daemon did not report phone readiness.".into()),
+        Err(CallError::Refused(why))
+            if why == "the phone is already in use"
+                || why == "discovery is already in progress" =>
+        {
+            return None;
+        }
+        Err(CallError::Refused(why) | CallError::Unreachable(why)) => Err(why),
+    })
+}
+
+pub(crate) const NO_FINGERPRINT: &str =
+    "The daemon did not say which computer this is, so the phone's \
      fingerprint cannot be checked. Update Kite and try again.";
+
+#[cfg(any(test, target_os = "linux"))]
+fn linux_pair_command(transport: &Transport, refusal: Option<&str>) -> Option<String> {
+    if !refusal.is_some_and(|why| why.starts_with("changing the paired phones needs root")) {
+        return None;
+    }
+    Request::PairStart {
+        transport: transport.clone(),
+    }
+    .check()
+    .ok()?;
+    let args = match transport {
+        Transport::Usb { serial: None } => "--usb".into(),
+        Transport::Usb {
+            serial: Some(serial),
+        } => format!("--usb --serial '{serial}'"),
+        Transport::Wifi { addr: None } => "--wifi".into(),
+        Transport::Wifi { addr: Some(addr) }
+            if !addr.starts_with('-')
+                && addr
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_:[]%".contains(&c)) =>
+        {
+            format!("--wifi '{addr}'")
+        }
+        _ => return None,
+    };
+    Some(format!("sudo kite pair {args}"))
+}
 
 /// What the user asked for.
 #[derive(PartialEq, Eq)]
@@ -31,21 +120,31 @@ pub enum Cmd {
         mode: Mode,
         kill_switch: bool,
     },
+    #[cfg(windows)]
+    RetryConnect(Request),
+    #[cfg(windows)]
+    DismissRecovery,
     Disconnect,
     /// "Connect when the phone is plugged in", which the daemon keeps.
     SetAutoConnect {
         on: bool,
     },
-    // Not sent on Windows (pairing runs elevated in its own window) or on Linux (the daemon refuses
-    // the app, so the window shows the command to run).
-    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+    SetAllowPhoneConnect {
+        on: bool,
+    },
+    #[cfg_attr(windows, allow(dead_code))]
     PairStart {
         transport: Transport,
     },
+    #[cfg(not(windows))]
     Pair {
         code: String,
     },
+    #[cfg(not(windows))]
     PairCancel,
+    /// Done: the phone says the code was accepted.
+    #[cfg(not(windows))]
+    PairConfirm,
     /// The window opened: ask for everything now.
     Refresh,
 }
@@ -54,12 +153,21 @@ pub enum Cmd {
 impl std::fmt::Debug for Cmd {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(not(windows))]
             Self::Pair { .. } => f.write_str("Pair { code: .. }"),
             Self::Connect { mode, .. } => write!(f, "Connect {{ mode: {mode:?}, .. }}"),
+            #[cfg(windows)]
+            Self::RetryConnect(_) => f.write_str("RetryConnect { .. }"),
+            #[cfg(windows)]
+            Self::DismissRecovery => f.write_str("DismissRecovery"),
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
+            Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
+            #[cfg(not(windows))]
             Self::PairCancel => f.write_str("PairCancel"),
+            #[cfg(not(windows))]
+            Self::PairConfirm => f.write_str("PairConfirm"),
             Self::Refresh => f.write_str("Refresh"),
         }
     }
@@ -71,9 +179,34 @@ pub enum Pair {
     Idle,
     /// The phone is showing a code. The fingerprint is this computer's, for the user to compare
     /// with the one on the phone.
-    Waiting { fingerprint: String },
+    Waiting {
+        fingerprint: String,
+    },
+    #[cfg(not(windows))]
+    Display {
+        fingerprint: String,
+        attempt: kite_ipc::DisplayPairing,
+    },
+    /// The phone accepted the code. Nothing is stored until the user clicks Done, which they
+    /// should only do once the phone says Code accepted: whatever answered the dial can claim a
+    /// match.
+    /// The fingerprint is the phone's.
+    #[cfg(not(windows))]
+    Confirm {
+        fingerprint: String,
+        attempt: u64,
+    },
     /// Paired; the start of the phone's key.
+    #[cfg(not(windows))]
     Done(String),
+    Failed(String),
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    pub request: Request,
+    expires: Instant,
 }
 
 /// Everything the UI shows.
@@ -91,6 +224,13 @@ pub struct View {
     pub up: u64,
     pub down: u64,
     pub pair: Pair,
+    #[cfg(target_os = "linux")]
+    pub linux_pair_fallback: Option<(Transport, String)>,
+    #[cfg(windows)]
+    pub recovery: Option<Recovery>,
+    /// Lets the window acknowledge a reply even if two attempts have the same outcome.
+    pub pair_answers: u64,
+    pub action_answers: u64,
     /// The daemon refused the last command; its words.
     pub message: Option<String>,
     /// Seconds the tunnel has been up.
@@ -110,6 +250,20 @@ pub enum Icon {
 impl View {
     pub fn state(&self) -> Option<State> {
         self.status.as_ref().map(|s| s.state)
+    }
+
+    pub fn can_pair(&self) -> bool {
+        self.unreachable.is_none() && self.state() == Some(State::Idle)
+    }
+
+    pub fn recovery_request(&self) -> Option<&Request> {
+        #[cfg(windows)]
+        if let Some(offer) = &self.recovery {
+            if offer.expires > Instant::now() && self.can_pair() {
+                return Some(&offer.request);
+            }
+        }
+        None
     }
 
     /// The last connection attempt or link ended with an error and nothing is running.
@@ -178,9 +332,13 @@ struct Worker {
     socket: PathBuf,
     view: View,
     meter: Meter,
+    #[cfg(windows)]
+    pending_connect: Option<Request>,
     slow_at: Option<Instant>,
     /// When the last `PairStart` was answered.
     pair_at: Option<Instant>,
+    #[cfg(not(windows))]
+    display_answer: Option<tokio::task::JoinHandle<Result<kite_ipc::Response, CallError>>>,
     /// Since when the daemon says Connecting.
     connecting_at: Option<Instant>,
 }
@@ -196,14 +354,7 @@ pub async fn run(
     visible: Arc<AtomicBool>,
     publish: impl Fn(View),
 ) {
-    let mut w = Worker {
-        socket,
-        view: View::default(),
-        meter: Meter::default(),
-        slow_at: None,
-        pair_at: None,
-        connecting_at: None,
-    };
+    let mut w = Worker::new(socket);
     let mut shown = None;
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
@@ -226,7 +377,32 @@ pub async fn run(
     }
 }
 
+#[cfg(windows)]
+fn pairing_refused(message: &str) -> bool {
+    matches!(
+        message,
+        "the phone refused this computer"
+            | "the phone is not paired with this computer"
+            | "the phone does not know this computer; run kite pair"
+    )
+}
+
 impl Worker {
+    fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            view: View::default(),
+            meter: Meter::default(),
+            #[cfg(windows)]
+            pending_connect: None,
+            slow_at: None,
+            pair_at: None,
+            #[cfg(not(windows))]
+            display_answer: None,
+            connecting_at: None,
+        }
+    }
+
     async fn ask(&mut self, req: Request, wait: Duration) -> Option<kite_ipc::Response> {
         match call(&self.socket, &req, wait).await {
             Ok(r) => Some(r),
@@ -235,7 +411,12 @@ impl Worker {
                 None
             }
             Err(CallError::Refused(m)) => {
-                self.view.message = Some(m);
+                if !matches!(
+                    req,
+                    Request::Status {} | Request::Stats {} | Request::Peers {}
+                ) {
+                    self.view.message = Some(m);
+                }
                 None
             }
         }
@@ -256,58 +437,262 @@ impl Worker {
                     kill_switch: kill_switch && mode == Mode::Tun,
                     listen: None,
                 };
+                #[cfg(windows)]
+                {
+                    self.view.recovery = None;
+                    if self.ask(req.clone(), COMMAND_WAIT).await.is_some()
+                        || self.view.message.as_deref().is_some_and(pairing_refused)
+                    {
+                        self.pending_connect = Some(req);
+                    }
+                }
+                #[cfg(not(windows))]
                 self.ask(req, COMMAND_WAIT).await;
+                self.view.action_answers = self.view.action_answers.wrapping_add(1);
             }
+            #[cfg(windows)]
+            Cmd::RetryConnect(req) => {
+                if self.view.recovery_request() == Some(&req) {
+                    self.slow_at = None;
+                    self.meter.reset();
+                    self.view.recovery = None;
+                    self.ask(req, COMMAND_WAIT).await;
+                }
+                self.view.action_answers = self.view.action_answers.wrapping_add(1);
+            }
+            #[cfg(windows)]
+            Cmd::DismissRecovery => self.view.recovery = None,
             Cmd::Disconnect => {
+                #[cfg(windows)]
+                {
+                    self.pending_connect = None;
+                    self.view.recovery = None;
+                }
                 self.ask(Request::Disconnect {}, COMMAND_WAIT).await;
+                self.view.action_answers = self.view.action_answers.wrapping_add(1);
             }
             Cmd::SetAutoConnect { on } => {
                 self.ask(Request::SetAutoConnect { on }, COMMAND_WAIT).await;
             }
+            Cmd::SetAllowPhoneConnect { on } => {
+                self.ask(Request::SetAllowPhoneConnect { on }, COMMAND_WAIT)
+                    .await;
+            }
             Cmd::PairStart { transport } => {
+                #[cfg(not(windows))]
+                if self.display_answer.is_some() {
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                let target = {
+                    self.view.linux_pair_fallback = None;
+                    transport.clone()
+                };
+                #[cfg(windows)]
                 let req = Request::PairStart { transport };
-                if let Some(r) = self.ask(req, COMMAND_WAIT).await {
-                    // The fingerprint is the user's only check that the phone talks to this
-                    // computer, so a daemon that does not give one ends the pairing.
-                    self.pair_at = Some(Instant::now());
-                    self.view.pair = match r.fingerprint {
-                        Some(fingerprint) => Pair::Waiting { fingerprint },
-                        None => {
-                            self.view.message = Some(NO_FINGERPRINT.into());
-                            Pair::Idle
+                #[cfg(not(windows))]
+                let req = match transport {
+                    Transport::Usb { serial } => Request::PairDisplayStart { serial },
+                    Transport::Wifi { addr } => Request::PairDisplayWifiStart { addr },
+                    transport => Request::PairStart { transport },
+                };
+                let reply = self.ask(req, COMMAND_WAIT).await;
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
+                match reply {
+                    Some(r) => {
+                        self.pair_at = Some(Instant::now());
+                        self.view.pair = match r.fingerprint.filter(|value| !value.is_empty()) {
+                            Some(fingerprint) => {
+                                #[cfg(not(windows))]
+                                if let Some(attempt) = r.display_pairing {
+                                    if !crate::valid_pair_code(&attempt.code) {
+                                        self.view.pair = Pair::Failed(
+                                            "The daemon returned an invalid pairing code.".into(),
+                                        );
+                                        return;
+                                    }
+                                    let socket = self.socket.clone();
+                                    let request = Request::PairDisplayWait {
+                                        attempt: attempt.attempt,
+                                    };
+                                    self.display_answer = Some(tokio::spawn(async move {
+                                        call(&socket, &request, Duration::from_secs(125)).await
+                                    }));
+                                    self.view.pair = Pair::Display {
+                                        fingerprint,
+                                        attempt,
+                                    };
+                                    return;
+                                }
+                                Pair::Waiting { fingerprint }
+                            }
+                            None => Pair::Failed(NO_FINGERPRINT.into()),
+                        };
+                    }
+                    None => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(command) =
+                            linux_pair_command(&target, self.view.message.as_deref())
+                        {
+                            self.view.linux_pair_fallback = Some((target, command));
+                            self.view.message = None;
+                            self.view.pair = Pair::Idle;
+                            return;
                         }
-                    };
+                        self.pair_failed("Could not start pairing. Try again.");
+                    }
                 }
             }
+            #[cfg(not(windows))]
             Cmd::Pair { code } => {
-                // One try per start, whatever the code: the dialog is over either way.
-                let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
-                self.view.pair = match r.and_then(|r| r.peers?.into_iter().next()) {
-                    Some(key) => Pair::Done(key.chars().take(8).collect()),
-                    None => Pair::Idle,
-                };
-                self.slow_at = None;
+                if matches!(self.view.pair, Pair::Waiting { .. }) {
+                    let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
+                    match r.and_then(|r| r.peers?.into_iter().next()) {
+                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                    }
+                    self.slow_at = None;
+                }
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
             }
-            Cmd::PairCancel => self.view.pair = Pair::Idle,
+            #[cfg(not(windows))]
+            Cmd::PairConfirm => {
+                if let Pair::Confirm { attempt, .. } = self.view.pair {
+                    let request = Request::PairDisplayAnswer {
+                        attempt,
+                        allow: true,
+                    };
+                    let r = self.ask(request, COMMAND_WAIT).await;
+                    match r.and_then(|r| r.peers?.into_iter().next()) {
+                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                    }
+                }
+                self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
+            }
+            #[cfg(not(windows))]
+            Cmd::PairCancel => {
+                if let Some(answer) = self.display_answer.take() {
+                    // Closing the request stream cancels the wait for the phone.
+                    answer.abort();
+                }
+                let attempt = match &self.view.pair {
+                    Pair::Display { attempt, .. } => Some(attempt.attempt),
+                    Pair::Confirm { attempt, .. } => Some(*attempt),
+                    _ => None,
+                };
+                if let Some(attempt) = attempt {
+                    // The wait may not have reached the daemon yet.
+                    let request = Request::PairDisplayAnswer {
+                        attempt,
+                        allow: false,
+                    };
+                    let _ = call(&self.socket, &request, POLL_WAIT).await;
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    self.view.linux_pair_fallback = None;
+                }
+                self.view.pair = if matches!(self.view.pair, Pair::Waiting { .. }) {
+                    Pair::Failed(
+                        "Pairing closed. The unused code expires within two minutes.".into(),
+                    )
+                } else {
+                    Pair::Idle
+                };
+            }
             Cmd::Refresh => self.slow_at = None,
         }
+    }
+
+    fn pair_failed(&mut self, fallback: &str) {
+        let why = self.view.message.take().unwrap_or_else(|| fallback.into());
+        self.view.pair = Pair::Failed(if why.starts_with("changing the paired phones needs") {
+            if cfg!(windows) {
+                "Pairing needs an administrator. Ask an administrator to pair this phone."
+            } else {
+                "Only the system administrator or the account running the Kite service can pair a phone."
+            }
+            .into()
+        } else {
+            why
+        });
     }
 
     /// Reads the daemon. With the window closed only the state is asked for.
     async fn poll(&mut self, open: bool) {
         self.view.unreachable = None;
+        #[cfg(not(windows))]
+        if let Some(answer) = self.display_answer.take_if(|answer| answer.is_finished()) {
+            let shown = match &self.view.pair {
+                Pair::Display { attempt, .. } => Some(attempt.attempt),
+                _ => None,
+            };
+            self.view.pair = match answer.await {
+                Ok(Ok(reply)) => match (shown, reply.fingerprint) {
+                    (Some(attempt), Some(fingerprint)) => Pair::Confirm {
+                        fingerprint,
+                        attempt,
+                    },
+                    _ => Pair::Failed("The daemon did not confirm pairing. Try again.".into()),
+                },
+                Ok(Err(CallError::Refused(why) | CallError::Unreachable(why))) => Pair::Failed(why),
+                Err(_) => Pair::Failed("Pairing stopped. Try again.".into()),
+            };
+            self.slow_at = None;
+        }
+        #[cfg(windows)]
+        if self.view.recovery_request().is_none() {
+            self.view.recovery = None;
+        }
         let Some(r) = self.ask(Request::Status {}, POLL_WAIT).await else {
+            #[cfg(windows)]
+            {
+                self.pending_connect = None;
+            }
             if self.view.unreachable.is_some() {
                 self.view = View {
                     unreachable: self.view.unreachable.take(),
+                    pair_answers: self.view.pair_answers,
+                    action_answers: self.view.action_answers,
                     ..View::default()
                 };
+                #[cfg(not(windows))]
+                if let Some(answer) = self.display_answer.take() {
+                    answer.abort();
+                }
                 self.meter.reset();
                 self.connecting_at = None;
             }
             return;
         };
+        let previous = self.view.state();
         self.view.status = r.status;
+        #[cfg(windows)]
+        match self.view.state() {
+            Some(State::Connecting) => self.view.recovery = None,
+            Some(State::Idle) => {
+                if let Some(request) = self.pending_connect.take() {
+                    let refused = self.view.message.as_deref().or(self.view.failure());
+                    if refused.is_some_and(pairing_refused) {
+                        self.view.recovery = Some(Recovery {
+                            request,
+                            expires: Instant::now() + Duration::from_secs(180),
+                        });
+                    }
+                }
+            }
+            _ => {
+                self.pending_connect = None;
+                self.view.recovery = None;
+            }
+        }
+        let state = self.view.state();
+        if matches!(state, Some(State::Connected | State::Connecting))
+            || (state != previous && state.is_some() && self.view.failure().is_none())
+        {
+            self.view.message = None;
+        }
         self.connecting_at = match self.view.state() {
             Some(State::Connecting) => self.connecting_at.or_else(|| Some(Instant::now())),
             _ => None,
@@ -318,9 +703,12 @@ impl Worker {
         // The daemon drops a pairing after two minutes; the code field must go with it.
         let waiting = self.view.status.as_ref().is_some_and(|s| s.pairing);
         let started = self.pair_at.is_some_and(|t| t.elapsed() > PAIR_GRACE);
-        if matches!(self.view.pair, Pair::Waiting { .. }) && !waiting && started {
-            self.view.pair = Pair::Idle;
-            self.view.message = Some("The pairing expired. Start it again.".into());
+        #[cfg(not(windows))]
+        let confirming = matches!(self.view.pair, Pair::Confirm { .. });
+        #[cfg(windows)]
+        let confirming = false;
+        if (matches!(self.view.pair, Pair::Waiting { .. }) || confirming) && !waiting && started {
+            self.view.pair = Pair::Failed("The pairing expired. Start it again.".into());
         }
         if !open {
             // A reading from before the window closed would give a wrong speed on reopening, and
@@ -424,14 +812,7 @@ mod tests {
     }
 
     fn worker(socket: PathBuf) -> Worker {
-        Worker {
-            socket,
-            view: View::default(),
-            meter: Meter::default(),
-            slow_at: None,
-            pair_at: None,
-            connecting_at: None,
-        }
+        Worker::new(socket)
     }
 
     fn status(state: State, error: Option<&str>) -> Status {
@@ -453,7 +834,9 @@ mod tests {
                 status: Some(status(State::Idle, None)),
                 ..Response::ok()
             },
-            Request::PairStart { .. } => Response {
+            Request::PairStart { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. } => Response {
                 fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
                 ..Response::ok()
             },
@@ -594,7 +977,9 @@ mod tests {
     async fn wifi_connects_and_pairs_with_no_phone_on_usb() {
         let (path, asked) = daemon("wifi", |req| match req {
             Request::Devices {} => Response::err("the adb server is not running"),
-            Request::PairStart { .. } => Response {
+            Request::PairStart { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. } => Response {
                 fingerprint: Some("3F2A 91C0 77D4 0B1E".into()),
                 ..Response::ok()
             },
@@ -622,6 +1007,7 @@ mod tests {
             Request::Connect { transport, .. } | Request::PairStart { transport } => {
                 transport.clone()
             }
+            Request::PairDisplayWifiStart { addr } => Transport::Wifi { addr: addr.clone() },
             other => panic!("{other:?}"),
         };
         let n = asked.len();
@@ -646,11 +1032,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_connected_poll_clears_a_duplicate_command_refusal() {
+        let (path, _) = daemon("duplicate-connect", |request| match request {
+            Request::Status {} => Response {
+                status: Some(status(State::Connected, None)),
+                ..Response::ok()
+            },
+            _ => Response::err("already connected; disconnect first"),
+        });
+        let mut w = worker(path);
+        w.poll(false).await;
+        w.command(Cmd::Disconnect).await;
+        assert!(w.view.message.is_some());
+        w.poll(true).await;
+        assert_eq!(w.view.message, None);
+    }
+
+    #[tokio::test]
+    async fn desktop_pairing_displays_the_code_and_waits_for_confirmation() {
+        let (path, asked) = daemon("display-pair", |request| match request {
+            Request::PairDisplayStart { .. } => Response {
+                fingerprint: Some("fingerprint".into()),
+                display_pairing: Some(kite_ipc::DisplayPairing {
+                    attempt: 7,
+                    code: "824540".into(),
+                }),
+                ..Response::ok()
+            },
+            Request::PairDisplayWait { attempt: 7 } => Response {
+                fingerprint: Some("0B1E 77D4 91C0 3F2A".into()),
+                ..Response::ok()
+            },
+            Request::PairDisplayAnswer {
+                attempt: 7,
+                allow: true,
+            } => Response {
+                peers: Some(vec!["ab".repeat(32)]),
+                ..Response::ok()
+            },
+            Request::Status {} => Response {
+                status: Some(Status {
+                    pairing: true,
+                    ..status(State::Idle, None)
+                }),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        assert!(matches!(&w.view.pair, Pair::Display { attempt, .. } if attempt.code == "824540"));
+        assert!(!format!("{:?}", w.view.pair).contains("824540"));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while matches!(w.view.pair, Pair::Display { .. }) {
+                w.poll(false).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The phone accepted: the phone's fingerprint and a Done button, nothing stored yet.
+        assert_eq!(
+            w.view.pair,
+            Pair::Confirm {
+                fingerprint: "0B1E 77D4 91C0 3F2A".into(),
+                attempt: 7
+            }
+        );
+        let allowed = |asked: &[Request]| {
+            asked.iter().any(|request| {
+                matches!(
+                    request,
+                    Request::PairDisplayAnswer {
+                        attempt: 7,
+                        allow: true
+                    }
+                )
+            })
+        };
+        w.poll(false).await;
+        assert!(!allowed(&asked.lock().unwrap()));
+        w.command(Cmd::PairConfirm).await;
+        assert!(matches!(w.view.pair, Pair::Done(_)));
+        assert!(allowed(&asked.lock().unwrap()));
+    }
+
+    #[tokio::test]
     async fn pairing_shows_the_fingerprint_then_ends_after_one_try() {
         let (path, _) = idle_daemon("pair");
         let mut w = worker(path);
         let start = || Cmd::PairStart { transport: usb() };
         w.command(start()).await;
+        #[cfg(target_os = "linux")]
+        assert!(w.view.linux_pair_fallback.is_none());
         assert_eq!(
             w.view.pair,
             Pair::Waiting {
@@ -668,8 +1141,9 @@ mod tests {
             code: "000000".into(),
         })
         .await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert_eq!(w.view.message.as_deref(), Some("the code does not match"));
+        assert_eq!(w.view.pair, Pair::Failed("the code does not match".into()));
+        assert!(w.view.message.is_none());
+        assert_eq!(w.view.pair_answers, 4);
     }
 
     #[tokio::test]
@@ -677,8 +1151,45 @@ mod tests {
         let (path, _) = daemon("nofp", |_| Response::ok());
         let mut w = worker(path);
         w.command(Cmd::PairStart { transport: usb() }).await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert_eq!(w.view.message.as_deref(), Some(NO_FINGERPRINT));
+        assert_eq!(w.view.pair, Pair::Failed(NO_FINGERPRINT.into()));
+    }
+
+    #[tokio::test]
+    async fn a_denied_pairing_never_sends_the_code() {
+        let (path, asked) = daemon("pair-denied", |_| {
+            Response::err("changing the paired phones needs root or the daemon's user; try sudo")
+        });
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(w.view.pair, Pair::Idle);
+            assert_eq!(
+                w.view.linux_pair_fallback,
+                Some((usb(), "sudo kite pair --usb --serial 'R5CT'".into()))
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(&w.view.pair, Pair::Failed(why) if why.contains("administrator")));
+        w.command(Cmd::Pair {
+            code: "123456".into(),
+        })
+        .await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_the_code_field_never_sends_a_code() {
+        let (path, asked) = idle_daemon("pair-close");
+        let mut w = worker(path);
+        w.command(Cmd::PairStart { transport: usb() }).await;
+        w.command(Cmd::PairCancel).await;
+        assert!(matches!(&w.view.pair, Pair::Failed(why) if why.contains("expires")));
+        w.command(Cmd::Pair {
+            code: "123456".into(),
+        })
+        .await;
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -692,8 +1203,10 @@ mod tests {
         // The idle daemon reports no pairing waiting.
         w.pair_at = Some(Instant::now() - Duration::from_secs(60));
         w.poll(false).await;
-        assert_eq!(w.view.pair, Pair::Idle);
-        assert!(w.view.message.unwrap().contains("expired"));
+        assert_eq!(
+            w.view.pair,
+            Pair::Failed("The pairing expired. Start it again.".into())
+        );
     }
 
     #[test]
@@ -751,5 +1264,247 @@ mod tests {
         ] {
             assert_eq!(format_rate(n), text);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod recovery_tests {
+    use super::*;
+    use crate::daemon::tests::fake;
+    use kite_ipc::Response;
+
+    fn status(state: State, error: Option<&str>) -> Vec<u8> {
+        Response {
+            status: Some(Status {
+                state,
+                transport: Some("usb".into()),
+                mode: Some(Mode::Tun),
+                kill_switch: true,
+                error: error.map(str::to_owned),
+                pairing: false,
+                auto_connect: false,
+                allow_phone_connect: true,
+            }),
+            ..Response::ok()
+        }
+        .line()
+    }
+
+    #[tokio::test]
+    async fn manual_connect_offers_pairing_once_and_retry_keeps_the_request() {
+        let stale = || status(State::Idle, Some("the phone refused this computer"));
+        let (socket, mut seen) = fake(
+            "stale-retry",
+            vec![
+                Response::ok().line(),
+                status(State::Connecting, None),
+                stale(),
+                stale(),
+                Response::ok().line(),
+                stale(),
+            ],
+        );
+        let mut worker = Worker::new(socket);
+        let transport = Transport::Usb {
+            serial: Some("phone".into()),
+        };
+        let request = Request::Connect {
+            transport: transport.clone(),
+            mode: Mode::Tun,
+            kill_switch: true,
+            listen: None,
+        };
+        worker
+            .command(Cmd::Connect {
+                transport,
+                mode: Mode::Tun,
+                kill_switch: true,
+            })
+            .await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker.poll(false).await;
+        assert_eq!(worker.view.recovery_request(), Some(&request));
+        worker.poll(false).await;
+        assert_eq!(worker.view.recovery_request(), Some(&request));
+        worker.command(Cmd::RetryConnect(request.clone())).await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+
+        let mut connects = Vec::new();
+        while let Ok(line) = seen.try_recv() {
+            let req = Request::parse(line.trim_end().as_bytes()).unwrap();
+            if matches!(req, Request::Connect { .. }) {
+                connects.push(req);
+            }
+        }
+        assert_eq!(connects, [request.clone(), request]);
+    }
+
+    #[tokio::test]
+    async fn a_direct_refusal_can_be_dismissed_and_cannot_be_retried_after_expiry() {
+        let refused = || Response::err("the phone refused this computer").line();
+        let idle = || status(State::Idle, None);
+        let (socket, mut seen) = fake(
+            "dismiss-recovery",
+            vec![refused(), idle(), idle(), refused(), idle(), idle()],
+        );
+        let mut worker = Worker::new(socket);
+        let connect = || Cmd::Connect {
+            transport: Transport::Usb { serial: None },
+            mode: Mode::Proxy,
+            kill_switch: false,
+        };
+        worker.command(connect()).await;
+        worker.poll(false).await;
+        let request = worker.view.recovery_request().unwrap().clone();
+        worker.command(Cmd::DismissRecovery).await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery_request().is_none());
+
+        worker.command(connect()).await;
+        worker.poll(false).await;
+        worker.view.recovery.as_mut().unwrap().expires = Instant::now();
+        worker.command(Cmd::RetryConnect(request)).await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+
+        let mut connect_count = 0;
+        while let Ok(line) = seen.try_recv() {
+            if matches!(
+                Request::parse(line.trim_end().as_bytes()),
+                Ok(Request::Connect { .. })
+            ) {
+                connect_count += 1;
+            }
+        }
+        assert_eq!(connect_count, 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_disallows_pairing_and_clears_the_offer() {
+        let (socket, _) = fake(
+            "connected-clears-recovery",
+            vec![
+                Response::err("the phone refused this computer").line(),
+                status(State::Idle, None),
+                status(State::Connected, None),
+            ],
+        );
+        let mut worker = Worker::new(socket);
+        worker
+            .command(Cmd::Connect {
+                transport: Transport::Usb { serial: None },
+                mode: Mode::Proxy,
+                kill_switch: false,
+            })
+            .await;
+        worker.poll(false).await;
+        assert!(worker.view.can_pair());
+        assert!(worker.view.recovery_request().is_some());
+        worker.poll(false).await;
+        assert!(!worker.view.can_pair());
+        assert!(worker.view.recovery.is_none());
+    }
+
+    #[tokio::test]
+    async fn other_failures_and_background_refusals_do_not_offer_pairing() {
+        let (socket, _) = fake(
+            "no-recovery",
+            vec![
+                status(State::Idle, Some("the phone refused this computer")),
+                Response::ok().line(),
+                status(State::Idle, Some("the phone did not answer")),
+                status(State::Idle, Some("the phone refused this computer")),
+            ],
+        );
+        let mut worker = Worker::new(socket);
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker
+            .command(Cmd::Connect {
+                transport: Transport::Usb { serial: None },
+                mode: Mode::Proxy,
+                kill_switch: false,
+            })
+            .await;
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+        worker.poll(false).await;
+        assert!(worker.view.recovery.is_none());
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use kite_ipc::Response;
+
+    #[test]
+    fn a_probe_must_confirm_the_relay_and_busy_preserves_the_last_result() {
+        assert_eq!(
+            probe_result(Ok(Response {
+                pair_requested: Some(false),
+                ..Response::ok()
+            })),
+            Some(Ok(Discovery {
+                paired: false,
+                pair_requested: false,
+            }))
+        );
+        assert!(matches!(probe_result(Ok(Response::ok())), Some(Err(_))));
+        assert_eq!(
+            probe_result(Err(CallError::Refused("no phone answered".into()))),
+            Some(Err("no phone answered".into()))
+        );
+        assert_eq!(
+            probe_result(Err(CallError::Refused(
+                "discovery is already in progress".into()
+            ))),
+            None
+        );
+    }
+
+    #[test]
+    fn linux_copy_command_is_only_for_an_admin_refusal_and_validated_targets() {
+        let denied = Some("changing the paired phones needs root or the daemon's user; try sudo");
+        let wifi = |addr: Option<&str>| Transport::Wifi {
+            addr: addr.map(Into::into),
+        };
+        let usb = |serial: Option<&str>| Transport::Usb {
+            serial: serial.map(Into::into),
+        };
+        for (target, command) in [
+            (usb(None), "sudo kite pair --usb"),
+            (
+                usb(Some("R5CT-001")),
+                "sudo kite pair --usb --serial 'R5CT-001'",
+            ),
+            (wifi(None), "sudo kite pair --wifi"),
+            (
+                wifi(Some("[fe80::1%eth0]:47810")),
+                "sudo kite pair --wifi '[fe80::1%eth0]:47810'",
+            ),
+        ] {
+            assert_eq!(
+                linux_pair_command(&target, denied).as_deref(),
+                Some(command)
+            );
+            assert_eq!(linux_pair_command(&target, None), None);
+            assert_eq!(
+                linux_pair_command(&target, Some("the phone did not answer")),
+                None
+            );
+        }
+        for unsafe_addr in [
+            "--foreground",
+            "phone;whoami",
+            "$(whoami)",
+            "phone'name",
+            "phone\nother",
+        ] {
+            assert_eq!(linux_pair_command(&wifi(Some(unsafe_addr)), denied), None);
+        }
+        assert_eq!(linux_pair_command(&usb(Some("bad'serial")), denied), None);
     }
 }

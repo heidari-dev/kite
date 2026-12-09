@@ -27,44 +27,10 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_ProgramFilesX64, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    FOLDERID_ProgramFilesX64, SHGetKnownFolderPath, ShellExecuteExW, SEE_MASK_FLAG_NO_UI,
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
-
-/// `SE_ERR_ACCESSDENIED`: what ShellExecute answers when the user declines the prompt.
-const DECLINED: usize = 5;
-
-/// Starts `exe` with the command line `args` as an administrator. The system shows its consent
-/// prompt; this returns when the program has been started, not when it ends. A prompt the user
-/// declined is a `PermissionDenied` error. Nothing from `args` is interpreted by a shell, but
-/// the program splits it on spaces and quotes, so callers pass only text they have checked.
-pub fn run_as_admin(exe: &Path, args: &str) -> io::Result<()> {
-    let (verb, file, args) = (crate::wide("runas"), crate::wide(exe), crate::wide(args));
-    // SAFETY: all three strings are zero-terminated and outlive the call; no window, no
-    // directory.
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            args.as_ptr(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    } as usize;
-    match result {
-        // Above 32 the call worked; the value is an instance handle.
-        33.. => Ok(()),
-        DECLINED => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the Windows prompt was declined",
-        )),
-        code => Err(io::Error::other(format!(
-            "Windows could not start the program (code {code})"
-        ))),
-    }
-}
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 pub const PAIRED_EXIT_CODE: u32 = 0x4B495445;
 const WRITER_ACCESS: u32 = FILE_WRITE_DATA | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;

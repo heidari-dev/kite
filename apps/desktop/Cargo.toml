@@ -23,6 +23,7 @@ slint = { version = "1.18", default-features = false, features = [
   "backend-winit",
   "backend-winit-x11",
   "backend-winit-wayland",
+  "unstable-winit-030",
   "renderer-software",
   "software-renderer-systemfonts",
   "system-tray",
@@ -33,6 +34,7 @@ tokio = { version = "1.53", features = ["io-util", "net", "rt", "sync", "time", 
 
 [target.'cfg(windows)'.dependencies]
 kite-win = { path = "../../crates/kite-win" }
+slint = { version = "1.18", default-features = false, features = ["raw-window-handle-06"] }
 
 [build-dependencies]
 slint-build = "1.18"
