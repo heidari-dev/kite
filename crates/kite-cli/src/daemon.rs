@@ -805,7 +805,9 @@ mod tests {
             while let Ok((stream, _)) = relay.accept().await {
                 let (phone, pairing) = (phone.clone(), pairing.clone());
                 tokio::spawn(async move {
-                    let s = kite_relay::pair::accept(stream, &phone, &pairing).await?;
+                    let Some(s) = kite_relay::pair::accept(stream, &phone, &pairing).await? else {
+                        return Ok(());
+                    };
                     kite_relay::pair::serve(s, kite_relay::Config::default(), &pairing).await
                 });
             }

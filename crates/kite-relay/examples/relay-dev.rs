@@ -64,7 +64,9 @@ fn main() -> std::io::Result<()> {
             let pairing = pairing.clone();
             tokio::spawn(async move {
                 let served = async {
-                    let session = pair::accept(tunnel, &key, &pairing).await?;
+                    let Some(session) = pair::accept(tunnel, &key, &pairing).await? else {
+                        return Ok(());
+                    };
                     kite_relay::serve(session, cfg).await
                 };
                 if let Err(e) = served.await {

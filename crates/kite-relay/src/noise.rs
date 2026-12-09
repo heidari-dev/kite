@@ -88,6 +88,15 @@ pub struct Peer {
     pub key: [u8; KEY_LEN],
     /// Noise handshake hash. Both ends hold the same value only if nobody sits in between.
     pub hash: [u8; 32],
+    pub(crate) purpose: Purpose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    #[default]
+    Tunnel,
+    UsbDisplay,
+    Probe,
 }
 
 /// Runs the handshake as initiator (the computer). `verify` sees the responder's static key
@@ -97,7 +106,7 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
     F: FnOnce(&[u8; KEY_LEN]) -> bool,
 {
-    timed(handshake(io, key, Some(verify))).await
+    timed(handshake(io, key, Some(verify), Purpose::Tunnel, false)).await
 }
 
 /// Runs the handshake as responder (the phone). The caller decides what to do with the
@@ -106,7 +115,60 @@ pub async fn accept<T>(io: T, key: &StaticKey) -> io::Result<(Session<T>, Peer)>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    timed(handshake(io, key, None::<fn(&[u8; KEY_LEN]) -> bool>)).await
+    accept_on(io, key, false).await
+}
+
+pub(crate) async fn accept_on<T>(
+    io: T,
+    key: &StaticKey,
+    probes: bool,
+) -> io::Result<(Session<T>, Peer)>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    timed(handshake(
+        io,
+        key,
+        None::<fn(&[u8; KEY_LEN]) -> bool>,
+        Purpose::Tunnel,
+        probes,
+    ))
+    .await
+}
+
+const USB_DISPLAY_PAIRING: &[u8] = b"kite usb display pairing v1";
+const PROBE: &[u8] = b"kite probe v1";
+
+pub(crate) async fn connect_usb_pairing<T>(io: T, key: &StaticKey) -> io::Result<(Session<T>, Peer)>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    timed(handshake(
+        io,
+        key,
+        Some(|_: &[u8; KEY_LEN]| true),
+        Purpose::UsbDisplay,
+        false,
+    ))
+    .await
+}
+
+pub(crate) async fn connect_probe<T>(
+    io: T,
+    key: &StaticKey,
+    phones: &[[u8; KEY_LEN]],
+) -> io::Result<(Session<T>, Peer)>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    timed(handshake(
+        io,
+        key,
+        Some(|peer: &[u8; KEY_LEN]| phones.is_empty() || phones.contains(peer)),
+        Purpose::Probe,
+        false,
+    ))
+    .await
 }
 
 async fn timed<R>(f: impl std::future::Future<Output = io::Result<R>>) -> io::Result<R> {
@@ -120,6 +182,8 @@ async fn handshake<T, F>(
     mut io: T,
     key: &StaticKey,
     mut verify: Option<F>,
+    purpose: Purpose,
+    advertise_probe: bool,
 ) -> io::Result<(Session<T>, Peer)>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -137,16 +201,37 @@ where
     .map_err(noise_err)?;
     let mut msg = [0u8; MAX_HANDSHAKE];
     let mut payload = [0u8; MAX_HANDSHAKE];
+    let mut received = Purpose::Tunnel;
     // -> e; <- e, ee, s, es; -> s, se
     for step in 0..3 {
         if (step % 2 == 0) == initiator {
-            let len = hs.write_message(&[], &mut msg).map_err(noise_err)?;
+            let outgoing = match (step, purpose) {
+                (1, _) if advertise_probe => PROBE,
+                (2, Purpose::UsbDisplay) => USB_DISPLAY_PAIRING,
+                (2, Purpose::Probe) => PROBE,
+                _ => &[],
+            };
+            let len = hs.write_message(outgoing, &mut msg).map_err(noise_err)?;
             write_frame(&mut io, &msg[..len]).await?;
         } else {
             let len = read_frame(&mut io, &mut msg).await?;
-            // Our payloads are empty; a peer's goes into the bounded buffer and is dropped.
-            hs.read_message(&msg[..len], &mut payload)
+            let payload_len = hs
+                .read_message(&msg[..len], &mut payload)
                 .map_err(noise_err)?;
+            let payload = &payload[..payload_len];
+            if !initiator && step == 2 {
+                received = match payload {
+                    USB_DISPLAY_PAIRING => Purpose::UsbDisplay,
+                    PROBE if advertise_probe => Purpose::Probe,
+                    _ => Purpose::Tunnel,
+                };
+            }
+            if initiator && step == 1 && purpose == Purpose::Probe && payload != PROBE {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the phone does not support discovery",
+                ));
+            }
             if let Some(verify) = verify.take() {
                 if !verify(&remote_static(&hs)?) {
                     return Err(io::Error::new(
@@ -159,6 +244,7 @@ where
     }
     let peer = Peer {
         key: remote_static(&hs)?,
+        purpose: received,
         hash: hs
             .get_handshake_hash()
             .try_into()
@@ -224,6 +310,10 @@ pub struct Session<T> {
 }
 
 impl<T> Session<T> {
+    pub(crate) fn into_io(self) -> T {
+        self.io
+    }
+
     /// The other side's static key, as proven by the handshake.
     pub fn peer_key(&self) -> Option<[u8; KEY_LEN]> {
         self.noise.get_remote_static()?.try_into().ok()
