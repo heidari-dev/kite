@@ -755,7 +755,7 @@ where
         PAIR => false,
         DISPLAY if usb_display => true,
         USB_FOREGROUND_REQUIRED if usb_display => return Err(denied(
-            "On Android, open Kite and tap Start sharing if needed. Keep Kite open, then click Connect again.",
+            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then click Connect again.",
         )),
         USB_BUSY if usb_display => return Err(denied(
             "Another pairing is in progress. Close it or wait for it to expire, then click Connect again.",
