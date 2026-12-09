@@ -66,6 +66,7 @@ pub fn phone_note(state: &str) -> String {
         "device" => String::new(),
         "unauthorized" => "Allow USB debugging on the phone.".into(),
         "offline" => "Offline. Unplug the phone and plug it in again.".into(),
+        "no-adb" => "USB media device. On Android, turn on USB debugging.".into(),
         other => format!("State: {other}"),
     }
 }
@@ -394,6 +395,7 @@ mod tests {
         assert_eq!(phone_note("device"), "");
         assert!(phone_note("unauthorized").contains("USB debugging"));
         assert!(phone_note("offline").contains("plug it in again"));
+        assert!(phone_note("no-adb").contains("USB debugging"));
         assert_eq!(phone_note("bootloader"), "State: bootloader");
     }
 
