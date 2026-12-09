@@ -1,5 +1,7 @@
 # Kite motion
 
+Device discovery and pairing leave the kite grounded. Flight follows the tunnel state.
+
 The kite shows what the link is doing. One state machine, one set of numbers, built natively on
 every platform (Slint, Android, SwiftUI, website). Nothing here is a web-only idea: if a platform
 cannot do something exactly, it keeps the intent and the timings.
@@ -226,9 +228,19 @@ this spec instead: a small engine with no UI types that holds each animated valu
 where it is with the curves and timings above, runs the loops as sines, and applies the rig (rig,
 pose, rock, tail) to the points of the drawing. One struct of points and opacities is bound to the
 `Path` elements. A 33 ms `Timer` calls it only while the window is open and something moves; at
-rest, in reduced motion and with the window closed to the tray nothing is scheduled. The engine
-takes the time that passed as an argument, so its tests are exact. Reduced motion is read from
-GNOME's `enable-animations` when the window opens, or forced with `--reduced-motion`.
+rest, in reduced motion and with the window closed to the tray nothing is scheduled, and the loops
+pause while the window is minimised or covered or the kite is scrolled away. The engine takes the
+time that passed as an argument, so its tests are exact. The desktop follows the system animation
+setting when the window opens. `--reduced-motion` forces the fade-through.
+
+**Desktop camera.** At rest, two meadow layers fill roughly the bottom third of the sky and the
+kite lies on the hill with a slack string. During takeoff the camera pans both hills down by 32%
+of the scene height over 450 ms on the `out` curve. The clear sky fades in with the climb.
+At full altitude the meadow starts at the bottom edge and is hidden. Two cloud layers drift at
+different speeds while connected, and the taut string extends to the lower left edge. The meadow
+rises for a normal landing (600 ms), or after the dip on a dropped link or an error (180 ms plus
+720 ms). In reduced motion the scene fades out, swaps altitude and pose, and fades back in. The
+hills and clouds hold their positions throughout each fade.
 
 **Android.** Each layer is a plain `VectorDrawable` in its own `ImageView`. Pose, string and badge
 use `ViewPropertyAnimator` and `ObjectAnimator` (`translationX`, `translationY`, `rotation` with a
