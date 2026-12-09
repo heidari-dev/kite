@@ -53,6 +53,10 @@ pub enum Request {
     Status {},
     /// Phones connected by USB.
     Devices {},
+    /// Checks whether Kite is listening on the chosen transport without opening a tunnel.
+    Probe {
+        transport: Transport,
+    },
     /// Opens the tunnel and returns at once; follow it with `Status`.
     Connect {
         transport: Transport,
@@ -75,6 +79,28 @@ pub enum Request {
     Pair {
         code: String,
     },
+    /// Starts pairing over USB with the code shown on this computer (`display_pairing`) for the
+    /// user to type on the phone. A phone that shows its own code answers without one: use
+    /// `PairStart` for it.
+    PairDisplayStart {
+        serial: Option<String>,
+    },
+    /// `PairDisplayStart` over WiFi.
+    PairDisplayWifiStart {
+        addr: Option<String>,
+    },
+    /// Waits, up to the code's lifetime, until the phone of `attempt` says its user typed the
+    /// code, and answers with the phone's `fingerprint`. Stores nothing. Closing the connection
+    /// while it waits cancels the pairing.
+    PairDisplayWait {
+        attempt: u64,
+    },
+    /// The user's answer for `attempt`: `allow` (Done, once the phone says Code accepted) stores
+    /// the phone and is refused before `PairDisplayWait` succeeded; false cancels.
+    PairDisplayAnswer {
+        attempt: u64,
+        allow: bool,
+    },
     /// The public keys of the paired phones.
     Peers {},
     /// Forgets the phone whose key starts with `key`.
@@ -83,6 +109,10 @@ pub enum Request {
     },
     /// Turns "connect when the phone is plugged in" on or off. It repeats the last USB connection.
     SetAutoConnect {
+        on: bool,
+    },
+    /// Turns "a paired phone plugged in by USB may ask to connect" on or off. Never over WiFi.
+    SetAllowPhoneConnect {
         on: bool,
     },
 }
@@ -135,7 +165,17 @@ impl Request {
                     }
                 }
             }
-            Self::PairStart { transport } => check_transport(transport)?,
+            Self::PairStart { transport } | Self::Probe { transport } => {
+                check_transport(transport)?
+            }
+            Self::PairDisplayStart { serial } => {
+                check_transport(&Transport::Usb {
+                    serial: serial.clone(),
+                })?;
+            }
+            Self::PairDisplayWifiStart { addr } => {
+                check_transport(&Transport::Wifi { addr: addr.clone() })?
+            }
             Self::Pair { code } if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) => {
                 return bad("code");
             }
@@ -202,6 +242,9 @@ pub struct Status {
     /// The daemon connects by itself when the phone is plugged in.
     #[serde(default)]
     pub auto_connect: bool,
+    /// A paired phone plugged in by USB may ask the daemon to connect.
+    #[serde(default)]
+    pub allow_phone_connect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +270,18 @@ pub struct Device {
     pub state: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayPairing {
+    pub attempt: u64,
+    pub code: String,
+}
+
+impl std::fmt::Debug for DisplayPairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DisplayPairing(..)")
+    }
+}
+
 /// The answer to one request. Only the field that belongs to the command is set. Unknown fields are
 /// ignored, so an older client keeps working with a newer daemon (requests stay strict).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,12 +295,22 @@ pub struct Response {
     pub stats: Option<Stats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Device>>,
+    /// Set on a successful `Probe`. True when pairing is open on the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_requested: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_paired: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_requested: Option<bool>,
     /// Hex public keys: `Peers`, and the phone just paired by `Pair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
-    /// This computer's key as the phone shows it, from `PairStart`.
+    /// This computer's key as the phone shows it, from `PairStart` and `PairDisplayStart`; the
+    /// phone's key from `PairDisplayWait`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_pairing: Option<DisplayPairing>,
 }
 
 impl Response {
@@ -462,6 +527,7 @@ mod tests {
                 error: None,
                 pairing: false,
                 auto_connect: true,
+                allow_phone_connect: true,
             }),
             ..Response::default()
         };

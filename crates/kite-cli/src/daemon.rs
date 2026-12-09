@@ -12,7 +12,9 @@ use crate::auto::{self, Last};
 use crate::session::{self, Params, Shared};
 use crate::store::{hex, Store};
 use crate::Transport;
-use kite_ipc::{read_line, Device, Mode, Request, Response, State, Stats, Status, MAX_REQUEST};
+use kite_ipc::{
+    read_line, Device, DisplayPairing, Mode, Request, Response, State, Stats, Status, MAX_REQUEST,
+};
 use kite_relay::pair::{self, PairAttempt};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -43,6 +45,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Dialling the phone and its side of the pairing handshake.
 const PAIR_START_TIMEOUT: Duration = Duration::from_secs(25);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
@@ -79,6 +82,7 @@ pub async fn run_with(
     let daemon = Arc::new(Daemon {
         store,
         inner: Mutex::new(inner),
+        probe_slot: Arc::new(Semaphore::new(1)),
     });
     let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
     let poll = tokio::spawn({
@@ -89,6 +93,15 @@ pub async fn run_with(
             loop {
                 tick.tick().await;
                 daemon.auto_connect().await;
+                if let Some(Request::Connect {
+                    transport,
+                    mode,
+                    kill_switch,
+                    listen,
+                }) = daemon.phone_connection_request().await
+                {
+                    let _ = daemon.start_connection(transport, mode, kill_switch, listen, true);
+                }
             }
         }
     });
@@ -135,14 +148,20 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
         let response = match Request::parse(&line) {
             Ok(req) => {
                 log(&req);
-                let privileged = matches!(
-                    req,
-                    Request::PairStart { .. } | Request::Pair { .. } | Request::RemovePeer { .. }
-                );
+                let privileged = changes_trust(&req);
                 let admin = privileged && admin();
-                timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
-                    .await
-                    .unwrap_or_else(|_| Response::err("timed out"))
+                // Waits up to the code's lifetime; closing the connection cancels the pairing.
+                if matches!(req, Request::PairDisplayWait { .. }) {
+                    tokio::select! {
+                        biased;
+                        _ = read_line(&mut read, MAX_REQUEST) => return,
+                        response = daemon.handle(req, admin) => response,
+                    }
+                } else {
+                    timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
+                        .await
+                        .unwrap_or_else(|_| Response::err("timed out"))
+                }
             }
             Err(e) => Response::err(e),
         };
@@ -151,6 +170,19 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
             _ => return,
         }
     }
+}
+
+fn changes_trust(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::PairStart { .. }
+            | Request::Pair { .. }
+            | Request::PairDisplayStart { .. }
+            | Request::PairDisplayWifiStart { .. }
+            | Request::PairDisplayWait { .. }
+            | Request::PairDisplayAnswer { .. }
+            | Request::RemovePeer { .. }
+    )
 }
 
 /// Requests that change something go to the system log, without keys, codes, addresses or the
@@ -174,8 +206,14 @@ fn log(req: &Request) {
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
         Request::Disconnect {} => "disconnect".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
+        Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
+        Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
+            "pair_display_start".into()
+        }
+        Request::PairDisplayWait { .. } => "pair_display_wait".into(),
+        Request::PairDisplayAnswer { .. } => "pair_display_answer".into(),
         Request::RemovePeer { .. } => "remove_peer".into(),
         _ => return,
     };
@@ -185,12 +223,17 @@ fn log(req: &Request) {
 struct Daemon {
     store: Store,
     inner: Mutex<Inner>,
+    /// A direct USB stream must finish closing before a pairing or tunnel can use the device.
+    probe_slot: Arc<Semaphore>,
 }
 
 #[derive(Default)]
 struct Inner {
     session: Option<Active>,
     pairing: Pairing,
+    /// The user disconnected on this computer: a phone's request does not connect again until
+    /// the phone is unplugged or the user connects. See [`auto::pick`].
+    phone_held: bool,
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
     auto: Auto,
@@ -212,9 +255,22 @@ struct Auto {
 enum Pairing {
     #[default]
     None,
-    /// Dialling the phone; at most one pairing at a time.
+    /// Dialling the phone, or one step of a pairing going on; at most one pairing at a time.
     Starting,
     Waiting(Box<PairAttempt<kite_link::Stream>>, Instant),
+}
+
+/// Puts `back` (or nothing) in the pairing slot when a display pairing step ends, also when the
+/// client hangs up and the step is dropped.
+struct Restore<'a> {
+    daemon: &'a Daemon,
+    back: Option<Pairing>,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        self.daemon.inner().pairing = self.back.take().unwrap_or_default();
+    }
 }
 
 /// The tunnel, or what is left of the last one.
@@ -241,12 +297,7 @@ impl Daemon {
     }
 
     async fn handle(&self, req: Request, admin: bool) -> Response {
-        if !admin
-            && matches!(
-                req,
-                Request::PairStart { .. } | Request::Pair { .. } | Request::RemovePeer { .. }
-            )
-        {
+        if !admin && changes_trust(&req) {
             return Response::err(if cfg!(windows) {
                 "changing the paired phones needs an administrator; run this from an administrator prompt"
             } else {
@@ -267,14 +318,22 @@ impl Daemon {
                 },
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::Probe { transport } => self.probe(transport.into()).await,
             Request::Connect {
                 transport,
                 mode,
                 kill_switch,
                 listen,
-            } => self.connect(transport, mode, kill_switch, listen),
+            } => {
+                self.inner().phone_held = false;
+                self.connect(transport, mode, kill_switch, listen)
+            }
             Request::Disconnect {} => {
-                self.inner().auto.held = true;
+                {
+                    let mut inner = self.inner();
+                    inner.auto.held = true;
+                    inner.phone_held = true;
+                }
                 self.disconnect().await
             }
             Request::SetAutoConnect { on } => match self.store.set_auto_connect(on) {
@@ -292,7 +351,26 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
-            Request::PairStart { transport } => self.pair_start(transport.into()).await,
+            Request::SetAllowPhoneConnect { on } => {
+                let _inner = self.inner();
+                match self.store.set_allow_phone_connect(on) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
+            Request::PairStart { transport } => self.pair_start(transport, false).await,
+            Request::PairDisplayStart { serial } => {
+                self.pair_start(kite_ipc::Transport::Usb { serial }, true)
+                    .await
+            }
+            Request::PairDisplayWifiStart { addr } => {
+                self.pair_start(kite_ipc::Transport::Wifi { addr }, true)
+                    .await
+            }
+            Request::PairDisplayWait { attempt } => self.pair_display_wait(attempt).await,
+            Request::PairDisplayAnswer { attempt, allow } => {
+                self.pair_display_answer(attempt, allow).await
+            }
             Request::Pair { code } => self.pair(&code).await,
             Request::Peers {} => match self.store.phones() {
                 Ok(phones) => peers(phones.iter().map(|k| hex(k)).collect()),
@@ -323,6 +401,7 @@ impl Daemon {
                 error: None,
                 pairing,
                 auto_connect: inner.auto.on,
+                allow_phone_connect: self.store.allow_phone_connect(),
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -334,6 +413,7 @@ impl Daemon {
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
+                    allow_phone_connect: self.store.allow_phone_connect(),
                 }
             }
         };
@@ -379,7 +459,21 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
+        self.start_connection(transport, mode, kill_switch, listen, false)
+    }
+
+    fn start_connection(
+        &self,
+        transport: kite_ipc::Transport,
+        mode: Mode,
+        kill_switch: bool,
+        listen: Option<SocketAddr>,
+        from_phone: bool,
+    ) -> Response {
         let mut inner = self.inner();
+        if from_phone && (!self.store.allow_phone_connect() || inner.phone_held) {
+            return Response::err("connections requested by a phone are disabled");
+        }
         if inner.closing {
             return Response::err("the daemon is shutting down");
         }
@@ -391,6 +485,12 @@ impl Daemon {
                 let _ = thread.join();
             }
         }
+        let remember = Request::Connect {
+            transport: transport.clone(),
+            mode,
+            kill_switch,
+            listen,
+        };
         let params = Params {
             transport: transport.into(),
             tun: mode == Mode::Tun,
@@ -402,10 +502,14 @@ impl Daemon {
         let shared = Arc::new(Shared::default());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
+        let probe_slot = self.probe_slot.clone();
         let thread = std::thread::Builder::new()
             .name("kite-session".into())
             .spawn(move || {
-                let result = crate::block_on(session(params, store, theirs.clone(), stopped), tun);
+                let result = crate::block_on(
+                    session(params, store, theirs.clone(), stopped, probe_slot, remember),
+                    tun,
+                );
                 theirs.finish(&result);
             });
         match thread {
@@ -534,7 +638,133 @@ impl Daemon {
         Response::ok()
     }
 
-    async fn pair_start(&self, transport: Transport) -> Response {
+    /// A paired phone plugged in by USB that asks this computer to connect. Only over USB: an
+    /// idle computer sends nothing on the network, and nothing is dialled unless an Android
+    /// phone is plugged in and allowed adb.
+    async fn phone_connection_request(&self) -> Option<Request> {
+        {
+            let inner = self.inner();
+            if !self.store.allow_phone_connect()
+                || inner.closing
+                || inner.session.as_ref().is_some_and(|a| !a.idle())
+                || !self.store.phones().is_ok_and(|p| !p.is_empty())
+            {
+                return None;
+            }
+        }
+        let found = timeout(AUTO_POLL, kite_link::devices()).await.ok()?.ok()?;
+        let plugged: Vec<String> = found
+            .into_iter()
+            .filter(|(_, state)| state == "device")
+            .map(|(serial, _)| serial)
+            .collect();
+        let request = self.phone_connect_target(&plugged)?;
+        let Request::Connect { transport, .. } = &request else {
+            return None;
+        };
+        let probe = self.probe(transport.clone().into()).await;
+        (probe.connect_requested == Some(true)).then_some(request)
+    }
+
+    /// The connection a phone's request would start, on one of the `plugged` USB phones: the
+    /// last one used, else the only one. None while a tunnel is up or after the user
+    /// disconnected here, until no phone is plugged in (see [`auto::pick`]).
+    fn phone_connect_target(&self, plugged: &[String]) -> Option<Request> {
+        let (mode, kill_switch, listen) = match self.store.last_connection() {
+            Some(Request::Connect {
+                mode,
+                kill_switch,
+                listen,
+                ..
+            }) => (mode, kill_switch, listen),
+            _ => (Mode::Tun, false, None),
+        };
+        let last = Last {
+            mode,
+            kill_switch,
+            serial: self.store.last_usb().ok().flatten().and_then(|l| l.serial),
+        };
+        let mut inner = self.inner();
+        let busy = inner.closing || inner.session.as_ref().is_some_and(|a| !a.idle());
+        let serial = auto::pick(true, busy, Some(&last), plugged, &mut inner.phone_held)?;
+        Some(Request::Connect {
+            transport: kite_ipc::Transport::Usb {
+                serial: Some(serial),
+            },
+            mode,
+            kill_switch,
+            listen,
+        })
+    }
+
+    async fn probe(&self, transport: Transport) -> Response {
+        let _slot = {
+            let inner = self.inner();
+            let pairing = match &inner.pairing {
+                Pairing::None => false,
+                Pairing::Starting => true,
+                Pairing::Waiting(_, deadline) => Instant::now() < *deadline,
+            };
+            if inner.closing
+                || inner.session.as_ref().is_some_and(|active| !active.idle())
+                || pairing
+            {
+                return Response::err("the phone is already in use");
+            }
+            let Ok(slot) = self.probe_slot.try_acquire() else {
+                return Response::err("discovery is already in progress");
+            };
+            slot
+        };
+        let deadline = Instant::now() + PROBE_TIMEOUT;
+        let adb_key = self.store.adb_key_path();
+        let transport = &transport;
+        let adb_key = &adb_key;
+        let phones = match self.store.phones() {
+            Ok(phones) => phones,
+            Err(error) => return Response::err(error.to_string()),
+        };
+        let phones = phones.as_slice();
+        let attempt = |authenticated| async move {
+            let mut stream =
+                tokio::time::timeout_at(deadline, crate::dial(transport, false, adb_key)).await??;
+            let reply = if authenticated {
+                let key = self.store.key()?;
+                tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
+                    .await
+            } else {
+                tokio::time::timeout_at(deadline, pair::probe(&mut stream)).await
+            };
+            stream.close().await;
+            reply?
+        };
+        let (reply, authenticated) = if phones.is_empty() {
+            (attempt(false).await, false)
+        } else {
+            match attempt(true).await {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    (attempt(false).await, false)
+                }
+                reply => (reply, true),
+            }
+        };
+        match reply {
+            Ok(availability) => Response {
+                pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
+                probe_paired: Some(matches!(
+                    availability,
+                    pair::PhoneAvailability::Paired | pair::PhoneAvailability::ConnectRequested
+                )),
+                connect_requested: Some(
+                    authenticated && availability == pair::PhoneAvailability::ConnectRequested,
+                ),
+                ..Response::ok()
+            },
+            Err(e) => Response::err(e.to_string()),
+        }
+    }
+
+    async fn pair_start(&self, transport: kite_ipc::Transport, display: bool) -> Response {
         {
             let mut inner = self.inner();
             if inner.closing {
@@ -550,14 +780,17 @@ impl Daemon {
         }
         // Inside the request timeout, so the marker is always reset.
         let attempt = timeout(PAIR_START_TIMEOUT, async {
+            let _slot = self.probe_slot.acquire().await.map_err(io::Error::other)?;
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
-            let attempt = pair::start(
-                crate::dial(&transport, false, &self.store.adb_key_path()).await?,
-                &key,
-            )
-            .await?;
+            let stream =
+                crate::dial(&transport.clone().into(), false, &self.store.adb_key_path()).await?;
+            let attempt = if display {
+                pair::start_usb_display(stream, &key).await?
+            } else {
+                pair::start(stream, &key).await?
+            };
             Ok((attempt, name))
         })
         .await
@@ -570,10 +803,14 @@ impl Daemon {
         let mut inner = self.inner();
         match attempt {
             Ok((attempt, name)) => {
+                let display_pairing = attempt
+                    .displayed_code()
+                    .map(|(attempt, code)| DisplayPairing { attempt, code });
                 inner.pairing =
                     Pairing::Waiting(Box::new(attempt), Instant::now() + pair::CODE_LIFETIME);
                 Response {
                     fingerprint: Some(name),
+                    display_pairing,
                     ..Response::ok()
                 }
             }
@@ -588,7 +825,8 @@ impl Daemon {
     async fn pair(&self, code: &str) -> Response {
         let attempt = {
             let mut inner = self.inner();
-            if !matches!(inner.pairing, Pairing::Waiting(..)) {
+            if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id().is_none())
+            {
                 return Response::err("no pairing is waiting for a code; start one first");
             }
             match std::mem::take(&mut inner.pairing) {
@@ -596,14 +834,85 @@ impl Daemon {
                 _ => return Response::err("the pairing expired; start a new one"),
             }
         };
-        match attempt.finish(code).await {
-            Ok(phone) => match self.store.add_phone(phone) {
-                Ok(()) => peers(vec![hex(&phone)]),
-                Err(e) => Response::err(e.to_string()),
-            },
+        self.store_pair_result(attempt.finish(code).await)
+    }
+
+    /// Takes display attempt `id` out of the slot, which stays busy until the step ends. None if
+    /// that attempt is not waiting.
+    fn take_display(&self, id: u64) -> Option<(Box<PairAttempt<kite_link::Stream>>, Instant)> {
+        let mut inner = self.inner();
+        if !matches!(&inner.pairing, Pairing::Waiting(attempt, _) if attempt.display_id() == Some(id))
+        {
+            return None;
+        }
+        match std::mem::replace(&mut inner.pairing, Pairing::Starting) {
+            Pairing::Waiting(attempt, deadline) => Some((attempt, deadline)),
+            other => {
+                inner.pairing = other;
+                None
+            }
+        }
+    }
+
+    /// Waits for the phone to report that its user typed the code, and answers with the phone's
+    /// fingerprint for the Done step. Stores nothing: see [`PairAttempt::phone_accepted`].
+    async fn pair_display_wait(&self, id: u64) -> Response {
+        let Some((mut attempt, deadline)) = self.take_display(id) else {
+            return pairing_ended();
+        };
+        let mut restore = Restore {
+            daemon: self,
+            back: None,
+        };
+        match attempt.phone_accepted(deadline).await {
+            Ok(phone) => {
+                let fingerprint = pair::fingerprint(&phone);
+                restore.back = Some(Pairing::Waiting(attempt, deadline));
+                Response {
+                    fingerprint,
+                    ..Response::ok()
+                }
+            }
             Err(e) => Response::err(e.to_string()),
         }
     }
+
+    /// Done (`allow`) or Cancel for display attempt `id`. Done stores the phone, and only after
+    /// [`Daemon::pair_display_wait`] saw the phone accept the code; Cancel stores nothing.
+    async fn pair_display_answer(&self, id: u64, allow: bool) -> Response {
+        let Some((attempt, deadline)) = self.take_display(id) else {
+            return pairing_ended();
+        };
+        let _restore = Restore {
+            daemon: self,
+            back: None,
+        };
+        if !allow {
+            return Response::ok();
+        }
+        if Instant::now() >= deadline {
+            return Response::err("The code expired. Close this window and click Connect again.");
+        }
+        let result = match attempt.confirm_display_with_io().await {
+            Ok((phone, stream)) => {
+                stream.close().await;
+                Ok(phone)
+            }
+            Err(error) => Err(error),
+        };
+        self.store_pair_result(result)
+    }
+
+    fn store_pair_result(&self, result: io::Result<[u8; 32]>) -> Response {
+        match result.and_then(|phone| self.store.add_phone(phone).map(|()| phone)) {
+            Ok(phone) => peers(vec![hex(&phone)]),
+            Err(e) => Response::err(e.to_string()),
+        }
+    }
+}
+
+fn pairing_ended() -> Response {
+    Response::err("This pairing has ended. Close this window and click Connect again.")
 }
 
 fn peers(keys: Vec<String>) -> Response {
@@ -629,16 +938,26 @@ async fn session(
     store: Store,
     shared: Arc<Shared>,
     stopped: oneshot::Receiver<()>,
+    probe_slot: Arc<Semaphore>,
+    remember: Request,
 ) -> io::Result<()> {
     // A dropped sender stops it as well.
     let stopped = async {
         let _ = stopped.await;
     };
     tokio::pin!(stopped);
+    let probe_slot = tokio::select! {
+        r = probe_slot.acquire() => r.map_err(io::Error::other)?,
+        () = &mut stopped => return Ok(()),
+    };
     let started = tokio::select! {
         r = session::start(&p, &store, &shared) => r?,
         () = &mut stopped => return Ok(()),
     };
+    drop(probe_slot);
+    if let Err(e) = store.save_connection(&remember) {
+        eprintln!("kite: cannot remember connection settings: {e}");
+    }
     // The next plug-in repeats this connection.
     if let Transport::Usb(serial) = &p.transport {
         let last = Last {
@@ -716,6 +1035,190 @@ mod tests {
         let mut reply = String::new();
         BufReader::new(s).read_line(&mut reply).await.unwrap();
         Response::parse(reply.trim_end().as_bytes()).unwrap()
+    }
+
+    fn daemon_at(running: &Running) -> Daemon {
+        Daemon {
+            store: Store::at(running.dir.join("state")).unwrap(),
+            inner: Mutex::new(Inner::default()),
+            probe_slot: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_connect_is_usb_only_and_respects_a_disconnect() {
+        let running = start("phone-connect").await;
+        let daemon = daemon_at(&running);
+        let plugged = ["PHONE".to_string()];
+        // No paired phone: nothing is listed or dialled.
+        assert_eq!(daemon.phone_connection_request().await, None);
+        let phone = kite_relay::noise::StaticKey::generate().unwrap();
+        daemon.store.add_phone(phone.public().unwrap()).unwrap();
+        let wifi = Request::Connect {
+            transport: kite_ipc::Transport::Wifi {
+                addr: Some("192.0.2.1:47810".into()),
+            },
+            mode: Mode::Proxy,
+            kill_switch: false,
+            listen: Some("127.0.0.1:1081".parse().unwrap()),
+        };
+        daemon.store.save_connection(&wifi).unwrap();
+        // The last connection was over WiFi: still only the plugged-in phone, with its settings.
+        assert_eq!(daemon.phone_connect_target(&[]), None);
+        let usb = Request::Connect {
+            transport: kite_ipc::Transport::Usb {
+                serial: Some("PHONE".into()),
+            },
+            mode: Mode::Proxy,
+            kill_switch: false,
+            listen: Some("127.0.0.1:1081".parse().unwrap()),
+        };
+        assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
+
+        // A Disconnect here holds the phone back until it is unplugged.
+        // Lifting a leftover firewall block may fail here without admin rights; that is not tested.
+        daemon.handle(Request::Disconnect {}, false).await;
+        assert_eq!(daemon.phone_connect_target(&plugged), None);
+        let refused = daemon.start_connection(
+            kite_ipc::Transport::Usb { serial: None },
+            Mode::Tun,
+            false,
+            None,
+            true,
+        );
+        assert!(!refused.ok);
+        assert_eq!(daemon.phone_connect_target(&[]), None);
+        assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
+        // Or until the user connects on this computer.
+        daemon.handle(Request::Disconnect {}, false).await;
+        assert!(daemon.inner().phone_held);
+        let tcp = Request::Connect {
+            transport: kite_ipc::Transport::Tcp {
+                addr: "127.0.0.1:9".into(),
+            },
+            mode: Mode::Proxy,
+            kill_switch: false,
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+        };
+        assert!(daemon.handle(tcp, false).await.ok);
+        assert!(!daemon.inner().phone_held);
+        daemon.handle(Request::Disconnect {}, false).await;
+
+        // Turned off: no request is followed.
+        daemon.store.set_allow_phone_connect(false).unwrap();
+        daemon.inner().phone_held = false;
+        assert_eq!(daemon.phone_connection_request().await, None);
+        let refused = daemon.start_connection(
+            kite_ipc::Transport::Usb { serial: None },
+            Mode::Tun,
+            false,
+            None,
+            true,
+        );
+        assert!(!refused.ok);
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn display_pairing_stores_the_phone_only_after_done() {
+        let running = start("display-pair").await;
+        let daemon = daemon_at(&running);
+        let computer = daemon.store.key().unwrap().public().unwrap();
+        let phone = Arc::new(kite_relay::noise::StaticKey::generate().unwrap());
+        let pairing = Arc::new(pair::Pairing::new(vec![]));
+        pairing.set_usb_foreground(true);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = kite_ipc::Transport::Wifi {
+            addr: Some(listener.local_addr().unwrap().to_string()),
+        };
+        // Whatever answers the dial: it reports a match at once, as a rogue that works out the
+        // code itself would, and as the real phone does once its user typed the code.
+        let relay = {
+            let (phone, pairing) = (phone.clone(), pairing.clone());
+            tokio::spawn(async move {
+                let mut results = Vec::new();
+                for _ in 0..3 {
+                    pairing.open();
+                    let (stream, _) = listener.accept().await.unwrap();
+                    results.push(pair::accept_android(stream, &phone, &pairing).await.is_ok());
+                }
+                results
+            })
+        };
+        let start = || async {
+            let r = daemon.pair_start(transport.clone(), true).await;
+            assert!(r.ok, "{:?}", r.error);
+            let attempt = r.display_pairing.unwrap();
+            let (id, _, _) = pairing.usb_request().unwrap();
+            assert_eq!(pairing.answer_usb(id, Some(&attempt.code)), Some(true));
+            attempt.attempt
+        };
+
+        // Done before the phone accepted is refused and ends the attempt.
+        let id = start().await;
+        assert!(!daemon.pair_display_answer(id, true).await.ok);
+        assert!(!daemon.pair_display_wait(id).await.ok);
+        // The phone accepted, the user cancelled: nothing is stored on either side.
+        let id = start().await;
+        let waited = daemon.pair_display_wait(id).await;
+        assert!(waited.ok, "{:?}", waited.error);
+        assert_eq!(
+            waited.fingerprint,
+            pair::fingerprint(&phone.public().unwrap())
+        );
+        assert!(daemon.store.phones().unwrap().is_empty());
+        assert!(daemon.pair_display_answer(id, false).await.ok);
+        assert!(daemon.store.phones().unwrap().is_empty());
+        // Done after the phone accepted pairs both sides.
+        let id = start().await;
+        assert!(daemon.pair_display_wait(id).await.ok);
+        assert!(daemon.store.phones().unwrap().is_empty());
+        let done = daemon.pair_display_answer(id, true).await;
+        assert!(done.ok, "{:?}", done.error);
+        assert_eq!(
+            daemon.store.phones().unwrap(),
+            vec![phone.public().unwrap()]
+        );
+        assert_eq!(relay.await.unwrap(), [false, false, true]);
+        assert_eq!(pairing.peers(), vec![computer]);
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn reads_the_phone_pair_request_without_opening_a_tunnel() {
+        let daemon = start("probe").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let relay = tokio::spawn(async move {
+            let key = kite_relay::noise::StaticKey::generate().unwrap();
+            let pairing = pair::Pairing::new(vec![]);
+            for open in [false, true] {
+                if open {
+                    pairing.open();
+                }
+                let (stream, _) = listener.accept().await.unwrap();
+                assert!(pair::accept(stream, &key, &pairing)
+                    .await
+                    .unwrap()
+                    .is_none());
+                assert!(pairing.request().is_none());
+            }
+        });
+        let probe =
+            format!(r#"{{"cmd":"probe","transport":{{"type":"wifi","addr":"{address}"}}}}"#);
+        for requested in [false, true] {
+            let response = ask(&daemon.socket, &probe).await;
+            assert!(response.ok, "{:?}", response.error);
+            assert_eq!(response.pair_requested, Some(requested));
+            let status = ask(&daemon.socket, r#"{"cmd":"status"}"#)
+                .await
+                .status
+                .unwrap();
+            assert_eq!(status.state, State::Idle);
+            assert!(!status.pairing);
+        }
+        relay.await.unwrap();
+        daemon.end().await;
     }
 
     #[tokio::test]

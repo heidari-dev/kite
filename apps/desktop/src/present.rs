@@ -359,6 +359,7 @@ mod tests {
                 error: error.map(Into::into),
                 pairing: false,
                 auto_connect: false,
+                allow_phone_connect: true,
             }),
             paired: 1,
             ..View::default()
