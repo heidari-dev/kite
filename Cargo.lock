@@ -3048,6 +3048,7 @@ dependencies = [
 name = "kite-win"
 version = "0.1.0-rc.2"
 dependencies = [
+ "raw-window-handle",
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
