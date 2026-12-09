@@ -34,10 +34,10 @@ give the computer access to your files.
 
 Kite is now in Applications and shows an icon in the menu bar after you log in.
 
-## 4. Start sharing on the phone
+## 4. Share from the phone
 
-Open Kite on the phone and tap **Start sharing**. If Android asks to let Kite run without battery
-limits, say yes: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to start sharing. If Android asks to let Kite run without
+battery limits, say yes: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
@@ -45,12 +45,16 @@ Pairing tells each side which device to trust.
 
 1. Plug the phone into the Mac. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
-3. On the Mac, open **Kite** from Applications and click **Pair a phone**. A window opens that
-   shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`. (Or in Terminal: `kite pair --usb`.)
-4. The phone asks "Allow this computer?" and shows a fingerprint. If it is the same, tap **Allow**.
-   If not, tap Don't allow: something else reached the phone first.
-5. The phone now shows a 6-digit code. Type it on the Mac and press Enter.
+2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
+   computer, tap **+ Add computer** under **Computers** first.
+3. On the Mac, open **Kite** from Applications and click **Pair a phone**. The window shows a
+   6-digit code: type it into Kite on the phone. You have three tries before you need another code.
+4. When the phone says Code accepted, click **Done** on the Mac; the phone then shows Paired. The
+   Mac trusts the phone only after Done, so click **Cancel** instead if the phone does not accept
+   the code.
+
+In Terminal, `kite pair --usb` pairs the older way: the phone asks "Allow this computer?" with the
+Mac's fingerprint, then shows a code to type on the Mac.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
 the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.
@@ -65,11 +69,11 @@ one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
 
 ## Next times
 
-Plug in the phone, tap Start sharing, click Connect. To skip the last step, turn on **Connect when
-the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the computer then
-repeats your last USB connection by itself, and it keeps trying while you tap Start sharing. If the
-phone does not answer for about a minute, Kite stops trying until you plug it in again, and so it
-does after you click Disconnect.
+Plug in the phone, tap the kite on the phone, click Connect. To skip the last step, turn on
+**Connect when the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the
+computer then repeats your last USB connection by itself, and it keeps trying while you start
+sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
+plug it in again, and so it does after you click Disconnect.
 
 ## Good to know
 

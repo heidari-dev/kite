@@ -5,8 +5,8 @@ and say what the Kite window or `kite status` printed. Leave out pairing codes.
 
 ## Before anything else
 
-1. Is Kite open on the phone, with **Start sharing** pressed? On an iPhone, Kite must also be the app
-   on the screen.
+1. Is Kite open and sharing on the phone? On Android, tap the kite; on an iPhone, tap **Start sharing**
+   and keep Kite the app on the screen.
 2. Is the phone's screen allowed to stay on, and is Kite exempt from battery limits? Android stops
    background apps with the screen off.
 3. Restart the connection: Disconnect, then Connect.
@@ -28,7 +28,11 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 
 **The phone is "offline".** Unplug and replug it.
 
-**The Kite app is not listening.** Open Kite on the phone and tap Start sharing.
+**A USB media device is listed without ADB.** If it is your phone, turn on USB debugging.
+Kite needs a data connection over USB before it can check whether the phone is ready.
+
+**The Kite app is not listening.** Open Kite on the phone and start sharing: tap the kite on Android,
+**Start sharing** on an iPhone.
 
 **Over WiFi: nothing is found.**
 - Switch on **Share over WiFi** in the Android app. The iPhone app needs no switch.
@@ -40,13 +44,15 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 
 ## Pairing fails
 
-- **The code is wrong or expired.** Codes last two minutes. Tap Pair a computer again and start over.
-  After five wrong tries the phone refuses pairing for a minute.
+- **The code is wrong or expired.** Codes last two minutes. Reopen pairing with
+  **Computers > Add computer** on Android or **Pair a computer** on iPhone. After five wrong tries
+  the phone refuses pairing for a minute.
 - **The code does not match even though you typed it right.** Something may be sitting between the
   two devices. Stop, move to a network you trust, or use a USB cable.
 - **The fingerprints differ.** Tap Don't allow. Another device reached the phone first.
-- **Linux says pairing is not allowed.** Pairing needs `sudo`: `sudo kite pair --usb` or
-  `sudo kite pair --wifi`.
+- **Linux says pairing needs administrator access.** Click **Copy pairing command**, then paste
+  it into a terminal and run it with `sudo`. If you lack sudo access, ask an administrator to
+  run it while pairing is open on your phone.
 - **Windows asks for a permission and nothing happens.** Pairing needs an administrator. Run Kite
   again and say yes to the question, or use `kite pair --usb` in a terminal opened as administrator.
 - **You want to start over.** `kite peers` lists the paired phones and `kite peers remove KEY`

@@ -33,32 +33,38 @@ give the computer access to your files.
 Kite is now in your application menu, and its icon shows in the tray. GNOME needs the AppIndicator
 extension to show tray icons; the window works without it.
 
-## 4. Start sharing on the phone
+## 4. Share from the phone
 
-Open Kite on the phone and tap **Start sharing**. If Android asks to let Kite run without battery
-limits, say yes: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to start sharing. If Android asks to let Kite run without
+battery limits, say yes: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
-Pairing tells each side which device to trust. It changes where all of your traffic can go, so
-Linux asks for `sudo`.
+Pairing tells each side which device to trust. On packaged Linux it needs administrator access.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
-3. On the computer, open a terminal and run:
+2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
+   computer, tap **+ Add computer** under **Computers** first.
+3. Choose USB in the desktop app and click **Pair a phone**. The window shows a 6-digit code: type
+   it into Kite on the phone. When the phone says Code accepted, click **Done** on the computer;
+   the phone then shows Paired. Click **Cancel** if the phone does not accept the code: the
+   computer trusts the phone only after Done.
 
-   ```
-   sudo kite pair --usb
-   ```
+If the app asks you to use a terminal, click **Copy pairing command** and run the copied command.
+For terminal-only pairing, run:
 
-   Kite prints a short fingerprint, like `3F2A 91C0 77D4 0B1E`.
-4. The phone asks "Allow this computer?" and shows a fingerprint. If it is the same as the one on
-   the computer, tap **Allow**. If not, tap Don't allow: something else reached the phone first.
-5. The phone now shows a 6-digit code. Type it in the terminal and press Enter.
+```
+sudo kite pair --usb
+```
 
-Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
-the same WiFi (or the phone's hotspot), and run `sudo kite pair --wifi`.
+The terminal pairs the older way. It shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`, and the
+phone asks "Allow this computer?" with a fingerprint. If it is the same, tap **Allow**; if not, tap
+Don't allow: something else reached the phone first. The phone then shows a 6-digit code: enter it
+in the terminal.
+
+Over WiFi, switch on **Share over WiFi** in the phone app and put both devices on the same WiFi
+or the phone's hotspot. Choose WiFi in the desktop app, or run `sudo kite pair --wifi`.
 
 ## 6. Connect
 
@@ -70,11 +76,11 @@ one your phone's VPN or mobile network gives it. Press **Disconnect** to stop.
 
 ## Next times
 
-Plug in the phone, tap Start sharing, press Connect. To skip the last step, turn on **Connect when
-the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the computer then
-repeats your last USB connection by itself, and it keeps trying while you tap Start sharing. If the
-phone does not answer for about a minute, Kite stops trying until you plug it in again, and so it
-does after you press Disconnect.
+Plug in the phone, tap the kite on the phone, press Connect. To skip the last step, turn on
+**Connect when the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the
+computer then repeats your last USB connection by itself, and it keeps trying while you start
+sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
+plug it in again, and so it does after you press Disconnect.
 
 ## Options worth knowing
 

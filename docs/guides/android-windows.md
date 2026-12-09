@@ -31,10 +31,10 @@ give the computer access to your files.
 
 Kite is now in the Start menu and starts hidden in the tray when you sign in.
 
-## 4. Start sharing on the phone
+## 4. Share from the phone
 
-Open Kite on the phone and tap **Start sharing**. If Android asks to let Kite run without battery
-limits, say yes: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to start sharing. If Android asks to let Kite run without
+battery limits, say yes: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
@@ -43,17 +43,22 @@ Windows asks for administrator permission.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. On the phone, tap **Pair a computer**. It stays open for two minutes.
-3. On the computer, open **Kite** from the Start menu (its icon sits in the tray; Windows 11 hides
-   new icons behind the arrow at the right of the taskbar) and click **Pair a phone**. Say yes to
-   the permission question.
-4. A window shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`. The phone asks "Allow this
-   computer?" and shows a fingerprint. If it is the same, tap **Allow**. If not, tap Don't allow:
-   something else reached the phone first.
-5. The phone now shows a 6-digit code. Type it into the window and click **Pair**.
+2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
+   computer, tap **+ Add computer** under **Computers** first.
+3. Open Kite on Windows and click **Pair a phone**. Approve the Windows permission prompt.
+4. Read the six-digit code in the main Kite window on Windows and type it into Kite on the phone.
+   You have three tries before you need another code.
+5. When the phone says Code accepted, click **Done** on the computer; the phone then shows Paired.
+   The computer trusts the phone only after Done, so click **Cancel** instead if the phone does not
+   accept the code.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
 the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.
+
+If Connect shows **Pair again**, keep Kite open and sharing on the phone. Click **Pair again**
+on the computer, enter the new code on the phone and click **Done** once it says Code accepted.
+Kite retries the original connection.
+Click **Cancel** to dismiss the offer. Disconnect before pairing while a connection is active.
 
 ## 6. Connect
 
@@ -65,11 +70,11 @@ one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
 
 ## Next times
 
-Plug in the phone, tap Start sharing, click Connect. To skip the last step, turn on **Connect when
-the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the computer then
-repeats your last USB connection by itself, and it keeps trying while you tap Start sharing. If the
-phone does not answer for about a minute, Kite stops trying until you plug it in again, and so it
-does after you click Disconnect.
+Plug in the phone, tap the kite on the phone, click Connect. To skip the last step, turn on
+**Connect when the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the
+computer then repeats your last USB connection by itself, and it keeps trying while you start
+sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
+plug it in again, and so it does after you click Disconnect.
 
 ## Good to know
 

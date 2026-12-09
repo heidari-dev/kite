@@ -216,7 +216,12 @@ opens it:
 Every transport carries the same thing: a Noise XX handshake (`snow`: 25519, ChaChaPoly, BLAKE2s),
 then yamux inside the encrypted frames. After the handshake each side holds the other's static key. A
 computer the phone has not paired is refused, unless the user has opened pairing in the app. Pairing
-shows a 6-digit code derived from the handshake on the phone, which the user types on the computer.
+derives a 6-digit code from the handshake. Older phones show it and the user types it on the
+computer. The Android app works the other way: the computer shows the code, the user types it on the
+phone, and once the phone says Code accepted the user clicks Done on the computer. Only that click
+makes the computer store the phone, because whatever answered its dial could work out the code and
+claim a match; the phone stores the computer and shows Paired only after the computer's final OK.
+The computer waits the code's whole two minutes for the phone, not one protocol step.
 Where the code comes from, why a man in the middle cannot match it, and the limits on attempts are in
 [`kite-relay/src/pair.rs`](../crates/kite-relay/src/pair.rs) and the
 [threat model](threat-model.md).
@@ -248,14 +253,17 @@ costs no connection and frees the GUI's memory.
 ```
 
 - The protocol lives in the small `kite-ipc` crate, so a client links only the request and response
-  types. One JSON object per line: `status`, `devices`, `connect`, `disconnect`, `stats`,
-  `pair_start`, `pair`, `peers`, `remove_peer`, `set_auto_connect`. A request is capped at 4 KiB, parsed strictly
+  types. One JSON object per line: `status`, `devices`, `probe`, `connect`, `disconnect`, `stats`,
+  `pair_start`, `pair`, `pair_display_start`, `pair_display_wifi_start`, `pair_display_wait`,
+  `pair_display_answer`, `peers`, `remove_peer`, `set_auto_connect`, `set_allow_phone_connect`. A
+  request is capped at 4 KiB, parsed strictly
   (unknown commands and fields are refused) and checked again for its values before anything acts
   on it. Keys never travel over it.
 - The socket is 0660 and belongs to the daemon's group. The daemon also checks each caller's
   credentials (SO_PEERCRED, then `/proc/PID/status` for supplementary groups) and answers only
   root, its own user and its group; only root and its own user may change the paired phones. At
-  most 8 clients are served at once, each request has a timeout, and no request carries a path or a
+  most 8 clients are served at once, each request has a timeout (`pair_display_wait` waits up to
+  the code's two minutes and ends when its client hangs up), and no request carries a path or a
   command line.
 - The tunnel runs on its own thread with its own runtime, the same code that `kite connect
   --foreground` runs in the CLI process, so a slow request never stalls traffic. `connect` returns
@@ -266,9 +274,18 @@ costs no connection and frees the GUI's memory.
   filter. `systemd-analyze security` rates it 1.9 (OK), CI keeps it under 2.5, and the netns test
   runs the real unit.
 - The daemon's key and the paired phones live in its state directory (`/var/lib/kite`, 0700),
-  never in a user's home. Pairing is two requests, `pair_start` (dial the phone, which shows a
-  code) and `pair` (the typed code), with one try per start and the same two-minute lifetime as on
-  the phone.
+  never in a user's home. Pairing with a phone that shows the code is two requests, `pair_start`
+  (dial the phone) and `pair` (the typed code). With the Android app it is three:
+  `pair_display_start` (dial the phone, answer with the code to show), `pair_display_wait` (wait
+  until the phone says its user typed the code, answer with the phone's fingerprint; nothing is
+  stored) and `pair_display_answer` (Done stores the phone; cancel stores nothing). One try per
+  start, and the same two-minute lifetime as on the phone. On Windows a headless helper, started
+  through UAC, sends these for the window, which passes it the Done click over a private pipe.
+- While idle the daemon follows a Connect tapped on a paired Android phone, if
+  `set_allow_phone_connect` is on (the default). Every 5 s, only while a phone is paired and no
+  tunnel is up, it lists the USB devices; only when adb lists a phone as ready does it dial it and
+  ask, with its own key, whether that phone wants to connect. Never over WiFi or mDNS. After a
+  `disconnect` it ignores the phone until the phone is unplugged or a client connects.
 
 ## Desktop delivery
 
