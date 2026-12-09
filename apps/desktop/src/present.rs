@@ -1,7 +1,7 @@
 //! What the window and the tray say for a [`View`]: plain functions, no UI types.
 
 use crate::kite::Show;
-use crate::worker::{Icon, View};
+use crate::worker::{Discovery, Icon, View};
 use kite_ipc::{Device, Mode, State};
 
 /// Phones listed at most; the daemon's answer is bounded but a window is not a log.
@@ -35,7 +35,7 @@ impl Link {
     fn headline(self, paired: bool) -> &'static str {
         match self {
             Self::Ready if paired => "Ready to connect",
-            Self::Ready => "Ready to pair",
+            Self::Ready => "New phone found",
             Self::UsbMissing => "Plug in USB cable",
             Self::UsbNoAdb | Self::UsbNotReady => "Enable USB debugging on phone",
             Self::UsbUnauthorized => "Allow USB debugging prompt",
@@ -217,7 +217,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 (link.hint().into(), String::new())
             } else if v.paired == 0 {
                 (
-                    "Pair this computer with the phone first.".into(),
+                    "It is not paired with this computer yet.".into(),
                     String::new(),
                 )
             } else {
@@ -241,6 +241,20 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             }
         }
     }
+}
+
+/// The view as the found phone sees it: `paired` says whether that phone is paired with this
+/// computer, whatever other phones are stored.
+pub fn for_phone(view: &View, found: Option<Discovery>) -> View {
+    let mut view = view.clone();
+    view.paired = usize::from(found.is_some_and(|d| d.paired));
+    // Pairing is the next step, whatever the last connect said (most often that it was not paired).
+    if found.is_some_and(|d| !d.paired) {
+        if let Some(status) = view.status.as_mut() {
+            status.error = None;
+        }
+    }
+    view
 }
 
 pub fn pair_ready(view: &View, link: Link) -> bool {
@@ -424,7 +438,7 @@ mod tests {
         let mut v = view(Some(State::Idle), None);
         v.paired = 0;
         let c = card(&v, Mode::Tun, USB);
-        assert!(!c.enabled && c.detail.contains("Pair"));
+        assert!(!c.enabled && c.headline == "New phone found");
     }
 
     #[test]
@@ -444,7 +458,7 @@ mod tests {
         assert!(!c.enabled && c.detail.contains("Share over WiFi"));
         v.paired = 0;
         let c = card(&v, Mode::Tun, wifi_link(true, true));
-        assert!(!c.enabled && c.detail.contains("Pair"));
+        assert!(!c.enabled && c.headline == "New phone found");
         assert!(!pair_ready(&v, wifi_link(true, false)));
         assert!(pair_ready(&v, wifi_link(true, true)));
     }
@@ -520,6 +534,37 @@ mod tests {
         assert!(pair_ready(&idle, USB));
         assert!(!pair_ready(&idle, NO_PHONE));
         assert!(!pair_ready(&view(Some(State::Connected), None), USB));
+    }
+
+    #[test]
+    fn a_new_phone_is_offered_pairing_even_with_other_phones_stored() {
+        let found = |paired| {
+            Some(Discovery {
+                paired,
+                pair_requested: false,
+            })
+        };
+        // Three old phones stored, and the last connect failed because this one is new.
+        let mut stored = view(
+            Some(State::Idle),
+            Some("the phone is not paired with this computer"),
+        );
+        stored.paired = 3;
+        let v = for_phone(&stored, found(false));
+        assert!(pair_ready(&v, USB));
+        assert_eq!(kite_state(&v, None, false), Show::Disconnected);
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!(c.headline, "New phone found");
+        assert_eq!(c.detail, "It is not paired with this computer yet.");
+        assert_eq!(c.icon, Icon::Disconnected);
+        assert!(!c.enabled);
+
+        let v = for_phone(&stored, found(true));
+        assert!(!pair_ready(&v, USB));
+        assert_eq!(v.failure(), stored.failure());
+        // Not probed yet: the last error stays.
+        let v = for_phone(&stored, None);
+        assert!(v.failure().is_some());
     }
 
     #[test]

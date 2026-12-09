@@ -51,7 +51,7 @@ Installing again over an older version upgrades it and keeps your key and the pa
    same WiFi, and start sharing on the phone. Kite talks to the phone over USB itself, or through the
    adb that comes with it when the phone's driver does not allow that, see below; the phone asks once
    to allow this computer ("Allow USB debugging?").
-3. Click **Pair a phone**. Pairing decides where all of your traffic may go, so only an administrator
+3. Click **Pair this phone**. Pairing decides where all of your traffic may go, so only an administrator
    may do it: Windows asks for permission, and a window opens in which you allow this computer on the
    phone and type the 6-digit code. Do this once per phone.
 4. Click **Connect**. All of this computer's traffic and DNS go through the phone.

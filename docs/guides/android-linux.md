@@ -46,7 +46,7 @@ Pairing tells each side which device to trust. On packaged Linux it needs admini
    "Always allow" off.
 2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
    computer, tap **+ Add computer** under **Computers** first.
-3. Choose USB in the desktop app and click **Pair a phone**. The window shows a 6-digit code: type
+3. Choose USB in the desktop app and click **Pair this phone**. The window shows a 6-digit code: type
    it into Kite on the phone. When the phone says Code accepted, click **Done** on the computer;
    the phone then shows Paired. Click **Cancel** if the phone does not accept the code: the
    computer trusts the phone only after Done.
