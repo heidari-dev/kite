@@ -25,10 +25,14 @@
         android:theme="@style/Theme.Kite"
         android:usesCleartextTraffic="false">
 
+        <!-- Rotating keeps the activity: a new one would end a code entry the relay has open. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize"
+            android:enableOnBackInvokedCallback="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

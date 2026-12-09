@@ -11,7 +11,9 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:textAppearance="@android:style/TextAppearance.Material.Body1" />
+        android:fontFamily="monospace"
+        android:textColor="@color/kite_text"
+        android:textSize="16sp" />
 
     <Button
         android:id="@+id/remove"
@@ -20,5 +22,7 @@
         android:layout_height="wrap_content"
         android:minHeight="48dp"
         android:minWidth="48dp"
-        android:text="@string/remove" />
+        android:text="@string/remove"
+        android:textAllCaps="false"
+        android:textColor="@color/kite_button" />
 </LinearLayout>

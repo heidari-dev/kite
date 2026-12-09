@@ -5,11 +5,19 @@ import android.animation.Keyframe
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.TimeInterpolator
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +25,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.View
@@ -85,8 +94,17 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     init {
         clipChildren = false
-        // The status text beside it says the same, so a screen reader skips the picture.
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        val density = resources.displayMetrics.density
+        background = GradientDrawable().apply {
+            cornerRadius = 12 * density
+            setColor(Color.TRANSPARENT)
+        }
+        clipToOutline = true
+        setWillNotDraw(false)
+        // One button for a screen reader; the layers inside are only a picture.
+        isClickable = true
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         LayoutInflater.from(context).inflate(R.layout.view_kite, this, true)
     }
 
@@ -114,6 +132,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     private var screenOn = true
     private var reduced = false
     private var poseAnim: Animator? = null
+    private var sceneAnim: ValueAnimator? = null
     private var rateNow = 1f
     private var rateGoal = 1f
     private var lastFrame = 0L
@@ -126,8 +145,93 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     private var scrolledAway = false
     private var wasActive = false
     private val rect = Rect()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val meadowBack = Path()
+    private val meadowFront = Path()
+    private val line = Path()
+    private val vertex = FloatArray(2)
+    private var overcast: LinearGradient? = null
+    private var clear: LinearGradient? = null
+    private val cloudColor = context.getColor(R.color.scene_cloud)
+    private val meadowBackColor = context.getColor(R.color.scene_meadow_back)
+    private val meadowFrontColor = context.getColor(R.color.scene_meadow_front)
+    private val stringColor = context.getColor(R.color.scene_string)
+    private val cloudOpacity = resources.getInteger(R.integer.scene_cloud_opacity) / 100f
+    private var altitude = 0f
+    private var nearPhase = 0.26f
+    private var farPhase = 0.26f
+    private var stageSide = 0
+    private var windowFocused = false
 
-    private val active get() = started && screenOn && isAttachedToWindow && !covered && !scrolledAway
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.color = Color.WHITE
+        paint.shader = overcast
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = clear
+        paint.alpha = (255 * altitude * art.alpha).toInt()
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+
+        paint.color = cloudColor
+        paint.alpha = (255 * (.17f + .25f * altitude) * cloudOpacity * art.alpha).toInt()
+        drawCloud(canvas, (farPhase + .53f) % 1f, h * .10f, min(w * .29f, h * .52f))
+        paint.alpha = (255 * (.22f + .44f * altitude) * cloudOpacity * art.alpha).toInt()
+        drawCloud(canvas, nearPhase, h * .42f, min(w * .42f, h * .75f))
+
+        if (altitude < 1f) {
+            val checkpoint = canvas.save()
+            canvas.translate(0f, h * (.68f + .32f * altitude))
+            paint.color = meadowBackColor
+            paint.alpha = (255 * art.alpha).toInt()
+            canvas.drawPath(meadowBack, paint)
+            paint.color = meadowFrontColor
+            paint.alpha = (255 * art.alpha).toInt()
+            canvas.drawPath(meadowFront, paint)
+            canvas.restoreToCount(checkpoint)
+        }
+        if (taut.alpha > 0f) drawTautString(canvas)
+    }
+
+    private fun drawCloud(canvas: Canvas, phase: Float, y: Float, extent: Float) {
+        val x = (width + extent) * phase - extent
+        canvas.drawOval(x, y, x + extent, y + extent * .26f, paint)
+        canvas.drawOval(x + extent * .29f, y - extent * .12f, x + extent * .76f, y + extent * .2f, paint)
+    }
+
+    private fun drawTautString(canvas: Canvas) {
+        vertex[0] = M.B_X * px
+        vertex[1] = M.B_Y * px
+        pose.matrix.mapPoints(vertex)
+        rig.matrix.mapPoints(vertex)
+        val x = vertex[0] + art.x
+        val y = vertex[1] + art.y
+        line.rewind()
+        line.moveTo(-8f, height + 5f)
+        line.quadTo(x - 17 * px, y + 13 * px, x, y)
+        paint.color = stringColor
+        paint.alpha = (255 * taut.alpha * art.alpha).toInt()
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2 * resources.displayMetrics.density
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawPath(line, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    /** The kite is the power button; [label] says what a tap does, for screen readers. */
+    fun setAction(label: String) {
+        if (contentDescription != label) contentDescription = label
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Button::class.java.name
+    }
+
+    private val active get() = started && screenOn && isAttachedToWindow &&
+        windowFocused && !covered && !scrolledAway
 
     /** Link dropped is only a picture: 900 ms after it started the kite is Disconnected. */
     private val toDisconnected = Runnable { if (state == State.DROPPED) state = State.DISCONNECTED }
@@ -148,6 +252,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             val t = SystemClock.uptimeMillis() - fadeStart
             if (t < M.FADE_OUT) {
                 art.alpha = fadeFrom * (1f - t / M.FADE_OUT.toFloat())
+                invalidate()
                 postOnAnimation(this)
                 return
             }
@@ -158,9 +263,11 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             val u = (t - M.FADE_OUT) / M.FADE_IN.toFloat()
             if (u < 1f) {
                 art.alpha = M.OUT.getInterpolation(u)
+                invalidate()
                 postOnAnimation(this)
             } else {
                 art.alpha = 1f
+                invalidate()
             }
         }
     }
@@ -176,6 +283,10 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         val dt = if (lastFrame == 0L) M.FRAME_MS else (nanos - lastFrame) / 1_000_000f
         if (dt >= M.FRAME_MS - 3f) {
             lastFrame = nanos
+            if (state == State.CONNECTED) {
+                nearPhase = (nearPhase + dt / 24000f) % 1f
+                farPhase = (farPhase + dt / 43000f) % 1f
+            }
             val ease = rateGoal - rateNow
             if (ease != 0f) {
                 rateNow += ease * min(1f, dt / M.RATE_EASE_MS)
@@ -185,6 +296,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             for (loop in loops) {
                 if (loop.busy) busy = loop.step(min(dt, 100f)) || busy
             }
+            invalidate()
             if (busy) schedule() else lastFrame = 0L // the next burst of frames starts a new clock
         } else {
             schedule()
@@ -194,7 +306,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             screenOn = intent.action == Intent.ACTION_SCREEN_ON
-            if (screenOn) wake() else halt()
+            refreshVisible()
         }
     }
 
@@ -217,13 +329,15 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         started = true
         screenOn = context.getSystemService(PowerManager::class.java).isInteractive
         reduced = reducedMotion()
-        wake()
+        windowFocused = hasWindowFocus()
+        scrolledAway = !getLocalVisibleRect(rect)
+        refreshVisible()
     }
 
     /** The screen is gone (onStop): nothing runs, and the kite shows where it is going. */
     fun pause() {
         started = false
-        halt()
+        refreshVisible()
     }
 
     /** Starts the loops again after the kite could not be seen; one already running keeps its phase. */
@@ -242,6 +356,19 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         covered = !isVisible
+        scrolledAway = !getLocalVisibleRect(rect)
+        refreshVisible()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        windowFocused = hasWindowFocus
+        refreshVisible()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        scrolledAway = !getLocalVisibleRect(rect)
         refreshVisible()
     }
 
@@ -255,6 +382,8 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     /** What the link is doing now. The last call wins; the same target twice does nothing. */
     fun setTarget(target: State) {
+        if (state == State.DROPPED && target == State.DISCONNECTED) return
+        val previous = state
         when (target) {
             State.CONNECTED -> go(Event.READY)
             State.CONNECTING -> {
@@ -265,6 +394,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             State.ERROR -> go(Event.FAIL)
             State.DROPPED -> go(Event.LOST)
         }
+        if (state != previous) invalidate()
     }
 
     override fun onAttachedToWindow() {
@@ -289,7 +419,34 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        px = w / M.STAGE
+        if (w <= 0 || h <= 0) return
+        val maxSide = (160 * resources.displayMetrics.density).toInt()
+        stageSide = minOf(maxSide, (h * .79f).toInt(), (w * .9f).toInt())
+        art.layoutParams = art.layoutParams.apply {
+            width = stageSide
+            height = stageSide
+        }
+        px = stageSide / M.STAGE
+        overcast = sky(h, R.color.scene_overcast_top, R.color.scene_overcast_bottom)
+        clear = sky(h, R.color.scene_clear_top, R.color.scene_clear_bottom)
+        val sx = w / 360f
+        val sy = h * .34f / 64f
+        meadowBack.rewind()
+        meadowBack.moveTo(0f, 18 * sy)
+        meadowBack.cubicTo(57 * sx, 23 * sy, 85 * sx, sy, 139 * sx, 3 * sy)
+        meadowBack.cubicTo(193 * sx, 5 * sy, 233 * sx, 28 * sy, 281 * sx, 15 * sy)
+        meadowBack.cubicTo(329 * sx, 2 * sy, 333 * sx, 2 * sy, w.toFloat(), 7 * sy)
+        meadowBack.lineTo(w.toFloat(), 64 * sy)
+        meadowBack.lineTo(0f, 64 * sy)
+        meadowBack.close()
+        meadowFront.rewind()
+        meadowFront.moveTo(0f, 27 * sy)
+        meadowFront.cubicTo(62 * sx, 7 * sy, 96 * sx, 7 * sy, 149 * sx, 19 * sy)
+        meadowFront.cubicTo(202 * sx, 31 * sy, 244 * sx, 50 * sy, 298 * sx, 31 * sy)
+        meadowFront.cubicTo(352 * sx, 12 * sy, 343 * sx, 21 * sy, w.toFloat(), 24 * sy)
+        meadowFront.lineTo(w.toFloat(), 64 * sy)
+        meadowFront.lineTo(0f, 64 * sy)
+        meadowFront.close()
         for (layer in arrayOf(pose, rock, tail)) {
             layer.pivotX = M.B_X * px
             layer.pivotY = M.B_Y * px
@@ -299,6 +456,28 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         badge.pivotX = M.BADGE_X * px
         badge.pivotY = M.BADGE_Y * px
         snap(state)
+    }
+
+    private fun sky(h: Int, top: Int, bottom: Int) = LinearGradient(
+        0f, 0f, 0f, h.toFloat(), context.getColor(top), context.getColor(bottom), Shader.TileMode.CLAMP,
+    )
+
+    private fun setAltitude(value: Float) {
+        altitude = value
+        art.translationX = (width - stageSide) / 2f
+        art.translationY = height * (.21f - .13f * value)
+        invalidate()
+    }
+
+    private fun moveScene(to: Float, duration: Long, curve: TimeInterpolator, delay: Long = 0L) {
+        if (altitude == to) return
+        sceneAnim = ValueAnimator.ofFloat(altitude, to).apply {
+            this.duration = duration
+            startDelay = delay
+            interpolator = curve
+            addUpdateListener { setAltitude(it.animatedValue as Float) }
+            start()
+        }
     }
 
     private fun reducedMotion() =
@@ -332,6 +511,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         when (event) {
             Event.CONNECT -> {
                 movePose(M.CONNECTING, M.LIFT, M.OUT)
+                moveScene(1f, M.LIFT, M.OUT)
                 stringTaut()
                 if (from == State.ERROR) hideBadge()
                 runLoops(to, M.LIFT.toFloat())
@@ -339,18 +519,21 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             Event.READY -> {
                 val settle = if (from == State.CONNECTING) M.SETTLE_FROM_CONNECTING else M.SETTLE
                 movePose(M.CONNECTED, settle, M.OUT)
+                moveScene(1f, settle, M.OUT)
                 stringTaut()
                 if (from == State.ERROR) hideBadge()
                 runLoops(to, settle.toFloat())
             }
             Event.STOP -> {
                 movePose(M.REST, M.DRIFT_STOP, M.SINE)
+                moveScene(0f, M.DRIFT_STOP, M.SINE)
                 stringSlack(M.STRING_DELAY_STOP)
                 if (from == State.ERROR) hideBadge()
                 runLoops(to, 0f)
             }
             Event.LOST -> {
                 fall()
+                moveScene(0f, M.LOST - M.LOST_DIP, M.SINE, M.LOST_DIP)
                 stringSlack(M.STRING_DELAY_LOST)
                 postDelayed(toDisconnected, M.LOST)
                 runLoops(to, 0f)
@@ -362,6 +545,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
                     showBadge(0L)
                 } else {
                     fall()
+                    moveScene(0f, M.LOST - M.LOST_DIP, M.SINE, M.LOST_DIP)
                     stringSlack(M.STRING_DELAY_LOST)
                     postDelayed(snapNow, M.SNAP_DELAY)
                     showBadge(M.BADGE_DELAY)
@@ -386,6 +570,8 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         cancelAnimations()
         unschedule()
         if (state == State.DROPPED) state = State.DISCONNECTED
+        for (loop in loops) loop.halt()
+        invalidate()
         if (px > 0f) {
             showLayers(state)
             art.alpha = 1f
@@ -395,6 +581,8 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     private fun cancelAnimations() {
         poseAnim?.cancel()
         poseAnim = null
+        sceneAnim?.cancel()
+        sceneAnim = null
         removeCallbacks(toDisconnected)
         removeCallbacks(snapNow)
         removeCallbacks(fadeStep)
@@ -411,6 +599,7 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         pose.translationY = p.y * px
         pose.rotation = p.rotation
         val lifted = to == State.CONNECTING || to == State.CONNECTED
+        setAltitude(if (lifted) 1f else 0f)
         val failed = to == State.ERROR
         taut.alpha = if (lifted) 1f else 0f
         slack.alpha = if (lifted || failed) 0f else 1f
@@ -486,7 +675,10 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     }
 
     private fun fade(v: View, to: Float, delay: Long, duration: Long, curve: TimeInterpolator = M.OUT) {
-        v.animate().alpha(to).setStartDelay(delay).setDuration(duration).setInterpolator(curve).start()
+        // The taut string is drawn here from its layer's alpha, so the scene redraws while it fades.
+        v.animate().alpha(to).setStartDelay(delay).setDuration(duration).setInterpolator(curve)
+            .setUpdateListener(if (v === taut) ValueAnimator.AnimatorUpdateListener { invalidate() } else null)
+            .start()
     }
 
     /** Starts and stops the loops for [to]; one that is already running is left alone. */

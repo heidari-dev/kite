@@ -1,36 +1,87 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Kite</string>
+
+    <!-- The kite is the power button; these are its spoken labels. -->
     <string name="start">Start sharing</string>
     <string name="stop">Stop sharing</string>
-    <string name="try_again">Try again</string>
+
     <string name="status_stopped">Not sharing</string>
     <string name="status_starting">Starting</string>
     <string name="status_waiting">Waiting for a computer</string>
-    <string name="status_error">Could not start</string>
-    <plurals name="status_running">
+    <string name="status_error">Sharing stopped</string>
+    <string name="connecting">Connecting</string>
+    <string name="connected">Connected</string>
+    <plurals name="sharing_count">
         <item quantity="one">Sharing with %d computer</item>
         <item quantity="other">Sharing with %d computers</item>
     </plurals>
-    <string name="hint_stopped">Three steps to share this phone\'s internet.</string>
-    <string name="error_plain">Kite could not start sharing. Try again, and open the details if it keeps failing.</string>
+    <string name="error_plain">Tap the kite to try again.</string>
+    <string name="relay_timeout">Kite did not start in time.</string>
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>
+    <string name="speeds">&#8595; %1$s   &#8593; %2$s</string>
+    <string name="speeds_spoken">Download %1$s, upload %2$s</string>
+    <string name="speed">%1$s/s</string>
+    <string name="link_lost">The computer disconnected.</string>
+    <string name="connect_timeout">The computer did not connect. Check that Kite is open on it.</string>
+
     <string name="step_start">Start sharing</string>
-    <string name="step_start_text">Keeps Kite running while the screen is off.</string>
-    <string name="step_plug">Plug the phone into the computer</string>
-    <string name="step_plug_text">USB debugging must be on.</string>
-    <string name="developer_options">Open developer options</string>
-    <string name="step_open">Open Kite on the computer</string>
-    <string name="step_open_text">Pair once, then press Connect. Command line: kite connect --usb.</string>
-    <string name="step_open_paired">Press Connect. Command line: kite connect --usb.</string>
+    <string name="step_start_text">Tap the kite.</string>
+    <string name="step_plug">Plug in with a USB cable</string>
+    <string name="step_plug_text">Turn on USB debugging in Developer options.</string>
+    <string name="step_plug_on">USB debugging is on. Use a cable that carries data.</string>
+    <string name="step_open">Open Kite on your computer</string>
+    <string name="step_open_text">Click Pair a phone, then type the code it shows here.</string>
+    <string name="step_open_paired">Click Connect.</string>
     <string name="step_description">Step %1$d of 3: %2$s. %3$s</string>
     <string name="step_done">Done.</string>
     <string name="step_current">Do this now.</string>
-    <string name="speeds">Down %1$s, up %2$s</string>
-    <string name="pair">Pair a computer</string>
-    <string name="pairing_open">Pairing is open for two minutes. On the computer, press Pair a phone in Kite, then allow it here. Command line: kite pair --usb.</string>
-    <string name="pairing_type">Type this code on the computer.</string>
+    <string name="developer_options">Open Developer options</string>
+
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="try_again">Try again</string>
+
+    <string name="pairing_title">Pair your computer</string>
+    <string name="usb_code_message">Type the code shown on your computer.</string>
+    <string name="computer_fingerprint">Computer %1$s</string>
+    <string name="usb_code_hint">6-digit code</string>
+    <plurals name="usb_code_retries">
+        <item quantity="one">Wrong code. %d try left.</item>
+        <item quantity="other">Wrong code. %d tries left.</item>
+    </plurals>
+    <string name="code_ok">&#x2713; Code accepted. Now click Done on your computer.</string>
+    <string name="paired">&#x2713; Paired</string>
+    <string name="pairing_ended">Pairing ended. Start again on your computer.</string>
+    <string name="pairing_type">Type this code on your computer.</string>
+    <string name="allow_title">Allow this computer?</string>
+    <string name="allow_message">Computer %1$s wants to use this phone\'s connection.\n\nAllow it only if you started pairing on your computer and it shows the same fingerprint.</string>
+    <string name="allow">Allow</string>
+    <string name="deny">Don\'t allow</string>
+
+    <string name="computers">Computers</string>
+    <string name="add_computer">+ Add computer</string>
+    <string name="add_hint">Open Kite on the new computer and click Pair a phone.</string>
+    <string name="add_hint_wifi">The new computer joins over WiFi. Put it on the same network as this phone, then click Pair a phone in Kite.</string>
+    <string name="remove">Remove</string>
+    <string name="remove_computer">Remove computer %1$s</string>
+    <string name="remove_title">Remove %1$s?</string>
+    <string name="remove_message">It must be paired again before it can use this phone\'s connection.</string>
+
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="wifi_title">Share over WiFi</string>
+    <string name="wifi_after_start">Starts when sharing starts.</string>
+    <string name="wifi_listening">Listening on %1$s</string>
+    <string name="wifi_no_network">No WiFi or hotspot network found. Join one or turn on the hotspot.</string>
+    <string name="wifi_error">Kite could not listen on WiFi.</string>
+    <string name="battery_title">Keep sharing in the background</string>
+    <string name="notifications">Sharing notifications</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="copy_details">Copy details</string>
+    <string name="details_copied">Details copied</string>
+
     <string name="channel_name">Sharing</string>
     <string name="notification_title">Kite is sharing this phone\'s connection</string>
     <string name="notification_starting">Starting</string>
@@ -39,23 +90,4 @@
         <item quantity="one">%1$d computer, down %2$s, up %3$s</item>
         <item quantity="other">%1$d computers, down %2$s, up %3$s</item>
     </plurals>
-    <string name="speed">%1$s/s</string>
-    <string name="allow_title">Allow this computer?</string>
-    <string name="allow_message">Computer %1$s wants to use this phone\'s connection.\n\nAllow it only if you just ran kite pair and the computer printed the same fingerprint.</string>
-    <string name="allow">Allow</string>
-    <string name="deny">Don\'t allow</string>
-    <string name="not_now">Not now</string>
-    <string name="wifi_title">Share over WiFi</string>
-    <string name="wifi_after_start">Starts when sharing starts. Paired computers on the same WiFi or hotspot can connect.</string>
-    <string name="wifi_listening">Listening on %1$s</string>
-    <string name="wifi_no_network">No WiFi or hotspot network found. Join one or turn on the hotspot.</string>
-    <string name="wifi_error">Could not listen on WiFi: %1$s</string>
-    <string name="computers">Paired computers</string>
-    <string name="remove">Remove</string>
-    <string name="remove_computer">Remove computer %1$s</string>
-    <string name="remove_title">Remove %1$s?</string>
-    <string name="remove_message">It must be paired again before it can use this phone\'s connection.</string>
-    <string name="cancel">Cancel</string>
-    <string name="battery_title">Keep sharing in the background</string>
-    <string name="battery_message">Android can stop an app that runs for a long time with the screen off, and that would cut the computer\'s connection. Let Kite run without battery limits?</string>
 </resources>

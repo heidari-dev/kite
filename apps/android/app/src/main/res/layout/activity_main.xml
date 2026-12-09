@@ -1,219 +1,470 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    One column from the top: the kite, what it is doing, the steps. The main button is in a bar
-    below the scrolling part, so it stays where the thumb is and nothing hides under it. The column
-    is capped at 480dp, so large text, landscape and small phones never clip.
+    Home: the kite (the power button), what it is doing, then the pairing card, the steps or the
+    computers. The one action that is not the kite (Connect, Cancel, Try again) sits in a bar under
+    the scrolling part, so it never covers the content. Settings swaps in place of home. The code
+    caps every column at 480dp.
 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fitsSystemWindows="true"
-    android:orientation="vertical">
-
-<ScrollView
-    android:layout_width="match_parent"
-    android:layout_height="0dp"
-    android:layout_weight="1"
-    android:clipChildren="false"
-    android:overScrollMode="ifContentScrolls">
+    android:layout_height="match_parent">
 
     <LinearLayout
-        android:id="@+id/content"
+        android:id="@+id/home"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:clipChildren="false"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:paddingBottom="24dp"
-        android:paddingEnd="24dp"
-        android:paddingStart="24dp"
-        android:paddingTop="16dp">
-
-        <io.github.heidaridev.kite.KiteView
-            android:id="@+id/kite"
-            android:layout_width="240dp"
-            android:layout_height="240dp" />
-
-        <TextView
-            android:id="@+id/status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:gravity="center_horizontal"
-            android:textColor="@color/kite_text"
-            android:textSize="28sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/detail"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_horizontal"
-            android:textColor="@color/kite_text_secondary"
-            android:textSize="16sp" />
-
-        <TextView
-            android:id="@+id/speed"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:fontFeatureSettings="tnum"
-            android:gravity="center_horizontal"
-            android:textColor="@color/kite_text"
-            android:textSize="20sp" />
-
-        <Button
-            android:id="@+id/details_toggle"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:textAllCaps="false"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/error_details"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="@color/kite_text"
-            android:textIsSelectable="true"
-            android:textSize="14sp"
-            android:visibility="gone" />
+        android:layout_height="match_parent"
+        android:focusableInTouchMode="true"
+        android:orientation="vertical">
 
         <LinearLayout
-            android:id="@+id/steps"
+            android:id="@+id/home_header"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:orientation="vertical"
-            android:visibility="gone">
+            android:layout_gravity="center_horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="8dp">
 
-            <include
-                android:id="@+id/step1"
-                layout="@layout/item_step" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/app_name"
+                android:textColor="@color/kite_text"
+                android:textSize="22sp"
+                android:textStyle="bold" />
 
-            <include
-                android:id="@+id/step2"
-                layout="@layout/item_step" />
-
-            <include
-                android:id="@+id/step3"
-                layout="@layout/item_step" />
+            <ImageButton
+                android:id="@+id/open_settings"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/settings"
+                android:filterTouchesWhenObscured="true"
+                android:src="@drawable/ic_settings"
+                android:tint="@color/kite_text" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/pair"
+        <ScrollView
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_button_outline"
-            android:minHeight="56dp"
-            android:stateListAnimator="@null"
-            android:text="@string/pair"
-            android:textAllCaps="false"
-            android:textColor="@color/kite_button"
-            android:textSize="18sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls">
 
-        <TextView
-            android:id="@+id/pairing"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:accessibilityLiveRegion="polite"
-            android:gravity="center_horizontal"
-            android:textColor="@color/kite_text_secondary"
-            android:textSize="16sp" />
+            <LinearLayout
+                android:id="@+id/home_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingStart="20dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="16dp">
 
-        <TextView
-            android:id="@+id/code"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:accessibilityLiveRegion="polite"
-            android:fontFamily="monospace"
-            android:gravity="center_horizontal"
-            android:textColor="@color/kite_text"
-            android:textSize="36sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+                <io.github.heidaridev.kite.KiteView
+                    android:id="@+id/kite"
+                    android:layout_width="match_parent"
+                    android:layout_height="216dp"
+                    android:filterTouchesWhenObscured="true"
+                    android:foreground="@drawable/bg_scene_feedback" />
 
-        <Switch
-            android:id="@+id/wifi"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
-            android:minHeight="56dp"
-            android:saveEnabled="false"
-            android:showText="false"
-            android:text="@string/wifi_title"
-            android:thumb="@drawable/switch_thumb"
-            android:track="@drawable/switch_track"
-            android:textColor="@color/kite_text"
-            android:textSize="18sp" />
+                <TextView
+                    android:id="@+id/status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:accessibilityHeading="true"
+                    android:accessibilityLiveRegion="polite"
+                    android:gravity="center"
+                    android:textColor="@color/kite_text"
+                    android:textSize="28sp"
+                    android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/wifi_line"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:accessibilityLiveRegion="polite"
-            android:fontFamily="monospace"
-            android:textColor="@color/kite_text_secondary"
-            android:textIsSelectable="true"
-            android:textSize="16sp"
-            android:visibility="gone" />
+                <TextView
+                    android:id="@+id/detail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center"
+                    android:textColor="@color/kite_text_secondary"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/computers_title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
-            android:text="@string/computers"
-            android:textColor="@color/kite_text_secondary"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+                <TextView
+                    android:id="@+id/speed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center"
+                    android:textColor="@color/kite_text"
+                    android:textSize="18sp"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/details_toggle"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:minHeight="48dp"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kite_button"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/error_details"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/kite_text"
+                    android:textIsSelectable="true"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/pairing_card"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_card"
+                    android:filterTouchesWhenObscured="true"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/pairing_instruction"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:textColor="@color/kite_text"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pairing_fingerprint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:textColor="@color/kite_text_secondary"
+                        android:textSize="14sp"
+                        android:visibility="gone" />
+
+                    <io.github.heidaridev.kite.PairingCodeInput
+                        android:id="@+id/code_input"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:saveEnabled="false"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/phone_code"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:letterSpacing="0.08"
+                        android:saveEnabled="false"
+                        android:textColor="@color/kite_text"
+                        android:textSize="32sp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/pairing_feedback"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:accessibilityLiveRegion="polite"
+                        android:gravity="center"
+                        android:textColor="@color/kite_text"
+                        android:textSize="16sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/steps"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <include
+                        android:id="@+id/step1"
+                        layout="@layout/item_step" />
+
+                    <include
+                        android:id="@+id/step2"
+                        layout="@layout/item_step" />
+
+                    <include
+                        android:id="@+id/step3"
+                        layout="@layout/item_step" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/computers_section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:accessibilityHeading="true"
+                        android:text="@string/computers"
+                        android:textColor="@color/kite_text"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/computers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical" />
+
+                    <Button
+                        android:id="@+id/add_computer"
+                        style="?android:attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:filterTouchesWhenObscured="true"
+                        android:minHeight="48dp"
+                        android:paddingStart="0dp"
+                        android:paddingEnd="8dp"
+                        android:text="@string/add_computer"
+                        android:textAllCaps="false"
+                        android:textColor="@color/kite_button"
+                        android:textSize="16sp" />
+
+                    <TextView
+                        android:id="@+id/add_hint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:accessibilityLiveRegion="polite"
+                        android:textColor="@color/kite_text_secondary"
+                        android:textSize="16sp"
+                        android:visibility="gone" />
+
+                    <Button
+                        android:id="@+id/share_wifi"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_button_outline"
+                        android:filterTouchesWhenObscured="true"
+                        android:minHeight="48dp"
+                        android:stateListAnimator="@null"
+                        android:text="@string/wifi_title"
+                        android:textAllCaps="false"
+                        android:textColor="@color/kite_button"
+                        android:textSize="16sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
 
         <LinearLayout
-            android:id="@+id/computers"
+            android:id="@+id/bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
-    </LinearLayout>
-</ScrollView>
+            android:layout_gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="12dp"
+            android:visibility="gone">
 
-<FrameLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:background="@color/kite_bg">
+            <Button
+                android:id="@+id/action"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_button_primary"
+                android:filterTouchesWhenObscured="true"
+                android:minHeight="56dp"
+                android:stateListAnimator="@null"
+                android:textAllCaps="false"
+                android:textColor="@color/kite_on_button"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/bar"
+        android:id="@+id/settings_view"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
+        android:layout_height="match_parent"
+        android:focusableInTouchMode="true"
         android:orientation="vertical"
-        android:paddingBottom="16dp"
-        android:paddingEnd="24dp"
-        android:paddingStart="24dp"
-        android:paddingTop="8dp">
+        android:visibility="gone">
 
-        <Button
-            android:id="@+id/toggle"
+        <LinearLayout
+            android:id="@+id/settings_header"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_button_primary"
-            android:minHeight="56dp"
-            android:stateListAnimator="@null"
-            android:textAllCaps="false"
-            android:textColor="@color/kite_on_button"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:layout_gravity="center_horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="8dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="20dp">
+
+            <Button
+                android:id="@+id/back"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:text="@string/back"
+                android:textAllCaps="false"
+                android:textColor="@color/kite_button"
+                android:textSize="16sp" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/settings"
+                android:textColor="@color/kite_text"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:overScrollMode="ifContentScrolls">
+
+            <LinearLayout
+                android:id="@+id/settings_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingStart="20dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="16dp">
+
+                <Switch
+                    android:id="@+id/wifi"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:filterTouchesWhenObscured="true"
+                    android:minHeight="56dp"
+                    android:saveEnabled="false"
+                    android:showText="false"
+                    android:text="@string/wifi_title"
+                    android:textColor="@color/kite_text"
+                    android:textSize="18sp"
+                    android:thumb="@drawable/switch_thumb"
+                    android:track="@drawable/switch_track" />
+
+                <TextView
+                    android:id="@+id/wifi_line"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:textColor="@color/kite_text_secondary"
+                    android:textIsSelectable="true"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/background_help"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:minHeight="48dp"
+                    android:paddingStart="0dp"
+                    android:text="@string/battery_title"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kite_button"
+                    android:textSize="16sp" />
+
+                <Button
+                    android:id="@+id/notification_help"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingStart="0dp"
+                    android:text="@string/notifications"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kite_button"
+                    android:textSize="16sp" />
+
+                <Button
+                    android:id="@+id/usb_help"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingStart="0dp"
+                    android:text="@string/developer_options"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kite_button"
+                    android:textSize="16sp" />
+
+                <LinearLayout
+                    android:id="@+id/diagnostics"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="24dp"
+                        android:accessibilityHeading="true"
+                        android:text="@string/diagnostics"
+                        android:textColor="@color/kite_text"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/diagnostics_text"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textColor="@color/kite_text"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/copy_diagnostics"
+                        style="?android:attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:paddingStart="0dp"
+                        android:text="@string/copy_details"
+                        android:textAllCaps="false"
+                        android:textColor="@color/kite_button"
+                        android:textSize="16sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 </FrameLayout>
-</LinearLayout>

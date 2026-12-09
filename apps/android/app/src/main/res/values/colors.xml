@@ -11,7 +11,17 @@
     <color name="kite_error">#B63E1C</color>
     <color name="kite_surface">#FFFFFF</color>
     <color name="kite_line">#7C828D</color>
-    <color name="kite_step_current">#EDD8CB</color>
     <color name="kite_ripple">#33FFFFFF</color>
     <color name="kite_ripple_outline">#29B63E1C</color>
+    <color name="kite_success">#216444</color>
+    <color name="kite_step_current">#EDD8CB</color>
+    <color name="scene_overcast_top">#C7D0D9</color>
+    <color name="scene_overcast_bottom">#E4E8EB</color>
+    <color name="scene_clear_top">#78B9EB</color>
+    <color name="scene_clear_bottom">#C8E5F8</color>
+    <color name="scene_cloud">#FFFFFF</color>
+    <color name="scene_meadow_back">#A9BE95</color>
+    <color name="scene_meadow_front">#7F9A69</color>
+    <color name="scene_string">#9C3417</color>
+    <integer name="scene_cloud_opacity">100</integer>
 </resources>
