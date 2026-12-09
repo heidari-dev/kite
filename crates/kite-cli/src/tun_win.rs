@@ -596,10 +596,15 @@ async fn powershell(script: &str) -> io::Result<()> {
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("SystemRoot is not set"))?;
     let exe = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    // Imported by path: finding a command by name first scans every installed module, which on a
+    // fresh profile (a new runner, the service's account) can take longer than POWERSHELL_TIMEOUT.
+    let module = root.join(r"System32\WindowsPowerShell\v1.0\Modules\DnsClient");
+    let module = module.to_string_lossy().replace('\'', "''");
     let run = tokio::process::Command::new(exe)
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
-            "$ErrorActionPreference = 'Stop'; {script}; Clear-DnsClientCache"
+            "$ErrorActionPreference = 'Stop'; Import-Module -Name '{module}'; {script}; \
+             Clear-DnsClientCache"
         ))
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
