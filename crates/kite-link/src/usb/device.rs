@@ -332,12 +332,12 @@ where
     let remote = session::open_stream(&mut usb).await?;
 
     let (client, server) = tokio::io::duplex(crate::DUPLEX_BUF);
-    tokio::spawn(async move {
+    let bridge = tokio::spawn(async move {
         // `claim` and any USB handles live until `serve` returns.
         let _held = held;
         let _ = session::serve(usb, server, remote, connected.max).await;
     });
-    Ok(crate::Stream::Memory(client))
+    Ok(crate::Stream::Usb(client, bridge))
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
 
 /// Buffer capacity for in-memory USB/usbmux duplex pipes (four max ADB packets).
 pub(crate) const DUPLEX_BUF: usize = 256 * 1024;
@@ -24,6 +25,7 @@ pub(crate) const DUPLEX_BUF: usize = 256 * 1024;
 pub enum Stream {
     Tcp(TcpStream),
     Memory(DuplexStream),
+    Usb(DuplexStream, JoinHandle<()>),
 }
 
 impl Stream {
@@ -31,7 +33,7 @@ impl Stream {
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         match self {
             Self::Tcp(s) => s.set_nodelay(nodelay),
-            Self::Memory(_) => Ok(()),
+            Self::Memory(_) | Self::Usb(..) => Ok(()),
         }
     }
 
@@ -39,7 +41,23 @@ impl Stream {
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Self::Tcp(s) => s.peer_addr(),
-            Self::Memory(_) => Err(io::Error::from(io::ErrorKind::AddrNotAvailable)),
+            Self::Memory(_) | Self::Usb(..) => {
+                Err(io::Error::from(io::ErrorKind::AddrNotAvailable))
+            }
+        }
+    }
+
+    /// Closes the stream and releases an exclusive direct USB claim before returning.
+    pub async fn close(self) {
+        if let Self::Usb(stream, mut bridge) = self {
+            drop(stream);
+            if tokio::time::timeout(std::time::Duration::from_secs(1), &mut bridge)
+                .await
+                .is_err()
+            {
+                bridge.abort();
+                let _ = bridge.await;
+            }
         }
     }
 }
@@ -52,7 +70,7 @@ impl AsyncRead for Stream {
     ) -> Poll<io::Result<()>> {
         match &mut *self {
             Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
-            Self::Memory(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Memory(s) | Self::Usb(s, _) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -65,21 +83,21 @@ impl AsyncWrite for Stream {
     ) -> Poll<io::Result<usize>> {
         match &mut *self {
             Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
-            Self::Memory(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Memory(s) | Self::Usb(s, _) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut *self {
             Self::Tcp(s) => Pin::new(s).poll_flush(cx),
-            Self::Memory(s) => Pin::new(s).poll_flush(cx),
+            Self::Memory(s) | Self::Usb(s, _) => Pin::new(s).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut *self {
             Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Memory(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Memory(s) | Self::Usb(s, _) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }
@@ -177,5 +195,28 @@ mod tests {
         let mut buf = [0u8; 4];
         b.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"kite");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_usb_waits_for_the_bridge_to_release_its_claim() {
+        use tokio::io::AsyncReadExt;
+        use tokio::sync::oneshot;
+
+        for stalled in [false, true] {
+            let (client, mut server) = tokio::io::duplex(64);
+            let (claim, mut released) = oneshot::channel::<()>();
+            let bridge = tokio::spawn(async move {
+                let _claim = claim;
+                assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+                if stalled {
+                    std::future::pending::<()>().await;
+                }
+            });
+            Stream::Usb(client, bridge).close().await;
+            assert!(matches!(
+                released.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+        }
     }
 }
