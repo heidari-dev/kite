@@ -5,6 +5,8 @@
 //! [`MAX_REQUEST`] bytes, parsed strictly (unknown commands and unknown fields are refused) and
 //! its values are checked by [`Request::parse`] before anything acts on them.
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::SocketAddr;
@@ -263,6 +265,9 @@ pub struct Stats {
     /// Bytes received from the phone since `Connect`.
     #[serde(default)]
     pub bytes_down: u64,
+    /// New flows refused at the tunnel's cap since it started (TUN mode).
+    #[serde(default)]
+    pub refused_flows: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -521,7 +526,10 @@ mod tests {
     fn stats_without_byte_counters_still_parse() {
         let old = br#"{"ok":true,"stats":{"streams":1,"max_streams":224,"reconnects":0,"uptime_secs":5}}"#;
         let stats = Response::parse(old).unwrap().stats.unwrap();
-        assert_eq!((stats.bytes_up, stats.bytes_down), (0, 0));
+        assert_eq!(
+            (stats.bytes_up, stats.bytes_down, stats.refused_flows),
+            (0, 0, 0)
+        );
     }
 
     #[test]

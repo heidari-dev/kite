@@ -251,6 +251,7 @@ where
         // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
+    crate::flows::limit(&mut args);
 
     let token = CancellationToken::new();
     let work = async {

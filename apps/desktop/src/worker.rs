@@ -908,6 +908,7 @@ mod tests {
                     uptime_secs: 3,
                     bytes_up: 10,
                     bytes_down: 20,
+                    refused_flows: 0,
                 }),
                 ..Response::ok()
             },

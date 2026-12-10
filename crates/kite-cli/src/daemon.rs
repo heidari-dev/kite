@@ -455,6 +455,7 @@ impl Daemon {
                 uptime_secs: 0,
                 bytes_up: 0,
                 bytes_down: 0,
+                refused_flows: 0,
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -465,6 +466,11 @@ impl Daemon {
                     uptime_secs: s.uptime.as_secs(),
                     bytes_up: a.shared.bytes.up.load(Ordering::Relaxed),
                     bytes_down: a.shared.bytes.down.load(Ordering::Relaxed),
+                    refused_flows: if a.mode == Mode::Tun {
+                        crate::flows::refused()
+                    } else {
+                        0
+                    },
                 }
             }
         };
