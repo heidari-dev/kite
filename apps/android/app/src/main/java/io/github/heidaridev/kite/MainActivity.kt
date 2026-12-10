@@ -17,7 +17,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -25,9 +25,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.text.format.Formatter
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
@@ -46,31 +51,38 @@ import io.github.heidaridev.kite.ffi.UsbPairingRequest
 import io.github.heidaridev.kite.ffi.fingerprint
 
 /**
- * The one screen. The kite starts and stops sharing. A computer pairs by showing a code that the
- * user types here; the phone keeps it only after the user also clicks Done on the computer.
+ * The one screen. While no computer is paired it walks through three steps: tap the kite (start
+ * sharing), pick USB or WiFi, then type the code the computer shows. After that it is home: the
+ * kite starts and stops sharing. The phone keeps a computer only after the user also clicks Done
+ * on the computer.
  */
 class MainActivity : Activity() {
 
-    /** A computer's request to pair over USB, as the card shows it. */
+    /** A computer's request to pair, as step 3 shows it. */
     private class Attempt(val relay: Relay, val request: UsbPairingRequest) {
         var triesLeft = 3
         /** The code matched; the computer's Done is still to come. */
         var accepted = false
         var retrying = false
-        /** When the card closes after the last message; 0 while the attempt runs. */
+        /** When the boxes clear after the last message; 0 while the attempt runs. */
         var closeAt = 0L
     }
+
+    private enum class Way { NONE, USB, WIFI }
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var home: View
     private lateinit var settings: View
+    private lateinit var content: View
     private lateinit var kite: KiteView
+    private lateinit var tapHint: TextView
     private lateinit var bar: View
     private lateinit var action: Button
-    private lateinit var card: View
     private lateinit var input: PairingCodeInput
     private lateinit var feedback: TextView
+    private lateinit var need: TextView
     private lateinit var wifi: Switch
+    private lateinit var background: Switch
     private lateinit var computers: LinearLayout
     private var listed: List<ByteArray> = emptyList()
     private var asking: AlertDialog? = null
@@ -78,6 +90,7 @@ class MainActivity : Activity() {
     private var removing: AlertDialog? = null
     private var attempt: Attempt? = null
     private var shake: ObjectAnimator? = null
+    private var blink: ObjectAnimator? = null
     private var backCallback: Any? = null
     private var screenshots = false
     private var resumed = false
@@ -87,14 +100,25 @@ class MainActivity : Activity() {
     private var stopping = false
     private var addUntil = 0L
     private var openedOn: Relay? = null
-    private var peerCount = 0
     private var connectUntil = 0L
     private var hadTunnel = false
     private var notice = 0
     private var actionId = 0
     private var usbPlugged = false
+    private var needOpensDeveloperOptions = false
     /** The configuration the views were built with; see [onConfigurationChanged]. */
     private lateinit var built: Configuration
+
+    /** The step on screen: 0 for home, else 1 to 3. */
+    private var step = 0
+    private var shownStep = -1
+    /** The steps came from "Add another computer", so they end at home, not at step 1. */
+    private var adding = false
+    private var way = Way.NONE
+    /** How many computers were paired when the steps began; one more ends them. */
+    private var peersAtStart = 0
+    /** The user went back from step 3, so a plugged-in cable no longer picks USB for them. */
+    private var chooseByHand = false
 
     // Throughput, from the byte counters of the last two looks; bytes per second.
     private var lastAt = 0L
@@ -110,7 +134,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** USB power is half of the "plug in" step; the battery broadcast says where the power comes from. */
+    /** USB power plus USB debugging means a cable to a computer, which picks USB in step 2. */
     private val power = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             usbPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB
@@ -120,21 +144,31 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // A debuggable build started with this extra (scripts/android-screens.sh) skips FLAG_SECURE on
-        // the pairing card, because screencap shows a secure window black.
+        // the code step, because screencap shows a secure window black.
         screenshots = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             intent.getBooleanExtra("screenshots", false)
         built = Configuration(resources.configuration)
         setContentView(R.layout.activity_main)
         home = findViewById(R.id.home)
         settings = findViewById(R.id.settings_view)
+        content = findViewById(R.id.home_content)
         kite = findViewById(R.id.kite)
+        tapHint = findViewById(R.id.tap_hint)
         bar = findViewById(R.id.bar)
         action = findViewById(R.id.action)
-        card = findViewById(R.id.pairing_card)
         input = findViewById(R.id.code_input)
         feedback = findViewById(R.id.pairing_feedback)
+        need = findViewById(R.id.need)
         wifi = findViewById(R.id.wifi)
+        background = findViewById(R.id.background)
         computers = findViewById(R.id.computers)
+        savedInstanceState?.let {
+            step = it.getInt("step")
+            adding = it.getBoolean("adding")
+            way = Way.entries[it.getInt("way")]
+            peersAtStart = it.getInt("peersAtStart")
+            chooseByHand = it.getBoolean("chooseByHand")
+        }
         showSettings(savedInstanceState?.getBoolean("settings") == true)
         fitToScreen()
 
@@ -144,7 +178,13 @@ class MainActivity : Activity() {
             RelayService.syncWifi(this)
             show()
         }
+        background.isChecked = keepsRunning()
+        // The switch shows what Android allows; a change asks Android, and the answer shows on return.
+        background.setOnCheckedChangeListener { _, on -> if (on != keepsRunning()) batterySettings(on) }
         kite.setOnClickListener { togglePower() }
+        findViewById<View>(R.id.choose_usb).setOnClickListener { choose(Way.USB) }
+        findViewById<View>(R.id.choose_wifi).setOnClickListener { choose(Way.WIFI) }
+        need.setOnClickListener { if (needOpensDeveloperOptions) openDeveloperOptions() }
         action.setOnClickListener { runAction() }
         input.onComplete = ::submitCode
         findViewById<View>(R.id.open_settings).setOnClickListener {
@@ -159,26 +199,8 @@ class MainActivity : Activity() {
             showDetails = !showDetails
             show()
         }
-        findViewById<View>(R.id.step2).findViewById<TextView>(R.id.step_link).apply {
-            text = getString(R.string.developer_options)
-            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-            setOnClickListener { openDeveloperOptions() }
-        }
         findViewById<View>(R.id.usb_help).setOnClickListener { openDeveloperOptions() }
         findViewById<View>(R.id.add_computer).setOnClickListener { addComputer() }
-        findViewById<View>(R.id.share_wifi).setOnClickListener { wifi.isChecked = true }
-        findViewById<View>(R.id.background_help).setOnClickListener {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
-                )
-            } catch (_: ActivityNotFoundException) {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            }
-        }
-        findViewById<View>(R.id.notification_help).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
-        }
         findViewById<View>(R.id.copy_diagnostics).setOnClickListener {
             val details = findViewById<TextView>(R.id.diagnostics_text).text
             val clip = ClipData.newPlainText(getText(R.string.diagnostics), details)
@@ -196,7 +218,7 @@ class MainActivity : Activity() {
         RelayService.load(this)
     }
 
-    /** One column of at most 480dp, clear of the system bars and the keyboard; the kite gets a third of the height. */
+    /** One column of at most 480dp, clear of the system bars and the keyboard; the round kite gets about a third of the height. */
     private fun fitToScreen() {
         val root = findViewById<View>(R.id.root)
         val dp = resources.displayMetrics.density
@@ -220,8 +242,11 @@ class MainActivity : Activity() {
                     view.layoutParams = view.layoutParams.apply { this.width = column }
                 }
             }
+            val side = minOf((height * .3f).toInt(), column - (40 * dp).toInt())
+                .coerceIn((116 * dp).toInt(), (236 * dp).toInt())
             kite.layoutParams = kite.layoutParams.apply {
-                this.height = (height * .3f).toInt().coerceIn((116 * dp).toInt(), (236 * dp).toInt())
+                this.width = side
+                this.height = side
             }
         }
     }
@@ -237,14 +262,17 @@ class MainActivity : Activity() {
 
     private fun restyleWhenIdle() {
         val look = ActivityInfo.CONFIG_UI_MODE or ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY
-        if (built.diff(resources.configuration) and look != 0 && resumed && card.visibility != View.VISIBLE) {
-            recreate()
-        }
+        if (built.diff(resources.configuration) and look != 0 && resumed && step != 3) recreate()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("settings", settings.visibility == View.VISIBLE)
+        outState.putInt("step", step)
+        outState.putBoolean("adding", adding)
+        outState.putInt("way", way.ordinal)
+        outState.putInt("peersAtStart", peersAtStart)
+        outState.putBoolean("chooseByHand", chooseByHand)
     }
 
     override fun onResume() {
@@ -259,7 +287,6 @@ class MainActivity : Activity() {
             registerReceiver(power, filter)
         }
         usbPlugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB
-        clearSecureAfterDraw()
         handler.post(refresh)
         restyleWhenIdle()
     }
@@ -268,11 +295,16 @@ class MainActivity : Activity() {
         resumed = false
         unregisterReceiver(power)
         kite.pause()
-        // The relay ends a code entry that is not in front of the user.
+        // The relay ends a code entry that is not in front of the user, unless the code already matched.
         RelayService.relay?.setUsbPairingForeground(false)
-        if (attempt?.closeAt == 0L) notice = R.string.pairing_ended
+        val current = attempt
+        if (current != null && !current.accepted && current.closeAt == 0L) {
+            notice = R.string.pairing_ended
+            resetCode()
+        }
         handler.removeCallbacksAndMessages(null)
-        hidePairing(keepSecure = true)
+        syncBlink(false)
+        hideKeyboard()
         // A request to allow stays pending on the phone; it is asked again when the app is back.
         asking?.dismiss()
         removing?.dismiss()
@@ -284,22 +316,25 @@ class MainActivity : Activity() {
         if (!goBack()) super.onBackPressed()
     }
 
-    /** Back closes Settings or cancels a pairing; otherwise it leaves the app. */
+    /** Back closes Settings, cancels a code step, or leaves "Add another computer"; otherwise it leaves the app. */
     private fun goBack(): Boolean {
         when {
             settings.visibility == View.VISIBLE -> showSettings(false)
-            card.visibility == View.VISIBLE && actionId == R.string.cancel -> runAction()
+            step == 3 && actionId == R.string.cancel -> runAction()
+            step == 2 && adding -> endSteps()
             else -> return false
         }
         show()
         return true
     }
 
+    private fun backHasWork() = settings.visibility == View.VISIBLE ||
+        (step == 3 && actionId == R.string.cancel) || (step == 2 && adding)
+
     /** Android 13 and later only call back while a callback is registered, so it is there only when back has work. */
     private fun syncBack() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val wanted = settings.visibility == View.VISIBLE ||
-            (card.visibility == View.VISIBLE && actionId == R.string.cancel)
+        val wanted = backHasWork()
         val registered = backCallback as OnBackInvokedCallback?
         if (wanted == (registered != null)) return
         if (registered != null) {
@@ -313,7 +348,7 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings(open: Boolean) {
-        if (open && card.visibility == View.VISIBLE) return
+        if (open && step == 3) return
         val shown = if (open) settings else home
         val hidden = if (open) home else settings
         val moving = shown.visibility != View.VISIBLE && resumed && ValueAnimator.areAnimatorsEnabled()
@@ -340,6 +375,7 @@ class MainActivity : Activity() {
             stopService(Intent(this, RelayService::class.java))
         } else {
             startSharing()
+            if (step == 1) step = 2
         }
         show()
     }
@@ -362,13 +398,43 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Opens pairing for two minutes, for a second computer; the first one needs no tap. */
+    /**
+     * Step 2's answer. WiFi turns on Share over WiFi and opens pairing for two minutes: the only
+     * way pairing opens, because anything on the network could take an open slot. USB needs no open
+     * slot; the computer's request is shown only while this screen is in front.
+     */
+    private fun choose(chosen: Way) {
+        notice = 0
+        way = chosen
+        step = 3
+        if (chosen == Way.WIFI) {
+            if (!wifi.isChecked) wifi.isChecked = true
+            addUntil = SystemClock.elapsedRealtime() + PAIRING_OPEN_MS
+            openedOn = null
+        }
+        show()
+    }
+
+    /** Settings' "Add another computer": steps 2 and 3 again, ending at home. */
     private fun addComputer() {
         notice = 0
+        showSettings(false)
         if (!RelayService.serving) startSharing()
-        addUntil = SystemClock.elapsedRealtime() + PAIRING_OPEN_MS
-        openedOn = null
+        adding = true
+        peersAtStart = (RelayService.relay?.peers() ?: RelayService.paired).size
+        way = Way.NONE
+        chooseByHand = false
+        step = 2
         show()
+    }
+
+    private fun endSteps() {
+        step = 0
+        adding = false
+        way = Way.NONE
+        chooseByHand = false
+        addUntil = 0L
+        resetCode()
     }
 
     /** The button in the bar: whatever [show] put there. */
@@ -387,7 +453,16 @@ class MainActivity : Activity() {
                 relay?.cancelRequest()
                 addUntil = 0L
                 connectUntil = 0L
-                hidePairing()
+                if (step == 3) {
+                    if (adding) {
+                        endSteps()
+                    } else {
+                        resetCode()
+                        step = 2
+                        way = Way.NONE
+                        chooseByHand = true
+                    }
+                }
             }
         }
         show()
@@ -405,26 +480,52 @@ class MainActivity : Activity() {
             startError = getString(R.string.relay_timeout)
         }
         if (!serving) stopping = false
+        val starting = (serving || startUntil != 0L) && !stopping
         val error = startError ?: RelayService.error
         val stats = relay?.stats()
         val tunnels = stats?.tunnels?.toInt() ?: 0
-        // The relay's own list: the saved copy lags a new pairing, which would open pairing again.
+        // The relay's own list: the saved copy lags a new pairing.
         val peers = relay?.peers() ?: RelayService.paired
         val discovered = relay?.discoveredComputer()
         val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
-        val wifiReady = wifi.isChecked && serving && WifiShare.synced && WifiShare.listening.isNotEmpty()
+        val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
+        val noWifi = wifi.isChecked && serving && WifiShare.synced && wifiError == null && WifiShare.listening.isEmpty()
 
-        if (peers.size > peerCount) addUntil = 0L // the new computer is in
-        peerCount = peers.size
-        if (addUntil != 0L && (now >= addUntil || !serving)) addUntil = 0L
+        // Which step: the first run until a computer is paired, or "Add another computer".
+        if (step == 0 && (relay != null || RelayService.loaded) && peers.isEmpty()) {
+            step = 1
+            peersAtStart = 0
+        }
+        if (step != 0 && peers.size > peersAtStart) {
+            RelayService.savePeers(this)
+            endSteps()
+        }
+        if (step == 1 && starting) step = 2
+        if (step >= 2 && !starting) {
+            if (adding) endSteps() else step = 1
+            way = Way.NONE
+            addUntil = 0L
+        }
+        if (step == 2 && way == Way.NONE && !chooseByHand && adb && usbPlugged) {
+            way = Way.USB
+            step = 3
+        }
+        if (addUntil != 0L && now >= addUntil) {
+            addUntil = 0L
+            // Pairing over WiFi closed unused: choosing WiFi again opens it again.
+            if (step == 3 && way == Way.WIFI && attempt == null && relay?.pairingCode() == null) {
+                step = 2
+                way = Way.NONE
+            }
+        }
         if (relay != null) {
             relay.setUsbPairingForeground(true)
-            // Open while no computer is paired, so the first one pairs without a tap here.
-            if (peers.isEmpty() || (addUntil != 0L && openedOn !== relay)) {
+            if (addUntil != 0L && openedOn !== relay) {
                 relay.openPairing()
                 openedOn = relay
             }
         }
+        if (RelayService.connectedSince == 0L && tunnels > 0) RelayService.connectedSince = now
         // The relay drops the request by itself after its 15 seconds.
         if (connectUntil != 0L && (tunnels > 0 || relay == null || now >= connectUntil)) {
             if (tunnels == 0 && relay != null) notice = R.string.connect_timeout
@@ -437,14 +538,27 @@ class MainActivity : Activity() {
             showSettings(false)
             ask(relay, legacy)
         }
-        renderPairing(relay, relay?.usbPairingRequest(), relay?.pairingCode(), now)
-        val pairing = card.visibility == View.VISIBLE
+        val code = relay?.pairingCode()
+        renderPairing(relay, relay?.usbPairingRequest(), code, now)
+        val pairing = step == 3
+        val accepted = attempt?.accepted == true && attempt?.closeAt == 0L
+        syncWindow(pairing)
+        if (step != shownStep) {
+            // A new step fades in where the last one was; nothing moves.
+            if (shownStep != -1 && ValueAnimator.areAnimatorsEnabled()) {
+                content.alpha = 0f
+                content.animate().alpha(1f).setDuration(STEP_FADE_MS).setInterpolator(KiteMotion.OUT).start()
+            }
+            shownStep = step
+        }
+        showStepper()
 
         val dropped = hadTunnel && tunnels == 0 && serving && !stopping
         hadTunnel = tunnels > 0
         if (dropped) notice = R.string.link_lost
-        if (tunnels > 0) notice = 0
+        if (tunnels > 0 && step == 0) notice = 0
         val connecting = connectUntil != 0L
+        kite.visibility = if (step <= 1) View.VISIBLE else View.GONE
         kite.setTarget(
             when {
                 error != null -> KiteView.State.ERROR
@@ -456,80 +570,75 @@ class MainActivity : Activity() {
         )
         kite.setAction(getString(if (serving && !stopping) R.string.stop else R.string.start))
         measure(stats)
+        tapHint.visibility = if (step == 1 && error == null) View.VISIBLE else View.GONE
+        syncBlink(tapHint.visibility == View.VISIBLE)
 
+        val status = findViewById<TextView>(R.id.status)
+        status.setTextColor(getColor(if (accepted) R.color.kite_success else R.color.kite_text))
         label(
             R.id.status,
-            getString(
-                when {
-                    error != null -> R.string.status_error
-                    !serving || stopping -> R.string.status_stopped
-                    tunnels > 0 -> R.string.connected
-                    pairing -> R.string.pairing_title
-                    connecting -> R.string.connecting
-                    relay == null -> R.string.status_starting
-                    else -> R.string.status_waiting
-                },
-            ),
+            when {
+                step == 1 -> if (error != null) getString(R.string.status_error) else ""
+                step == 2 -> getString(R.string.choose)
+                accepted -> getString(R.string.code_accepted)
+                pairing -> getString(R.string.open_kite)
+                error != null -> getString(R.string.status_error)
+                !serving || stopping -> getString(R.string.status_stopped)
+                connecting -> getString(R.string.connecting)
+                relay == null -> getString(R.string.status_starting)
+                else -> getString(R.string.sharing)
+            },
         )
         label(
             R.id.detail,
             when {
+                step == 2 -> ""
+                accepted -> emphasized(R.string.click_done, R.string.done)
+                pairing && code != null -> getString(R.string.pairing_type)
+                pairing -> emphasized(R.string.open_kite_hint, R.string.pair_this_phone)
                 error != null -> getString(R.string.error_plain)
-                stopping -> ""
-                tunnels > 0 -> resources.getQuantityString(R.plurals.sharing_count, tunnels, tunnels)
-                pairing || notice == 0 -> ""
-                else -> getString(notice)
+                step == 1 || stopping || !serving -> ""
+                tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
+                notice != 0 -> getString(notice)
+                relay != null -> getString(R.string.status_waiting)
+                else -> ""
             },
         )
-        val speed = findViewById<TextView>(R.id.speed)
-        if (tunnels > 0 && !stopping) {
-            val download = rate(down)
-            val upload = rate(up)
-            speed.update(getString(R.string.speeds, download, upload))
-            val spoken = getString(R.string.speeds_spoken, download, upload)
-            if (speed.contentDescription != spoken) speed.contentDescription = spoken
-        } else {
-            speed.update("")
-            speed.contentDescription = null
+        findViewById<View>(R.id.choices).visibility = if (step == 2) View.VISIBLE else View.GONE
+        input.visibility = if (pairing && code == null && !accepted) View.VISIBLE else View.GONE
+        // After a code entry ended, its last word stays under the empty boxes until a new one starts.
+        if (pairing && attempt == null) {
+            feedback.setTextColor(getColor(R.color.kite_error))
+            feedback.update(if (notice == R.string.pairing_ended) getString(notice) else "")
         }
 
+        // At most one line, for something the chosen way still lacks.
+        needOpensDeveloperOptions = !adb && (step == 2 || (pairing && way == Way.USB && attempt == null))
+        label(
+            R.id.need,
+            when {
+                needOpensDeveloperOptions -> getString(R.string.need_usb_debugging)
+                pairing && way == Way.WIFI && noWifi -> getString(R.string.need_wifi)
+                else -> ""
+            },
+        )
+        need.isClickable = needOpensDeveloperOptions
+
         // The words of a failure are for a bug report: one plain sentence first, the rest on request.
-        val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
         val diagnostics = error ?: wifiError
         if (error == null) showDetails = false
         label(R.id.details_toggle, if (error == null) "" else getString(if (showDetails) R.string.hide_details else R.string.show_details))
         label(R.id.error_details, if (showDetails) error.orEmpty() else "")
         label(R.id.diagnostics_text, diagnostics.orEmpty())
         findViewById<View>(R.id.diagnostics).visibility = if (diagnostics == null) View.GONE else View.VISIBLE
-
-        val guide = !pairing && tunnels == 0 && error == null && !stopping
-        findViewById<View>(R.id.steps).visibility = if (guide) View.VISIBLE else View.GONE
-        if (guide) showSteps(serving, adb, (adb && usbPlugged) || discovered != null || wifiReady, peers.isNotEmpty())
-
-        val section = !pairing && peers.isNotEmpty()
-        findViewById<View>(R.id.computers_section).visibility = if (section) View.VISIBLE else View.GONE
-        if (section) {
-            showComputers(peers)
-            val adding = addUntil != 0L
-            // One cable, one computer: with it taken, the next one comes over WiFi.
-            val cableTaken = tunnels > 0 && adb && usbPlugged
-            findViewById<View>(R.id.add_computer).visibility = if (adding) View.GONE else View.VISIBLE
-            label(
-                R.id.add_hint,
-                when {
-                    !adding -> ""
-                    cableTaken -> getString(R.string.add_hint_wifi)
-                    else -> getString(R.string.add_hint)
-                },
-            )
-            findViewById<View>(R.id.share_wifi).visibility =
-                if (adding && cableTaken && !wifi.isChecked) View.VISIBLE else View.GONE
-        }
+        findViewById<View>(R.id.stop_hint).visibility =
+            if (step == 0 && serving && !stopping && error == null) View.VISIBLE else View.GONE
 
         actionId = when {
             stopping -> 0
-            pairing -> if (attempt?.let { it.closeAt != 0L } == true) 0 else R.string.cancel
-            addUntil != 0L || connecting -> R.string.cancel
+            pairing -> if (accepted || attempt?.closeAt?.let { it != 0L } == true) 0 else R.string.cancel
+            step != 0 -> 0
+            connecting -> R.string.cancel
             error != null -> R.string.try_again
             serving && tunnels == 0 && discovered == true -> R.string.connect
             else -> 0
@@ -541,66 +650,156 @@ class MainActivity : Activity() {
         }
         findViewById<View>(R.id.open_settings).isEnabled = !pairing
         if (settings.visibility == View.VISIBLE) {
+            findViewById<View>(R.id.computers_section).visibility = if (peers.isEmpty()) View.GONE else View.VISIBLE
+            showComputers(peers)
             label(
                 R.id.wifi_line,
                 when {
-                    !wifi.isChecked -> ""
-                    !serving -> getString(R.string.wifi_after_start)
-                    !WifiShare.synced -> getString(R.string.status_starting)
                     wifiError != null -> getString(R.string.wifi_error)
-                    wifiReady -> getString(R.string.wifi_listening, WifiShare.listening.joinToString(", "))
-                    else -> getString(R.string.wifi_no_network)
+                    noWifi -> getString(R.string.need_wifi)
+                    else -> ""
                 },
             )
+            val keeps = keepsRunning()
+            if (background.isChecked != keeps) background.isChecked = keeps
         }
         syncBack()
     }
 
+    /** "Connected · USB · 12 min": the way and how long, from the first computer of this run. */
+    private fun connectedLine(tunnels: Int, usbTunnels: Int, now: Long): String {
+        val via = getString(
+            when {
+                usbTunnels <= 0 -> R.string.wifi
+                usbTunnels >= tunnels -> R.string.usb
+                else -> R.string.usb_and_wifi
+            },
+        )
+        val minutes = ((now - RelayService.connectedSince) / 60_000L).coerceAtLeast(1L)
+        val time = if (minutes < 60) {
+            getString(R.string.minutes, minutes.toInt())
+        } else {
+            getString(R.string.hours, (minutes / 60).toInt(), (minutes % 60).toInt())
+        }
+        return if (tunnels == 1) {
+            getString(R.string.connected_one, via, time)
+        } else {
+            getString(R.string.connected_many, tunnels, via, time)
+        }
+    }
+
+    /** The template with [word] in semi-bold and the text colour, one shade darker than the rest. */
+    private fun emphasized(template: Int, word: Int): CharSequence {
+        val bold = getString(word)
+        val text = getString(template, bold)
+        val start = text.indexOf(bold)
+        if (start < 0) return text
+        val end = start + bold.length
+        return SpannableString(text).apply {
+            setSpan(ForegroundColorSpan(getColor(R.color.kite_text)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val weight = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                TypefaceSpan(Typeface.create(Typeface.DEFAULT, SEMI_BOLD, false))
+            } else {
+                StyleSpan(Typeface.BOLD)
+            }
+            setSpan(weight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    /** Three dots joined by lines: a finished step is filled, the current one ringed in the accent. */
+    private fun showStepper() {
+        val stepper = findViewById<View>(R.id.stepper)
+        stepper.visibility = if (step == 0) View.GONE else View.VISIBLE
+        if (step == 0) return
+        val dots = intArrayOf(R.id.dot1, R.id.dot2, R.id.dot3)
+        dots.forEachIndexed { index, id ->
+            val n = index + 1
+            findViewById<View>(id).setBackgroundResource(
+                when {
+                    n < step -> R.drawable.bg_dot_done
+                    n == step -> R.drawable.bg_dot_current
+                    else -> R.drawable.bg_dot
+                },
+            )
+        }
+        for ((n, id) in listOf(1 to R.id.line1, 2 to R.id.line2)) {
+            val line = findViewById<View>(id)
+            val done = step > n
+            line.setBackgroundColor(getColor(if (done) R.color.kite_button else R.color.kite_line))
+            line.alpha = if (done) 1f else .45f
+        }
+        val spoken = getString(R.string.stepper, step)
+        if (stepper.contentDescription != spoken) stepper.contentDescription = spoken
+    }
+
+    /** "Tap the kite" blinks softly while step 1 shows; never with animations off or out of sight. */
+    private fun syncBlink(on: Boolean) {
+        if (on && resumed && ValueAnimator.areAnimatorsEnabled()) {
+            if (blink == null) {
+                blink = ObjectAnimator.ofFloat(tapHint, View.ALPHA, 1f, BLINK_LOW).apply {
+                    duration = BLINK_MS
+                    repeatMode = ObjectAnimator.REVERSE
+                    repeatCount = ObjectAnimator.INFINITE
+                    interpolator = KiteMotion.SINE
+                    start()
+                }
+            }
+        } else if (blink != null) {
+            blink?.cancel()
+            blink = null
+            tapHint.alpha = 1f
+        }
+    }
+
     /**
-     * The card follows the relay: a computer's code to type (USB), or, the older way, a code for the
-     * user to type on the computer. A matched code is not a pairing yet: only the computer's key in
-     * the relay's list, which lands there after Done on the computer, is.
+     * Step 3 follows the relay: a computer's code to type, or, the older way, a code for the user to
+     * type on the computer. A matched code is not a pairing yet: only the computer's key in the
+     * relay's list, which lands there after Done on the computer, is; [show] then goes home.
      */
     private fun renderPairing(relay: Relay?, request: UsbPairingRequest?, code: String?, now: Long) {
         val current = attempt
         if (current != null) {
             if (current.closeAt != 0L) {
                 if (now < current.closeAt) return
-                hidePairing()
+                resetCode()
             } else if (current.relay === relay && request?.id == current.request.id) {
                 return // waiting for the code, or for Done on the computer
             } else if (current.accepted && current.relay === relay &&
                 current.relay.peers().any { fingerprint(it) == current.request.fingerprint }
             ) {
-                closeAttempt(current, R.string.paired, success = true)
-                RelayService.savePeers(this)
-                return
+                return // paired; the next look goes home
             } else {
-                closeAttempt(current, R.string.pairing_ended, success = false)
+                closeAttempt(current, R.string.pairing_ended)
                 return
             }
         }
-        if (relay != null && request != null && !request.verified) {
-            showSettings(false)
-            attempt = Attempt(relay, request)
+        if (relay != null && request != null) {
+            if (step != 3) {
+                // The computer asked on its own (Pair this phone over a cable): this is step 3.
+                showSettings(false)
+                if (step == 0) {
+                    adding = true
+                    peersAtStart = relay.peers().size
+                }
+                if (way == Way.NONE) way = Way.USB
+                step = 3
+            }
+            val started = Attempt(relay, request)
+            attempt = started
             notice = 0
-            label(R.id.pairing_instruction, getString(R.string.usb_code_message))
-            label(R.id.pairing_fingerprint, getString(R.string.computer_fingerprint, request.fingerprint))
             setCode(null)
             feedback.update("")
             input.clear()
-            input.visibility = View.VISIBLE
-            revealPairing()
-            input.focusEditor()
-        } else if (code != null) {
-            if (card.visibility != View.VISIBLE) showSettings(false)
-            label(R.id.pairing_instruction, getString(R.string.pairing_type))
-            label(R.id.pairing_fingerprint, "")
-            input.visibility = View.GONE
-            revealPairing()
+            if (request.verified) {
+                started.accepted = true
+                input.enabled(false)
+            } else {
+                input.visibility = View.VISIBLE
+                input.focusEditor()
+            }
+        } else if (current == null) {
             setCode(code)
-        } else if (card.visibility == View.VISIBLE) {
-            hidePairing()
+            if (code == null) input.enabled(false)
         }
     }
 
@@ -612,49 +811,35 @@ class MainActivity : Activity() {
         if (view.contentDescription?.toString() != spoken) view.contentDescription = spoken
     }
 
-    private fun revealPairing() {
-        if (card.visibility == View.VISIBLE) return
-        // The code is on screen: keep it out of screenshots, screen sharing and the recents preview.
-        if (!screenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        // The user reads the code off the computer and clicks Done there; a screen timeout must not end it.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        card.visibility = View.VISIBLE
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            card.alpha = 0f
-            card.animate().alpha(1f).setDuration(CARD_FADE_MS).setInterpolator(KiteMotion.OUT).start()
+    /** The code step keeps the screen on and stays out of screenshots, screen sharing and recents. */
+    private fun syncWindow(pairing: Boolean) {
+        val flags = window.attributes.flags
+        if (pairing) {
+            if (!screenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            return
         }
+        if (flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON == 0) return
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Leave the last frame that held a code protected until it has been replaced.
+        home.postOnAnimation {
+            home.postOnAnimation {
+                if (resumed && step != 3) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        handler.post(::restyleWhenIdle)
     }
 
-    private fun hidePairing(keepSecure: Boolean = false) {
-        if (card.visibility != View.VISIBLE) return
+    /** Empty boxes again, waiting for the computer's next request. */
+    private fun resetCode() {
         attempt = null
         shake?.cancel()
         input.translationX = 0f
         hideKeyboard()
-        input.visibility = View.GONE
         input.clear()
+        input.enabled(false)
         setCode(null)
         feedback.update("")
-        card.animate().cancel()
-        card.alpha = 1f
-        card.visibility = View.GONE
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (!keepSecure) {
-            clearSecureAfterDraw()
-            handler.post(::restyleWhenIdle)
-        }
-    }
-
-    private fun clearSecureAfterDraw() {
-        if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0) return
-        // Leave the last frame that contained a code protected until it has been replaced.
-        home.postOnAnimation {
-            home.postOnAnimation {
-                if (resumed && card.visibility != View.VISIBLE) {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
-            }
-        }
     }
 
     private fun submitCode(code: String) {
@@ -666,8 +851,7 @@ class MainActivity : Activity() {
                 current.accepted = true
                 input.enabled(false)
                 input.paint(true)
-                feedback.setTextColor(getColor(R.color.kite_success))
-                feedback.update(getString(R.string.code_ok))
+                feedback.update("")
                 input.performHapticFeedback(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
                     else HapticFeedbackConstants.VIRTUAL_KEY,
@@ -678,7 +862,7 @@ class MainActivity : Activity() {
                 current.triesLeft--
                 rejectCode()
                 if (current.triesLeft <= 0) {
-                    closeAttempt(current, R.string.pairing_ended, success = false)
+                    closeAttempt(current, R.string.pairing_ended)
                 } else {
                     input.enabled(false)
                     input.paint(false)
@@ -694,24 +878,25 @@ class MainActivity : Activity() {
                     }, RETRY_MS)
                 }
             }
-            null -> closeAttempt(current, R.string.pairing_ended, success = false)
+            null -> closeAttempt(current, R.string.pairing_ended)
         }
         show()
     }
 
-    /** Shows the last word of an attempt, then closes the card. */
-    private fun closeAttempt(current: Attempt, message: Int, success: Boolean) {
-        current.closeAt = SystemClock.elapsedRealtime() + if (success) PAIRED_MS else ENDED_MS
-        input.enabled(false)
-        input.paint(success)
-        feedback.setTextColor(getColor(if (success) R.color.kite_success else R.color.kite_error))
-        feedback.update(getString(message))
-        hideKeyboard()
+    /** Shows the last word of an attempt on red boxes, then clears them for the next one. */
+    private fun closeAttempt(current: Attempt, message: Int) {
+        current.closeAt = SystemClock.elapsedRealtime() + ENDED_MS
         // A code that never matched is ended here; after a match the computer ends it.
         if (!current.accepted && current.relay === RelayService.relay) {
             current.relay.answerUsbPairing(current.request.id, null)
         }
-        notice = if (success) 0 else message
+        current.accepted = false
+        input.enabled(false)
+        input.paint(false)
+        feedback.setTextColor(getColor(R.color.kite_error))
+        feedback.update(getString(message))
+        hideKeyboard()
+        notice = message
     }
 
     private fun rejectCode() {
@@ -732,39 +917,23 @@ class MainActivity : Activity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
     }
 
-    /** The first-run card: the step to do now is marked, a finished one has a tick. */
-    private fun showSteps(serving: Boolean, adb: Boolean, plugged: Boolean, paired: Boolean) {
-        val now = if (!serving) 0 else if (!plugged) 1 else 2
-        step(R.id.step1, 0, now, serving, R.string.step_start, getString(R.string.step_start_text))
-        step(R.id.step2, 1, now, plugged, R.string.step_plug, getString(if (adb) R.string.step_plug_on else R.string.step_plug_text))
-        step(
-            R.id.step3, 2, now, false, R.string.step_open,
-            getString(if (paired) R.string.step_open_paired else R.string.step_open_text),
-        )
-        findViewById<View>(R.id.step2).findViewById<TextView>(R.id.step_link).visibility =
-            if (!adb && !plugged) View.VISIBLE else View.GONE
-    }
+    private fun label(id: Int, value: CharSequence) = findViewById<TextView>(id).update(value)
 
-    private fun step(id: Int, index: Int, now: Int, done: Boolean, title: Int, text: String) {
-        val row = findViewById<View>(id)
-        val current = index == now
-        val name = getString(title)
-        row.findViewById<TextView>(R.id.step_title).update(name)
-        row.findViewById<TextView>(R.id.step_text).update(text)
-        row.findViewById<TextView>(R.id.marker).apply {
-            update(if (done) "✓" else (index + 1).toString())
-            setBackgroundResource(
-                if (done) R.drawable.bg_marker_done else if (current) R.drawable.bg_marker_current else R.drawable.bg_marker,
-            )
-            setTextColor(getColor(if (done) R.color.kite_bg else R.color.kite_text))
+    private fun keepsRunning() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    /** On: Android's own yes/no dialog. Off: Android's battery list, since only the user can take it back. */
+    private fun batterySettings(on: Boolean) {
+        val intent = if (on) {
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        } else {
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         }
-        row.setBackgroundResource(if (current) R.drawable.bg_step_current else R.drawable.bg_step)
-        val description = getString(R.string.step_description, index + 1, name, text) +
-            if (done) " " + getString(R.string.step_done) else if (current) " " + getString(R.string.step_current) else ""
-        if (row.contentDescription?.toString() != description) row.contentDescription = description
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
     }
-
-    private fun label(id: Int, value: String) = findViewById<TextView>(id).update(value)
 
     private fun openDeveloperOptions() {
         try {
@@ -832,7 +1001,7 @@ class MainActivity : Activity() {
         setTextColor(getColor(if (filled) R.color.kite_on_button else R.color.kite_button))
     }
 
-    /** Bytes per second since the last look, from the relay's counters. */
+    /** Bytes per second since the last look, from the relay's counters; the kite's tail follows it. */
     private fun measure(stats: Stats?) {
         if (stats == null) {
             lastAt = 0L
@@ -857,9 +1026,6 @@ class MainActivity : Activity() {
         kite.setThroughput((down + up) * 8f / 1_000_000f)
     }
 
-    private fun rate(bytesPerSecond: Long) =
-        getString(R.string.speed, Formatter.formatFileSize(this, bytesPerSecond))
-
     /** Rebuilds the list only when the paired computers changed. */
     private fun showComputers(keys: List<ByteArray>) {
         if (keys.size == listed.size && keys.zip(listed).all { (a, b) -> a.contentEquals(b) }) return
@@ -879,13 +1045,13 @@ class MainActivity : Activity() {
     }
 
     /** Sets text only when it changed, so a live region is not announced every refresh; empty hides it. */
-    private fun TextView.update(value: String) {
-        if (text.toString() != value) text = value
+    private fun TextView.update(value: CharSequence) {
+        if (text.toString() != value.toString()) text = value
         visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private companion object {
-        /** How long a tap on Add computer keeps pairing open; the relay's own window is as long. */
+        /** How long choosing WiFi keeps pairing open; the relay's own window is as long. */
         const val PAIRING_OPEN_MS = 120_000L
         /** The relay keeps a connect request this long. */
         const val CONNECT_MS = 15_000L
@@ -894,11 +1060,14 @@ class MainActivity : Activity() {
         const val RELAY_START_MS = 5000L
         const val REFRESH_MS = 500L
         const val RETRY_MS = 250L
-        const val PAIRED_MS = 1200L
         const val ENDED_MS = 2500L
-        const val CARD_FADE_MS = 120L
+        const val STEP_FADE_MS = 160L
+        /** Half a blink of "Tap the kite": down to [BLINK_LOW] and back takes twice this. */
+        const val BLINK_MS = 800L
+        const val BLINK_LOW = .4f
         const val SHAKE_MS = 180L
         const val SCREEN_MS = 200L
         const val SCREEN_SHIFT_DP = 16
+        const val SEMI_BOLD = 600
     }
 }

@@ -44,8 +44,9 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## Pairing fails
 
-- **The code is wrong or expired.** Codes last two minutes. Reopen pairing with
-  **Computers > Add computer** on Android or **Pair a computer** on iPhone. After five wrong tries
+- **The code is wrong or expired.** Codes last two minutes. Start again with
+  **Pair this phone** on the computer, or over WiFi, pick **WiFi** again on Android or tap
+  **Pair a computer** on iPhone. After five wrong tries
   the phone refuses pairing for a minute.
 - **The code does not match even though you typed it right.** Something may be sitting between the
   two devices. Stop, move to a network you trust, or use a USB cable.

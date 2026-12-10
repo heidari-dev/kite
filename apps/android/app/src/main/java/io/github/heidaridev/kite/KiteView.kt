@@ -94,9 +94,9 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
 
     init {
         clipChildren = false
-        val density = resources.displayMetrics.density
+        // A round sky: square views clip to a circle.
         background = GradientDrawable().apply {
-            cornerRadius = 12 * density
+            shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
         }
         clipToOutline = true

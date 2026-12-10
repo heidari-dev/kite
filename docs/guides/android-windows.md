@@ -43,8 +43,8 @@ Windows asks for administrator permission.
 
 1. Plug the phone into the computer. The phone may ask "Allow USB debugging?". Tap Allow. Leave
    "Always allow" off.
-2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
-   computer, tap **+ Add computer** under **Computers** first.
+2. Keep Kite open on the phone and pick **USB**. To add another computer, tap
+   **Add another computer** in Settings first.
 3. Open Kite on Windows and click **Pair this phone**. Approve the Windows permission prompt.
 4. Read the six-digit code in the main Kite window on Windows and type it into Kite on the phone.
    You have three tries before you need another code.

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A small accent heading over a group in Settings. -->
+    <style name="KiteSection">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:layout_marginBottom">4dp</item>
+        <item name="android:accessibilityHeading">true</item>
+        <item name="android:textColor">@color/kite_button</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- A Settings switch: the label on one line where it fits, every track on the same right edge. -->
+    <style name="KiteToggle">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:filterTouchesWhenObscured">true</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="android:showText">false</item>
+        <item name="android:switchPadding">12dp</item>
+        <item name="android:textColor">@color/kite_text</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:thumb">@drawable/switch_thumb</item>
+        <item name="android:track">@drawable/switch_track</item>
+    </style>
+</resources>
