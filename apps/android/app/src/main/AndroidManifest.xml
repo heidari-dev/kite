@@ -25,12 +25,14 @@
         android:theme="@style/Theme.Kite"
         android:usesCleartextTraffic="false">
 
-        <!-- Rotating keeps the activity: a new one would end a code entry the relay has open. -->
+        <!-- Rotating, a theme switch or a new font or display size keeps the activity: a new one would
+             end a code entry the relay has open. MainActivity rebuilds itself for the last three once
+             no code entry is on screen. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize"
+            android:configChanges="density|fontScale|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:enableOnBackInvokedCallback="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
