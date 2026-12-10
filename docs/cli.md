@@ -39,17 +39,16 @@ It listens on `/run/kite/kite.sock`, mode 0660, group `kite`. Each caller's cred
 as well: only root, the daemon's own user and members of the daemon's group get an answer; the
 socket's mode is what enforces this, the check is a second layer. On a system that mounts `/proc`
 with `hidepid`, a caller whose groups the daemon cannot read is refused. Members of the group can
-connect, disconnect and read status, but pairing and forgetting phones (`pair`, `peers remove`) are
+connect, disconnect, read status and forget a paired phone (`peers remove`), but pairing (`pair`) is
 for root and the daemon's user only, because the phones decide where all of the computer's traffic
-can go: run them with `sudo`.
+can go: run it with `sudo`.
 On macOS it is a launchd daemon that runs as root, with its state in `/var/db/kite` and its socket in `/var/run/kite` for the group `admin`; see [macos.md](macos.md).
 On Windows the daemon is the service `Kite` (started by `kite daemon --service`, which only the
 service manager can run); `kite daemon` in an administrator's console runs the same daemon by hand.
 It listens on the named pipe `\\.\pipe\kite`. The pipe is closed to remote clients, and its access
 list lets in SYSTEM, the administrators and the members of the local group `kite`; the daemon also
-asks the system who is on the other end when a request would change the paired phones, and only an
-elevated administrator (or SYSTEM) may do that: run `kite pair` and `kite peers remove` from an
-administrator prompt. The daemon keeps its key, the paired phones, its log (`kite.log`) and the TUN
+asks the system who is on the other end when a request would add a paired phone, and only an
+elevated administrator (or SYSTEM) may do that: run `kite pair` from an administrator prompt. The daemon keeps its key, the paired phones, its log (`kite.log`) and the TUN
 state in `%ProgramData%\Kite`, a directory that only SYSTEM and the administrators can use (with
 `--state-dir` it keeps the key and the phones elsewhere; kite replaces that directory's permissions
 with the same ones, so give it a directory of its own). Add a user to the group with `net localgroup kite USER /add`; the person has to sign in again. The

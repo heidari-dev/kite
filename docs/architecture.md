@@ -258,10 +258,10 @@ costs no connection and frees the GUI's memory.
   `pair_display_answer`, `peers`, `remove_peer`, `set_auto_connect`, `set_allow_phone_connect`. A
   request is capped at 4 KiB, parsed strictly
   (unknown commands and fields are refused) and checked again for its values before anything acts
-  on it. Keys never travel over it.
+  on it. Private keys never travel over it.
 - The socket is 0660 and belongs to the daemon's group. The daemon also checks each caller's
   credentials (SO_PEERCRED, then `/proc/PID/status` for supplementary groups) and answers only
-  root, its own user and its group; only root and its own user may change the paired phones. At
+  root, its own user and its group; only root and its own user may pair a phone. At
   most 8 clients are served at once, each request has a timeout (`pair_display_wait` waits up to
   the code's two minutes and ends when its client hangs up), and no request carries a path or a
   command line.
