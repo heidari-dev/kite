@@ -21,6 +21,15 @@ use tokio::task::JoinHandle;
 /// Buffer capacity for in-memory USB/usbmux duplex pipes (four max ADB packets).
 pub(crate) const DUPLEX_BUF: usize = 256 * 1024;
 
+/// Connects to a server on this computer (adb, usbmuxd). On Windows a port nothing listens on is
+/// refused at once, not after about 2 s.
+pub(crate) async fn connect_local(addr: SocketAddr) -> io::Result<TcpStream> {
+    #[cfg(windows)]
+    return kite_win::connect_local(addr).await;
+    #[cfg(not(windows))]
+    TcpStream::connect(addr).await
+}
+
 /// A connected transport stream between Kite and the phone relay.
 pub enum Stream {
     Tcp(TcpStream),
