@@ -47,7 +47,7 @@ Pairing tells each side which device to trust.
    "Always allow" off.
 2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
    computer, tap **+ Add computer** under **Computers** first.
-3. On the Mac, open **Kite** from Applications and click **Pair a phone**. The window shows a
+3. On the Mac, open **Kite** from Applications and click **Pair this phone**. The window shows a
    6-digit code: type it into Kite on the phone. You have three tries before you need another code.
 4. When the phone says Code accepted, click **Done** on the Mac; the phone then shows Paired. The
    Mac trusts the phone only after Done, so click **Cancel** instead if the phone does not accept

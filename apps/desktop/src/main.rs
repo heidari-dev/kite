@@ -337,20 +337,15 @@ fn main() -> Result<(), slint::PlatformError> {
                     let pair_answered = with_state(|s| {
                         let answered =
                             view.pair_answers != s.view.pair_answers || view.unreachable.is_some();
-                        if s.kite.show(present::kite_state(
-                            &view,
-                            s.view.state(),
-                            s.action_pending == Some(Action::Disconnect),
-                        )) && !s.open
-                        {
-                            s.kite.settle();
-                        }
+                        let previous = s.view.state();
+                        let stopping = s.action_pending == Some(Action::Disconnect);
                         if view.action_answers != s.view.action_answers
                             || view.unreachable.is_some()
                         {
                             s.action_pending = None;
                         }
                         s.view = view;
+                        show_kite(s, previous, stopping);
                         answered
                     });
                     if let (Some(ui), Some(tray)) = (ui.upgrade(), tray.upgrade()) {
@@ -377,6 +372,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                 && s.view.state() == Some(Tunnel::Idle)
                             {
                                 s.found = Some((target, result));
+                                let stopping = s.action_pending == Some(Action::Disconnect);
+                                show_kite(s, s.view.state(), stopping);
                             }
                         });
                         if let (Some(ui), Some(tray)) = (ui.upgrade(), tray.upgrade()) {
@@ -745,9 +742,16 @@ fn probe_result(s: &State) -> Option<&ProbeResult> {
 }
 
 fn phone_view(s: &State) -> View {
-    let mut view = s.view.clone();
-    view.paired = usize::from(discovery(s).is_some_and(|d| d.paired));
-    view
+    present::for_phone(&s.view, discovery(s))
+}
+
+fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {
+    if s.kite
+        .show(present::kite_state(&phone_view(s), previous, stopping))
+        && !s.open
+    {
+        s.kite.settle();
+    }
 }
 
 /// Where a Connect or a pairing goes; `None` while the choice cannot be used.
@@ -895,7 +899,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_action_label(
             if recovery {
                 "Pair again"
-            } else if v.paired == 0 && card.action == Action::Connect {
+            } else if pair_next {
+                "Pair this phone"
+            } else if s.view.paired == 0 && card.action == Action::Connect {
+                // No phone stored and none found yet.
                 "Pair a phone"
             } else {
                 card.label

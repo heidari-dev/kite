@@ -45,7 +45,7 @@ Windows asks for administrator permission.
    "Always allow" off.
 2. Keep Kite open on the phone. Pairing is open while no computer is paired; to add another
    computer, tap **+ Add computer** under **Computers** first.
-3. Open Kite on Windows and click **Pair a phone**. Approve the Windows permission prompt.
+3. Open Kite on Windows and click **Pair this phone**. Approve the Windows permission prompt.
 4. Read the six-digit code in the main Kite window on Windows and type it into Kite on the phone.
    You have three tries before you need another code.
 5. When the phone says Code accepted, click **Done** on the computer; the phone then shows Paired.

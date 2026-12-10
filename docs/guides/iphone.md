@@ -55,9 +55,9 @@ leave Kite and starts again when you return. The screen stays on while sharing.
 2. On the computer, in the same way for both transports, with `--usb` for the cable or `--wifi` for
    WiFi:
    - **Linux:** in a terminal, run `sudo kite pair --usb` (or `--wifi`).
-   - **Windows:** open Kite, choose USB or WiFi under Phone, click **Pair a phone** and say yes to
+   - **Windows:** open Kite, choose USB or WiFi under Phone, click **Pair this phone** and say yes to
      the permission question.
-   - **Mac:** open Kite, choose USB or WiFi under Phone and click **Pair a phone**.
+   - **Mac:** open Kite, choose USB or WiFi under Phone and click **Pair this phone**.
 3. The computer shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`. The iPhone asks "Allow this
    computer?" with a fingerprint. If it is the same, tap **Allow**. If not, tap Don't allow:
    something else reached the iPhone first.
