@@ -47,7 +47,14 @@ impl Server {
 
     /// The next client. The system has already decided whether it may open the pipe at all.
     pub async fn accept(&mut self) -> io::Result<Option<(Stream, Admin)>> {
-        self.next.connect().await?;
+        if let Err(e) = self.next.connect().await {
+            // An instance whose connect failed would fail the same way on every retry. The fresh
+            // one is made before the old one closes, so the pipe name is never free to take.
+            if let Ok(fresh) = self.pipe.instance(false) {
+                self.next = fresh;
+            }
+            return Err(e);
+        }
         // The instance for the client after this one exists before this one is handed out. If it
         // cannot be made, `next` stays the connected one and the next call hands it out.
         let fresh = self.pipe.instance(false)?;
@@ -97,5 +104,18 @@ mod tests {
             let e = Server::bind(bad.into()).await.map(drop).unwrap_err();
             assert!(e.to_string().contains("pipe name"), "{bad}: {e}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_leaves_before_the_accept_does_not_wedge_it() {
+        let path = test_path(std::path::Path::new(""), "gap");
+        let mut server = Server::bind(path.clone()).await.unwrap();
+        drop(connect(&path).await.unwrap());
+        // Handed out as a client that hangs up at once, or refused: either way the next gets in.
+        let _ = server.accept().await;
+        let client = tokio::spawn(async move { connect(&path).await });
+        let accepted = tokio::time::timeout(std::time::Duration::from_secs(5), server.accept());
+        assert!(accepted.await.unwrap().unwrap().is_some());
+        client.await.unwrap().unwrap();
     }
 }
