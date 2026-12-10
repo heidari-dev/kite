@@ -132,6 +132,10 @@ pub enum Cmd {
     SetAllowPhoneConnect {
         on: bool,
     },
+    /// Forgets a paired phone, by its full key.
+    RemovePeer {
+        key: String,
+    },
     #[cfg_attr(windows, allow(dead_code))]
     PairStart {
         transport: Transport,
@@ -163,6 +167,7 @@ impl std::fmt::Debug for Cmd {
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
+            Self::RemovePeer { .. } => f.write_str("RemovePeer { .. }"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
             #[cfg(not(windows))]
             Self::PairCancel => f.write_str("PairCancel"),
@@ -220,6 +225,8 @@ pub struct View {
     pub devices_error: Option<String>,
     /// How many phones are paired with this computer.
     pub paired: usize,
+    /// The first of them, as Settings lists them.
+    pub paired_phones: Vec<kite_ipc::PairedPhone>,
     /// Bytes per second to and from the phone.
     pub up: u64,
     pub down: u64,
@@ -477,6 +484,11 @@ impl Worker {
             Cmd::SetAllowPhoneConnect { on } => {
                 self.ask(Request::SetAllowPhoneConnect { on }, COMMAND_WAIT)
                     .await;
+            }
+            Cmd::RemovePeer { key } => {
+                self.ask(Request::RemovePeer { key }, COMMAND_WAIT).await;
+                // The list is asked for again at once.
+                self.slow_at = None;
             }
             Cmd::PairStart { transport } => {
                 #[cfg(not(windows))]
@@ -759,6 +771,7 @@ impl Worker {
         }
         if let Some(r) = self.ask(Request::Peers {}, POLL_WAIT).await {
             self.view.paired = r.peers.map_or(0, |p| p.len());
+            self.view.paired_phones = r.paired_phones.unwrap_or_default();
         }
     }
 }

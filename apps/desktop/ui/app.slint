@@ -7,6 +7,12 @@ export enum Kind { disconnected, connecting, connected, error }
 
 /// Where the kite's parts are, in stage units (64 by 64), already moved by the rig in Rust.
 /// 0 top, 1 left, 2 right, 3 bottom of the diamond, 4 5 6 the tail, 7 8 the taut string.
+export struct PairedPhone {
+    key: string,
+    name: string,
+    fingerprint: string,
+}
+
 export struct KiteFrame {
     x0: float, y0: float, x1: float, y1: float, x2: float, y2: float,
     x3: float, y3: float, x4: float, y4: float, x5: float, y5: float,
@@ -336,6 +342,101 @@ component Toggle inherits Rectangle {
     }
 }
 
+/// A paired phone in Settings. The round x asks once, in place, before the phone is removed.
+component PhoneRow inherits Rectangle {
+    in property <string> name;
+    in property <string> fingerprint;
+    in property <bool> asking;
+    callback ask();
+    callback cancel();
+    callback remove();
+    callback revealed(length, length);
+
+    border-radius: 8px;
+    border-width: root.asking ? 2px : 1px;
+    border-color: root.asking ? Theme.primary : Theme.line.with-alpha(0.45);
+    background: Theme.surface;
+
+    if !root.asking: HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 4px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.name;
+                font-size: 15px * Theme.text-scale;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.fingerprint;
+                font-family: "Consolas";
+                font-size: 12px * Theme.text-scale;
+                color: Theme.muted;
+                accessible-label: "Fingerprint " + root.fingerprint;
+            }
+        }
+        x-button := Btn {
+            width: 44px;
+            quiet: true;
+            accessible-label: "Remove " + root.name;
+            clicked => { root.ask(); }
+            revealed(y, h) => { root.revealed(y, h); }
+            Rectangle {
+                x: (x-button.width - self.width) / 2;
+                y: (x-button.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                border-width: 1.5px;
+                border-color: Theme.line;
+                Text {
+                    text: "✕";
+                    font-size: 13px;
+                    color: x-button.ink;
+                    accessible-role: AccessibleRole.none;
+                }
+            }
+        }
+    }
+    if root.asking: VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        Text {
+            text: "Remove " + root.name + "?";
+            font-size: 14px * Theme.text-scale;
+            font-weight: 700;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "It must be paired again to connect.";
+            font-size: 14px * Theme.text-scale;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: end;
+            Btn {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+                revealed(y, h) => { root.revealed(y, h); }
+            }
+            Btn {
+                text: "Remove";
+                primary: true;
+                clicked => { root.remove(); }
+                revealed(y, h) => { root.revealed(y, h); }
+            }
+        }
+    }
+}
+
 component Cloud inherits Path {
     viewbox-width: 128;
     viewbox-height: 36;
@@ -540,6 +641,7 @@ export component AppWindow inherits Window {
     in property <[string]> phones;
     in property <int> phone-index: -1;
     in property <string> phones-note;
+    in property <[PairedPhone]> paired-phones;
     in property <bool> wifi;
     in property <string> wifi-addr;
     in property <string> wifi-error;
@@ -579,6 +681,7 @@ export component AppWindow inherits Window {
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
+    callback remove-phone(string);
     callback pair-start();
     callback dismiss-recovery();
     pure callback pair-code-valid(string) -> bool;
@@ -588,6 +691,8 @@ export component AppWindow inherits Window {
     callback pair-confirm();
 
     property <bool> settings-page: false;
+    /// The key of the paired phone whose removal is being asked about.
+    property <string> removing;
     property <bool> show-details: false;
     property <bool> copied: false;
     property <bool> command-copied: false;
@@ -607,6 +712,7 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
+    changed settings-page => { self.removing = ""; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
     }
@@ -1028,6 +1134,16 @@ export component AppWindow inherits Window {
                         subtitle: "Only when plugged in by USB";
                         checked: root.allow-phone-connect;
                         toggled(on) => { root.set-allow-phone-connect(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    if root.paired-phones.length > 0: Heading { text: "Paired phones"; }
+                    for phone in root.paired-phones: PhoneRow {
+                        name: phone.name;
+                        fingerprint: phone.fingerprint;
+                        asking: root.removing == phone.key;
+                        ask => { root.removing = phone.key; }
+                        cancel => { root.removing = ""; }
+                        remove => { root.remove-phone(phone.key); root.removing = ""; }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Rectangle { vertical-stretch: 1; }
