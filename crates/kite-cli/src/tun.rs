@@ -160,6 +160,8 @@ where
         // IPv6 target the phone cannot reach would look connected and then fail, with no fallback.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
+    // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
+    args.tcp_mss = Some(MTU - 40);
     crate::flows::limit(&mut args);
 
     let token = CancellationToken::new();
