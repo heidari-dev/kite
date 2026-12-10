@@ -297,45 +297,124 @@ impl View {
     }
 }
 
-/// Turns two readings of a byte counter into a speed.
+/// Speeds are averaged over this long, so a burst does not make the numbers jump.
+const SMOOTH: Duration = Duration::from_secs(2);
+
+/// Turns readings of the byte counters into speeds, in bytes per second, over the last
+/// [`SMOOTH`]: the oldest reading kept is the newest one at least that old.
 #[derive(Default)]
-pub struct Meter(Option<(Instant, u64, u64)>);
+pub struct Meter(std::collections::VecDeque<(Instant, u64, u64)>);
 
 impl Meter {
     pub fn rate(&mut self, now: Instant, up: u64, down: u64) -> (u64, u64) {
-        let rate = match self.0 {
-            // A counter that went back is a new session.
-            Some((t, u, d)) if now > t && up >= u && down >= d => {
-                let secs = now.duration_since(t).as_secs_f64();
-                (
-                    ((up - u) as f64 / secs) as u64,
-                    ((down - d) as f64 / secs) as u64,
-                )
-            }
-            _ => (0, 0),
-        };
-        self.0 = Some((now, up, down));
-        rate
+        // A counter that went back is a new session.
+        if self
+            .0
+            .back()
+            .is_some_and(|&(t, u, d)| now <= t || up < u || down < d)
+        {
+            self.0.clear();
+        }
+        self.0.push_back((now, up, down));
+        while self.0.len() > 2 && now.duration_since(self.0[1].0) >= SMOOTH {
+            self.0.pop_front();
+        }
+        let &(t, u, d) = &self.0[0];
+        if now <= t {
+            return (0, 0);
+        }
+        let secs = now.duration_since(t).as_secs_f64();
+        (
+            ((up - u) as f64 / secs) as u64,
+            ((down - d) as f64 / secs) as u64,
+        )
     }
 
     pub fn reset(&mut self) {
-        self.0 = None;
+        self.0.clear();
     }
 }
 
-/// "0 B/s", "950 B/s", "1.2 MB/s", "35 MB/s".
+/// A speed in bits per second, as speed tests show it: "0 kbps", "950 kbps", "1.2 Mbps",
+/// "35 Mbps".
 pub fn format_rate(bytes_per_sec: u64) -> String {
-    let mut value = bytes_per_sec as f64;
+    let mut value = bytes_per_sec.saturating_mul(8) as f64 / 1000.0;
     let mut unit = 0;
-    while value >= 1000.0 && unit < 3 {
+    while value >= 1000.0 && unit < 2 {
         value /= 1000.0;
         unit += 1;
     }
-    let unit = ["B/s", "kB/s", "MB/s", "GB/s"][unit];
-    if unit == "B/s" || value >= 9.95 {
+    let unit = ["kbps", "Mbps", "Gbps"][unit];
+    if value == 0.0 || value >= 9.95 {
         format!("{value:.0} {unit}")
     } else {
         format!("{value:.1} {unit}")
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn the_meter_turns_counters_into_speeds() {
+        let mut m = Meter::default();
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        assert_eq!(m.rate(t, 100, 100), (0, 0));
+        assert_eq!(m.rate(at(2), 2100, 4100), (1000, 2000));
+        // A counter that went back is a new session.
+        assert_eq!(m.rate(at(3), 5, 5), (0, 0));
+        m.reset();
+        assert_eq!(m.rate(at(4), 9000, 9000), (0, 0));
+    }
+
+    #[test]
+    fn a_known_transfer_shows_its_speed_in_megabits() {
+        // 2.5 MB every second for 5 s, read once a second as the window does.
+        let mut m = Meter::default();
+        let t = Instant::now();
+        let mut shown = String::new();
+        for s in 0..=5u64 {
+            let (up, down) = m.rate(t + Duration::from_secs(s), s * 250_000, s * 2_500_000);
+            shown = format!("{} {}", format_rate(down), format_rate(up));
+        }
+        assert_eq!(shown, "20 Mbps 2.0 Mbps");
+    }
+
+    #[test]
+    fn a_burst_is_spread_over_two_seconds() {
+        let mut m = Meter::default();
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        m.rate(at(0), 0, 0);
+        m.rate(at(1000), 0, 0);
+        // 4 MB in the last second, then nothing.
+        assert_eq!(m.rate(at(2000), 0, 4_000_000).1, 2_000_000);
+        assert_eq!(m.rate(at(3000), 0, 4_000_000).1, 2_000_000);
+        assert_eq!(m.rate(at(4000), 0, 4_000_000).1, 0);
+        // Readings 10 ms apart: 1 MB/s over the last two seconds, and only those readings kept.
+        for i in 1..=500 {
+            m.rate(at(4000 + i * 10), 0, 4_000_000 + i * 10_000);
+        }
+        assert_eq!(m.rate(at(9010), 0, 9_010_000).1, 1_000_000);
+        assert!(m.0.len() <= 202, "{}", m.0.len());
+    }
+
+    #[test]
+    fn rates_are_short_to_read() {
+        for (n, text) in [
+            (0, "0 kbps"),
+            (950, "7.6 kbps"),
+            (124_000, "992 kbps"),
+            (125_000, "1.0 Mbps"),
+            (2_400_000, "19 Mbps"),
+            (35_000_000, "280 Mbps"),
+            (1_240_000_000, "9.9 Gbps"),
+            (u64::MAX, "18446744074 Gbps"),
+        ] {
+            assert_eq!(format_rate(n), text, "{n}");
+        }
     }
 }
 
@@ -1289,33 +1368,6 @@ mod tests {
             Some("not paired")
         );
         assert_eq!(view(State::Reconnecting, Some("lost")).failure(), None);
-    }
-
-    #[test]
-    fn the_meter_turns_counters_into_speeds() {
-        let mut m = Meter::default();
-        let t = Instant::now();
-        assert_eq!(m.rate(t, 100, 100), (0, 0));
-        assert_eq!(m.rate(t + Duration::from_secs(2), 2100, 4100), (1000, 2000));
-        // A counter that went back is a new session.
-        assert_eq!(m.rate(t + Duration::from_secs(3), 5, 5), (0, 0));
-        m.reset();
-        assert_eq!(m.rate(t + Duration::from_secs(4), 9000, 9000), (0, 0));
-    }
-
-    #[test]
-    fn rates_are_short_to_read() {
-        for (n, text) in [
-            (0, "0 B/s"),
-            (950, "950 B/s"),
-            (1_200, "1.2 kB/s"),
-            (35_000_000, "35 MB/s"),
-            (1_240_000, "1.2 MB/s"),
-            (9_996_000_000, "10 GB/s"),
-            (u64::MAX, "18446744074 GB/s"),
-        ] {
-            assert_eq!(format_rate(n), text);
-        }
     }
 }
 

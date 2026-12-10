@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(tray_line(&v, USB, None), "Connected");
         assert_eq!(
             tray_line(&v, USB, Some(2_400_000)),
-            "Connected \u{b7} 2.4 MB/s"
+            "Connected \u{b7} 19 Mbps"
         );
         let idle = view(Some(State::Idle), None);
         assert_eq!(tray_line(&idle, USB, None), "Ready");
