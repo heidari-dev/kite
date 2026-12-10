@@ -1,6 +1,6 @@
 name: Android screens
 
-# Screenshots of the app's main screen from an emulator, so the UI can be looked at without a phone.
+# Screenshots of the app's screens from an emulator, so the UI can be looked at without a phone.
 # Not on pull requests: the emulator is slow and the result is for looking, not gating. On main only
 # when something the app is built from changed.
 on:
@@ -37,6 +37,8 @@ jobs:
       - name: Build the debug APK
         working-directory: apps/android
         run: gradle --no-daemon assembleDebug
+      # Plays the computer that pairs and connects in the screenshots.
+      - run: cargo build -p kite-relay --example screens-computer
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -48,7 +50,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/android-screens.sh apps/android/app/build/outputs/apk/debug/app-debug.apk screens
+          script: bash scripts/android-screens.sh apps/android/app/build/outputs/apk/debug/app-debug.apk target/debug/examples/screens-computer screens
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

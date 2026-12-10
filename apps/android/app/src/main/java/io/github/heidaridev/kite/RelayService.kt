@@ -84,6 +84,7 @@ class RelayService : Service() {
                     key.fill(0)
                 }
                 paired = peers
+                loaded = true
                 running = started
                 if (active === this) WifiShare.sync(context, started)
             } catch (e: Exception) {
@@ -97,6 +98,7 @@ class RelayService : Service() {
 
     override fun onDestroy() {
         if (active === this) active = null
+        connectedSince = 0L
         handler.removeCallbacks(tick)
         release()
         val context = applicationContext
@@ -171,6 +173,11 @@ class RelayService : Service() {
             val up = if (last == null) 0L else (stats.bytesIn - last.bytesIn).toLong() * 1000 / elapsed
             moved = down > 0 || up > 0
             val computers = stats.tunnels.toInt()
+            if (computers == 0) {
+                connectedSince = 0L
+            } else if (connectedSince == 0L) {
+                connectedSince = now
+            }
             if (computers == 0) {
                 getString(R.string.notification_waiting)
             } else {
@@ -262,11 +269,23 @@ class RelayService : Service() {
         var paired: List<ByteArray> = emptyList()
             private set
 
+        /** [paired] has been read from the disk at least once. */
+        @Volatile
+        var loaded = false
+            private set
+
+        /** When the first computer of the current run of connections came in (elapsedRealtime), or 0. Main thread. */
+        var connectedSince = 0L
+
         /** Reads the stored computers once, so the list shows before the first start. */
         fun load(context: Context) {
             val app = context.applicationContext
             worker.execute {
-                guarded { if (relay == null) paired = Store.peers(app) }
+                try {
+                    guarded { if (relay == null) paired = Store.peers(app) }
+                } finally {
+                    loaded = true
+                }
             }
         }
 

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The suggested transport card: USB, the faster one that no other device can reach. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/kite_ripple_outline">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/kite_step_current" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/kite_button" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+</ripple>

@@ -8,51 +8,54 @@
 
     <string name="status_stopped">Not sharing</string>
     <string name="status_starting">Starting</string>
-    <string name="status_waiting">Waiting for a computer</string>
     <string name="status_error">Sharing stopped</string>
-    <string name="connecting">Connecting</string>
-    <string name="connected">Connected</string>
-    <plurals name="sharing_count">
-        <item quantity="one">Sharing with %d computer</item>
-        <item quantity="other">Sharing with %d computers</item>
-    </plurals>
+    <string name="status_waiting">Waiting for a computer</string>
     <string name="error_plain">Tap the kite to try again.</string>
+    <string name="sharing">Sharing</string>
+    <string name="stop_hint">Tap the kite to stop sharing.</string>
+    <!-- Home while connected: the way (USB or WiFi) and for how long, as in "Connected · USB · 12 min". -->
+    <string name="connected_one">Connected · %1$s · %2$s</string>
+    <!-- Always two or more computers. -->
+    <string name="connected_many">Connected to %1$d computers · %2$s · %3$s</string>
+    <string name="usb_and_wifi">USB and WiFi</string>
+    <string name="minutes">%1$d min</string>
+    <string name="hours">%1$d h %2$d min</string>
+    <string name="connecting">Connecting</string>
     <string name="relay_timeout">Kite did not start in time.</string>
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>
-    <string name="speeds">&#8595; %1$s   &#8593; %2$s</string>
-    <string name="speeds_spoken">Download %1$s, upload %2$s</string>
     <string name="speed">%1$s/s</string>
     <string name="link_lost">The computer disconnected.</string>
     <string name="connect_timeout">The computer did not connect. Check that Kite is open on it.</string>
 
-    <string name="step_start">Start sharing</string>
-    <string name="step_start_text">Tap the kite.</string>
-    <string name="step_plug">Plug in with a USB cable</string>
-    <string name="step_plug_text">Turn on USB debugging in Developer options.</string>
-    <string name="step_plug_on">USB debugging is on. Use a cable that carries data.</string>
-    <string name="step_open">Open Kite on your computer</string>
-    <string name="step_open_text">Click Pair a phone, then type the code it shows here.</string>
-    <string name="step_open_paired">Click Connect.</string>
-    <string name="step_description">Step %1$d of 3: %2$s. %3$s</string>
-    <string name="step_done">Done.</string>
-    <string name="step_current">Do this now.</string>
     <string name="developer_options">Open Developer options</string>
+
+    <!-- First run: three steps, a dot each. -->
+    <string name="stepper">Step %1$d of 3</string>
+    <string name="tap_kite">Tap the kite</string>
+    <string name="choose">USB or WiFi?</string>
+    <string name="usb">USB</string>
+    <string name="wifi">WiFi</string>
+    <string name="need_usb_debugging">Turn on USB debugging &#8250;</string>
+    <string name="need_wifi">Join a WiFi network or turn on the hotspot.</string>
+    <string name="open_kite">Open Kite on your computer</string>
+    <!-- %1$s is pair_this_phone, set in semi-bold. -->
+    <string name="open_kite_hint">Click %1$s, then type the code it shows.</string>
+    <string name="pair_this_phone">Pair this phone</string>
+    <string name="code_accepted">&#x2713; Code accepted</string>
+    <!-- %1$s is done, set in semi-bold. -->
+    <string name="click_done">Click %1$s on your computer.</string>
+    <string name="done">Done</string>
 
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>
     <string name="try_again">Try again</string>
 
-    <string name="pairing_title">Pair your computer</string>
-    <string name="usb_code_message">Type the code shown on your computer.</string>
-    <string name="computer_fingerprint">Computer %1$s</string>
     <string name="usb_code_hint">6-digit code</string>
     <plurals name="usb_code_retries">
         <item quantity="one">Wrong code. %d try left.</item>
         <item quantity="other">Wrong code. %d tries left.</item>
     </plurals>
-    <string name="code_ok">&#x2713; Code accepted. Now click Done on your computer.</string>
-    <string name="paired">&#x2713; Paired</string>
     <string name="pairing_ended">Pairing ended. Start again on your computer.</string>
     <string name="pairing_type">Type this code on your computer.</string>
     <string name="allow_title">Allow this computer?</string>
@@ -61,23 +64,21 @@
     <string name="deny">Don\'t allow</string>
 
     <string name="computers">Computers</string>
-    <string name="add_computer">+ Add computer</string>
-    <string name="add_hint">Open Kite on the new computer and click Pair a phone.</string>
-    <string name="add_hint_wifi">The new computer joins over WiFi. Put it on the same network as this phone, then click Pair a phone in Kite.</string>
+    <string name="add_another">Add another computer</string>
+    <!-- The desktop sends no name, so paired computers are numbered; the fingerprint goes under it. -->
+    <string name="computer_name">Computer</string>
+    <string name="computer_numbered">Computer %1$d</string>
     <string name="remove">Remove</string>
-    <string name="remove_computer">Remove computer %1$s</string>
+    <string name="remove_computer">Remove %1$s</string>
     <string name="remove_title">Remove %1$s?</string>
     <string name="remove_message">It must be paired again before it can use this phone\'s connection.</string>
 
     <string name="settings">Settings</string>
     <string name="back">Back</string>
     <string name="wifi_title">Share over WiFi</string>
-    <string name="wifi_after_start">Starts when sharing starts.</string>
-    <string name="wifi_listening">Listening on %1$s</string>
-    <string name="wifi_no_network">No WiFi or hotspot network found. Join one or turn on the hotspot.</string>
     <string name="wifi_error">Kite could not listen on WiFi.</string>
     <string name="battery_title">Keep sharing in the background</string>
-    <string name="notifications">Sharing notifications</string>
+    <string name="help">Help</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>

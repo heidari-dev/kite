@@ -9,7 +9,7 @@
                 android:color="@color/kite_button" />
             <corners android:radius="16dp" />
             <size
-                android:width="52dp"
+                android:width="56dp"
                 android:height="32dp" />
         </shape>
     </item>
@@ -20,7 +20,7 @@
                 android:color="@color/kite_line" />
             <corners android:radius="16dp" />
             <size
-                android:width="52dp"
+                android:width="56dp"
                 android:height="32dp" />
         </shape>
     </item>

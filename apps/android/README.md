@@ -43,19 +43,21 @@ upgrading the plugin.
 
 ## Try it
 
-Install the APK, open Kite and tap the kite to start sharing; tap it again to stop. For USB, turn
-on USB debugging in Android's Developer options, plug in a USB data cable and approve Android's
-debugging prompt for your computer. The steps under the kite tick themselves as you go.
+Install the APK and open Kite. Until a computer is paired, three steps show, one dot each:
 
-While no computer is paired, pairing is open. On the computer, click **Pair a phone** in Kite. It
-shows a 6-digit code; type it into the six boxes on the phone. A match shows a green tick and
-"Now click Done on your computer". The phone keeps the computer only once you click **Done** there,
-and only then says Paired. A wrong code costs one of three tries; Cancel, or the code's two
-minutes running out, ends the attempt.
+1. Tap the kite. It starts sharing; tap it again later to stop.
+2. Pick **USB** or **WiFi**. A plugged-in cable with USB debugging on picks USB for you. USB needs
+   USB debugging in Android's Developer options, a data cable and a yes to Android's debugging
+   prompt. WiFi turns on **Share over WiFi** and opens pairing for two minutes; the computer must be
+   on the same network or the phone's hotspot. Pairing never opens over WiFi by itself.
+3. On the computer, click **Pair this phone** in Kite. It shows a 6-digit code; type it into the six
+   boxes on the phone. A match shows "Code accepted". The phone keeps the computer only once you
+   click **Done** there, then goes home. A wrong code costs one of three tries; Cancel, or the
+   code's two minutes running out, ends the attempt. The screen stays on meanwhile.
 
-To pair another computer, tap **+ Add computer** under **Computers**; pairing stays open for two
-minutes. With a computer already on the cable, the new one joins over WiFi, and the phone offers
-**Share over WiFi**. Remove a computer under **Computers** to require pairing again.
+Home shows the kite and, while connected, the way and how long, as in "Connected · USB · 12 min".
+To pair another computer, open Settings and tap **Add another computer**: steps 2 and 3 again.
+Remove a computer there to require pairing again.
 
 Computers connect from Kite on the computer, or with:
 
@@ -72,7 +74,7 @@ computer's fingerprint, then shows a code to type on the computer.
 
 Share over WiFi (Settings, off by default) also makes the relay listen on TCP port 47810 of the
 phone's WiFi, hotspot and ethernet addresses, and announce `_kite._tcp` while it does. It never
-listens on mobile data or a VPN interface, and Settings shows the addresses it listens on. Computers
+listens on mobile data or a VPN interface. Computers
 still need to be paired, and a stranger on the network is dropped after the handshake unless
 pairing is open.
 
@@ -97,20 +99,21 @@ states instead of moving. Light and dark follow the system.
 
 To check first run on a test phone:
 
-1. With a fresh install, check that step 1 says to tap the kite and that tapping it starts sharing.
-   Plug in with USB debugging off, then on, and check that step 2 ticks itself.
-2. Click **Pair a phone** on the computer. Type a wrong code once, then the right one. Check that the
-   phone shows "Now click Done on your computer" and not Paired, then click Done and check that the
-   computer appears under **Computers**. Repeat with Cancel on the computer instead of Done and check
-   that the phone says pairing ended.
-3. Connect and check the connected count. Stop and start sharing with the kite, then reconnect from
-   the same computer without pairing again. Check that **Share over WiFi** persists.
+1. With a fresh install, check that step 1 shows only the kite and "Tap the kite", and that tapping
+   it starts sharing and moves to step 2. With USB debugging off, check the one line under the
+   cards; plug in with it on and check that step 2 is skipped.
+2. Click **Pair this phone** on the computer. Type a wrong code once, then the right one. Check that
+   the phone shows "Code accepted" and stays on with the screen on, then click Done and check that
+   it goes home. Repeat with Cancel on the computer instead of Done and check that the phone says
+   pairing ended.
+3. Check home: "Connected · USB" and the minutes. Stop and start sharing with the kite, then
+   reconnect from the same computer without pairing again. Check that **Share over WiFi** persists.
 
 ## Screenshots
 
 The `Android screens` workflow (push to main, or run it by hand) boots an emulator, installs the debug
-APK and saves screenshots in light and dark: not sharing, waiting for a computer, plugged in and
-Settings, plus waiting with large text. A pairing needs a computer, so the pairing card is not among
-them. They are the `android-screens` artifact of the run. `scripts/android-screens.sh` does
+APK and saves screenshots of every first-run step, code accepted, home sharing and connected, and
+Settings, in light, dark and large text. The `screens-computer` example of kite-relay plays the
+computer: it pairs over the app's socket and connects. They are the `android-screens` artifact of the run. `scripts/android-screens.sh` does
 the driving. Screenshots show a secure window black, so the script starts a debuggable build with
-`--ez screenshots true`, which skips `FLAG_SECURE` on the pairing card; release builds never do.
+`--ez screenshots true`, which skips `FLAG_SECURE` on the code step; release builds never do.
