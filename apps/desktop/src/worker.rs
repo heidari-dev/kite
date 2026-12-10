@@ -384,9 +384,14 @@ pub async fn run(
         tokio::select! {
             cmd = cmds.recv() => match cmd {
                 Some(cmd) => {
+                    let answers = (w.view.action_answers, w.view.setting_answers);
                     w.command(cmd).await;
-                    // The answer shows now, not after the poll that follows.
-                    show(&w.view);
+                    // The answer shows now, not after the poll that follows. Connecting,
+                    // disconnecting and the switches answer in the daemon's status, which only
+                    // that poll reads; shown earlier, the old status would undo the click.
+                    if answers == (w.view.action_answers, w.view.setting_answers) {
+                        show(&w.view);
+                    }
                 }
                 None => return,
             },
@@ -580,7 +585,10 @@ impl Worker {
                 if matches!(self.view.pair, Pair::Waiting { .. }) {
                     let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
                     match r.and_then(|r| r.peers?.into_iter().next()) {
-                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        Some(key) => {
+                            self.view.pair = Pair::Done(key.chars().take(8).collect());
+                            self.read_peers().await;
+                        }
                         None => self.pair_failed("Pairing could not be completed. Start it again."),
                     }
                     self.slow_at = None;
@@ -596,7 +604,10 @@ impl Worker {
                     };
                     let r = self.ask(request, COMMAND_WAIT).await;
                     match r.and_then(|r| r.peers?.into_iter().next()) {
-                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        Some(key) => {
+                            self.view.pair = Pair::Done(key.chars().take(8).collect());
+                            self.read_peers().await;
+                        }
                         None => self.pair_failed("Pairing could not be completed. Start it again."),
                     }
                 }
