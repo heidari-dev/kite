@@ -164,7 +164,7 @@
                     android:layout_marginTop="20dp"
                     android:visibility="gone">
 
-                    <TextView
+                    <Button
                         android:id="@+id/choose_usb"
                         android:layout_width="120dp"
                         android:layout_height="wrap_content"
@@ -173,7 +173,8 @@
                         android:drawablePadding="10dp"
                         android:drawableTint="@color/kite_button"
                         android:filterTouchesWhenObscured="true"
-                        android:focusable="true"
+                        android:stateListAnimator="@null"
+                        android:textAllCaps="false"
                         android:gravity="center"
                         android:minHeight="128dp"
                         android:paddingTop="24dp"
@@ -183,7 +184,7 @@
                         android:textSize="18sp"
                         android:textStyle="bold" />
 
-                    <TextView
+                    <Button
                         android:id="@+id/choose_wifi"
                         android:layout_width="120dp"
                         android:layout_height="wrap_content"
@@ -193,7 +194,8 @@
                         android:drawablePadding="10dp"
                         android:drawableTint="@color/kite_text"
                         android:filterTouchesWhenObscured="true"
-                        android:focusable="true"
+                        android:stateListAnimator="@null"
+                        android:textAllCaps="false"
                         android:gravity="center"
                         android:minHeight="128dp"
                         android:paddingTop="24dp"

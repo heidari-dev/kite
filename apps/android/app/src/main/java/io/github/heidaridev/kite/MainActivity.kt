@@ -106,6 +106,7 @@ class MainActivity : Activity() {
     private var actionId = 0
     private var usbPlugged = false
     private var needOpensDeveloperOptions = false
+    private var secureClearing = false
     /** The configuration the views were built with; see [onConfigurationChanged]. */
     private lateinit var built: Configuration
 
@@ -320,7 +321,7 @@ class MainActivity : Activity() {
     private fun goBack(): Boolean {
         when {
             settings.visibility == View.VISIBLE -> showSettings(false)
-            step == 3 && actionId == R.string.cancel -> runAction()
+            step == 3 && attempt?.closeAt?.let { it != 0L } != true -> cancelCode()
             step == 2 && adding -> endSteps()
             else -> return false
         }
@@ -329,7 +330,7 @@ class MainActivity : Activity() {
     }
 
     private fun backHasWork() = settings.visibility == View.VISIBLE ||
-        (step == 3 && actionId == R.string.cancel) || (step == 2 && adding)
+        (step == 3 && attempt?.closeAt?.let { it != 0L } != true) || (step == 2 && adding)
 
     /** Android 13 and later only call back while a callback is registered, so it is there only when back has work. */
     private fun syncBack() {
@@ -447,25 +448,28 @@ class MainActivity : Activity() {
             R.string.connect -> if (relay?.requestConnect() == true) {
                 connectUntil = SystemClock.elapsedRealtime() + CONNECT_MS
             }
-            R.string.cancel -> {
-                attempt?.takeIf { it.relay === relay && !it.accepted }?.let { relay?.answerUsbPairing(it.request.id, null) }
-                // Also ends a code that already matched, an open slot and a connect request.
-                relay?.cancelRequest()
-                addUntil = 0L
-                connectUntil = 0L
-                if (step == 3) {
-                    if (adding) {
-                        endSteps()
-                    } else {
-                        resetCode()
-                        step = 2
-                        way = Way.NONE
-                        chooseByHand = true
-                    }
-                }
-            }
+            R.string.cancel -> cancelCode()
         }
         show()
+    }
+
+    /** Cancel, or back on the code step (also once the code matched, where no button shows). */
+    private fun cancelCode() {
+        val relay = RelayService.relay
+        attempt?.takeIf { it.relay === relay && !it.accepted }?.let { relay?.answerUsbPairing(it.request.id, null) }
+        // Also ends a code that already matched, an open slot and a connect request.
+        relay?.cancelRequest()
+        addUntil = 0L
+        connectUntil = 0L
+        if (step != 3) return
+        if (adding) {
+            endSteps()
+        } else {
+            resetCode()
+            step = 2
+            way = Way.NONE
+            chooseByHand = true
+        }
     }
 
     private fun show() {
@@ -496,6 +500,8 @@ class MainActivity : Activity() {
             step = 1
             peersAtStart = 0
         }
+        // A computer removed in Settings meanwhile must not hide the new one.
+        if (peers.size < peersAtStart) peersAtStart = peers.size
         if (step != 0 && peers.size > peersAtStart) {
             RelayService.savePeers(this)
             endSteps()
@@ -505,8 +511,11 @@ class MainActivity : Activity() {
             if (adding) endSteps() else step = 1
             way = Way.NONE
             addUntil = 0L
+            chooseByHand = false
+            resetCode()
         }
         if (step == 2 && way == Way.NONE && !chooseByHand && adb && usbPlugged) {
+            showSettings(false)
             way = Way.USB
             step = 3
         }
@@ -813,21 +822,27 @@ class MainActivity : Activity() {
 
     /** The code step keeps the screen on and stays out of screenshots, screen sharing and recents. */
     private fun syncWindow(pairing: Boolean) {
-        val flags = window.attributes.flags
         if (pairing) {
             if (!screenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             return
         }
-        if (flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON == 0) return
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // Leave the last frame that held a code protected until it has been replaced.
-        home.postOnAnimation {
+        val flags = window.attributes.flags
+        if (flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            handler.post(::restyleWhenIdle)
+        }
+        // Leave the last frame that held a code protected until it has been replaced; a pause in
+        // between leaves the flag for the next look to clear.
+        if (flags and WindowManager.LayoutParams.FLAG_SECURE != 0 && !secureClearing) {
+            secureClearing = true
             home.postOnAnimation {
-                if (resumed && step != 3) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                home.postOnAnimation {
+                    secureClearing = false
+                    if (resumed && step != 3) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
-        handler.post(::restyleWhenIdle)
     }
 
     /** Empty boxes again, waiting for the computer's next request. */
