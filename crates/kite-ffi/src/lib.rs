@@ -71,6 +71,8 @@ pub struct Stats {
     pub bytes_out: u64,
     /// Computers connected now.
     pub tunnels: u32,
+    /// Those of [`Stats::tunnels`] that came in on the abstract socket, which is USB on Android.
+    pub usb_tunnels: u32,
 }
 
 #[derive(uniffi::Error, Debug)]
@@ -229,6 +231,7 @@ impl Relay {
             bytes_in: self.counters.bytes_in.load(Ordering::Relaxed),
             bytes_out: self.counters.bytes_out.load(Ordering::Relaxed),
             tunnels: self.counters.tunnels.load(Ordering::Relaxed),
+            usb_tunnels: self.counters.usb_tunnels.load(Ordering::Relaxed),
         }
     }
 }
@@ -251,6 +254,7 @@ struct Counters {
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     tunnels: AtomicU32,
+    usb_tunnels: AtomicU32,
 }
 
 impl Counters {
@@ -268,6 +272,22 @@ struct TunnelSlot(Arc<Counters>);
 impl Drop for TunnelSlot {
     fn drop(&mut self) {
         self.0.tunnels.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Counts an admitted computer as connected over USB until dropped.
+struct UsbSlot(Arc<Counters>);
+
+impl UsbSlot {
+    fn new(counters: &Arc<Counters>) -> Self {
+        counters.usb_tunnels.fetch_add(1, Ordering::Relaxed);
+        Self(counters.clone())
+    }
+}
+
+impl Drop for UsbSlot {
+    fn drop(&mut self) {
+        self.0.usb_tunnels.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -326,6 +346,7 @@ impl Shared {
         let Some(_slot) = self.counters.admit() else {
             return;
         };
+        let _usb = UsbSlot::new(&self.counters);
         let _ =
             kite_relay::pair::serve(session, kite_relay::Config::default(), &self.pairing).await;
     }
@@ -726,6 +747,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "tunnel not counted");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert_eq!(relay.stats().usb_tunnels, 0, "WiFi is not USB");
 
         // The network went away: the listener and the tunnel it carried end.
         assert!(relay.share_wifi_on(vec![], port).unwrap().is_empty());
@@ -959,6 +981,7 @@ mod tests {
         })
         .await
         .expect("paired tunnel was not counted");
+        assert_eq!(relay.stats().usb_tunnels, 1);
     }
 
     #[cfg(target_os = "linux")]

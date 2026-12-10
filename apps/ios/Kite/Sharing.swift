@@ -284,7 +284,7 @@ final class Sharing {
         serving = name != "stopped" && name != "error"
         wanted = serving
         if serving {
-            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 0)
+            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 0, usbTunnels: 0)
             listening = ["172.20.10.1:47810"]
             synced = true
         }
@@ -298,14 +298,14 @@ final class Sharing {
             pairingOpen = true
             code = "482915"
         case "connected":
-            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 1)
+            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 1, usbTunnels: 0)
             down = 2_400_000
             up = 310_000
         case "error":
             error = "Address already in use (os error 48)"
         case "worst":
             paired = keys
-            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 4)
+            stats = Stats(bytesIn: 0, bytesOut: 0, tunnels: 4, usbTunnels: 0)
             listening = ["192.168.100.200:47810", "172.20.10.1:47810", "10.255.255.254:47810"]
             down = 987_654_321_000
             up = 123_456_789_000
