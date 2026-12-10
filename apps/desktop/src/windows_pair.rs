@@ -2,10 +2,10 @@
 //!
 //! The elevated helper talks to the daemon and reports to this window over a private pipe:
 //! this computer's fingerprint, the code, the phone's fingerprint once the phone accepted the
-//! code, and the result. The window sends one byte back, when the user clicks Done; only then
+//! code, and the result, with the daemon's reason when it refused. The window sends one byte back, when the user clicks Done; only then
 //! does the helper ask the daemon to store the phone.
 
-use crate::daemon::call;
+use crate::daemon::{call, CallError};
 use crate::ui::AppWindow;
 use crate::worker::{Cmd, COMMAND_WAIT};
 use kite_ipc::{Request, Transport, DEFAULT_SOCKET};
@@ -48,8 +48,33 @@ enum Update {
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Paired,
-    Failed,
+    /// With the daemon's words, when it said why.
+    Failed(Option<String>),
     Legacy,
+}
+
+/// After [`FAILED`]: one length byte, then that many bytes of the daemon's text.
+fn failed_frame(why: Option<&str>) -> Vec<u8> {
+    let why = why.unwrap_or_default();
+    let mut end = why.len().min(usize::from(u8::MAX));
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut frame = vec![FAILED, end as u8];
+    frame.extend_from_slice(&why.as_bytes()[..end]);
+    frame
+}
+
+/// The daemon's reason as the window shows it: one plain line, or nothing.
+fn reason(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
 }
 
 fn valid_fingerprint(text: &str) -> bool {
@@ -371,6 +396,7 @@ fn pairing_result(status: u32, outcome: Option<Outcome>) -> io::Result<bool> {
         (1, Some(Outcome::Legacy)) => Err(io::Error::other(
             "This phone shows its own code. Wait up to 2 minutes for this request to expire, then run kite pair --usb or kite pair --wifi in an administrator terminal.",
         )),
+        (1, Some(Outcome::Failed(Some(why)))) => Err(io::Error::other(why)),
         _ => Err(io::Error::other("Could not pair. Open Kite on your phone and try again.")),
     }
 }
@@ -456,7 +482,13 @@ async fn read_channel(
                 show(Update::Accepted(fingerprint.to_owned()));
             }
             COMPLETE if confirmed => return Ok(Some(Outcome::Paired)),
-            FAILED => return Ok(Some(Outcome::Failed)),
+            FAILED => {
+                let mut len = [0];
+                reader.read_exact(&mut len).await?;
+                let mut why = vec![0; usize::from(len[0])];
+                reader.read_exact(&mut why).await?;
+                return Ok(Some(Outcome::Failed(reason(&why))));
+            }
             LEGACY_PHONE if fingerprint_seen && !code_seen => return Ok(Some(Outcome::Legacy)),
             _ => return Err(invalid_message()),
         }
@@ -507,13 +539,14 @@ pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
         let rt = runtime().map_err(|error| PlatformError::Other(error.to_string()))?;
         let result = rt.block_on(async {
             let mut pipe = pairing_writer(parent, nonce)?;
-            let (tag, exit) = match exchange(&mut pipe, request).await {
-                Ok(Some(Outcome::Paired)) => (COMPLETE, PAIRED_EXIT_CODE),
-                Ok(Some(Outcome::Legacy)) => (LEGACY_PHONE, 1),
+            let (frame, exit) = match exchange(&mut pipe, request).await {
+                Ok(Some(Outcome::Paired)) => (vec![COMPLETE], PAIRED_EXIT_CODE),
+                Ok(Some(Outcome::Legacy)) => (vec![LEGACY_PHONE], 1),
                 Ok(None) => return Ok::<_, io::Error>(0),
-                Ok(Some(Outcome::Failed)) | Err(_) => (FAILED, 1),
+                Ok(Some(Outcome::Failed(why))) => (failed_frame(why.as_deref()), 1),
+                Err(_) => (failed_frame(None), 1),
             };
-            send_frame(&mut pipe, &[tag]).await?;
+            send_frame(&mut pipe, &frame).await?;
             // An overlapped write can still be pending when write_all returns.
             let _ = timeout(CONNECT_WAIT, heartbeat(&mut pipe)).await;
             Ok(exit)
@@ -557,7 +590,11 @@ async fn exchange(
             }
             return Ok(None);
         }
-        result = &mut start => result.map_err(|_| io::Error::other("Could not start pairing."))?,
+        result = &mut start => match result {
+            Ok(response) => response,
+            Err(CallError::Refused(why)) => return Ok(Some(Outcome::Failed(Some(why)))),
+            Err(CallError::Unreachable(_)) => return Err(io::Error::other("Could not start pairing.")),
+        },
     };
     let fingerprint = response
         .fingerprint
@@ -603,13 +640,17 @@ async fn exchange(
         }
         result = call(socket, &wait, ANSWER_WAIT) => result,
     };
-    let fingerprint = accepted
-        .ok()
-        .and_then(|reply| reply.fingerprint)
-        .filter(|text| valid_fingerprint(text));
-    let Some(fingerprint) = fingerprint else {
+    let accepted = match accepted {
+        Ok(reply) => reply.fingerprint.filter(|text| valid_fingerprint(text)),
+        Err(CallError::Refused(why)) => {
+            deny(socket, pairing.attempt).await;
+            return Ok(Some(Outcome::Failed(Some(why))));
+        }
+        Err(CallError::Unreachable(_)) => None,
+    };
+    let Some(fingerprint) = accepted else {
         deny(socket, pairing.attempt).await;
-        return Ok(Some(Outcome::Failed));
+        return Ok(Some(Outcome::Failed(None)));
     };
     let mut frame = [ACCEPTED; FINGERPRINT_LEN + 1];
     frame[1..].copy_from_slice(fingerprint.as_bytes());
@@ -633,7 +674,8 @@ async fn exchange(
         Ok(reply) if reply.peers.as_ref().is_some_and(|peers| !peers.is_empty()) => {
             Ok(Some(Outcome::Paired))
         }
-        _ => Ok(Some(Outcome::Failed)),
+        Err(CallError::Refused(why)) => Ok(Some(Outcome::Failed(Some(why)))),
+        _ => Ok(Some(Outcome::Failed(None))),
     }
 }
 
@@ -691,8 +733,8 @@ mod tests {
         assert!(pairing_result(PAIRED_EXIT_CODE, None).is_err());
         let (legacy, _) = channel(b"\x013F2A 91C0 77D4 0B1E\x05", false, |_| {}).await;
         assert_eq!(legacy.unwrap(), Some(Outcome::Legacy));
-        let (failed, _) = channel(b"\x04", false, |_| {}).await;
-        assert_eq!(failed.unwrap(), Some(Outcome::Failed));
+        let (failed, _) = channel(b"\x04\0", false, |_| {}).await;
+        assert_eq!(failed.unwrap(), Some(Outcome::Failed(None)));
         let (closed, _) = channel(b"\0", false, |_| {}).await;
         assert_eq!(closed.unwrap(), None);
         for malformed in [
@@ -704,9 +746,38 @@ mod tests {
             &b"\x013F2A 91C0 77D4 0B1E\x03"[..],
             &b"\x013F2A 91C0 77D4 0B1E\x02012345\x03"[..],
             &b"\x013F2A 91C0 77D4 0B1E\x060B1E 77D4 91C0 3F2A"[..],
+            &b"\x04"[..],
+            &b"\x04\x05abc"[..],
         ] {
             assert!(channel(malformed, false, |_| {}).await.0.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn the_daemons_reason_reaches_the_window_and_nothing_else_does() {
+        let lockout = "Too many pairing attempts. Wait one minute, then try pairing again.";
+        let (failed, _) = channel(&failed_frame(Some(lockout)), false, |_| {}).await;
+        let failed = failed.unwrap();
+        assert_eq!(failed, Some(Outcome::Failed(Some(lockout.into()))));
+        let error = pairing_result(1, failed).unwrap_err();
+        assert_eq!(error.to_string(), lockout);
+        // The daemon's lower case starts a sentence in the window.
+        assert_eq!(
+            reason(b"the phone is busy").as_deref(),
+            Some("The phone is busy")
+        );
+        for bad in [&b"line\nbreak"[..], b"\xff\xfe", b"  "] {
+            assert_eq!(reason(bad), None);
+        }
+        assert!(pairing_result(1, Some(Outcome::Failed(None)))
+            .unwrap_err()
+            .to_string()
+            .starts_with("Could not pair"));
+        // Long text is cut on a character boundary, never past one length byte.
+        let long = "\u{e9}".repeat(200);
+        let frame = failed_frame(Some(&long));
+        assert_eq!(usize::from(frame[1]), frame.len() - 2);
+        assert!(frame.len() - 2 <= 255 && std::str::from_utf8(&frame[2..]).is_ok());
     }
 
     #[tokio::test]

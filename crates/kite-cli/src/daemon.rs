@@ -924,7 +924,7 @@ impl Daemon {
             return Response::ok();
         }
         if Instant::now() >= deadline {
-            return Response::err("The code expired. Close this window and click Connect again.");
+            return Response::err("The code expired. Try pairing again.");
         }
         let result = match attempt.confirm_display_with_io().await {
             Ok((phone, stream)) => {
@@ -945,7 +945,7 @@ impl Daemon {
 }
 
 fn pairing_ended() -> Response {
-    Response::err("This pairing has ended. Close this window and click Connect again.")
+    Response::err("This pairing has ended. Try pairing again.")
 }
 
 fn peers(keys: Vec<String>) -> Response {

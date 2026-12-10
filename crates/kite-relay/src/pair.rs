@@ -769,13 +769,13 @@ where
         PAIR => false,
         DISPLAY if usb_display => true,
         USB_FOREGROUND_REQUIRED if usb_display => return Err(denied(
-            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then click Connect again.",
+            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then try pairing again.",
         )),
         USB_BUSY if usb_display => return Err(denied(
-            "Another pairing is in progress. Close it or wait for it to expire, then click Connect again.",
+            "Another pairing is in progress. Close it or wait for it to expire, then try pairing again.",
         )),
         USB_LOCKED if usb_display => return Err(denied(
-            "Too many pairing attempts. Wait one minute, then click Connect again.",
+            "Too many pairing attempts. Wait one minute, then try pairing again.",
         )),
         OK => {
             return Err(io::Error::new(
@@ -837,13 +837,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         let mut answer = [0u8; 1];
         tokio::time::timeout_at(deadline, self.session.read_exact(&mut answer))
             .await
-            .map_err(|_| {
-                denied("The code expired. Close this window and click Connect again.")
-            })??;
+            .map_err(|_| denied("The code expired. Try pairing again."))??;
         if answer[0] != DISPLAY {
-            return Err(denied(
-                "The phone declined pairing. Click Connect to try again.",
-            ));
+            return Err(denied("The phone declined pairing. Try pairing again."));
         }
         self.accepted = true;
         Ok(self.phone)
@@ -858,9 +854,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         }
         send(&mut self.session, &[OK]).await?;
         if status(&mut self.session).await? != OK {
-            return Err(denied(
-                "Pairing ended on the phone. Click Connect to try again.",
-            ));
+            return Err(denied("Pairing ended on the phone. Try pairing again."));
         }
         Ok((self.phone, self.session.into_io()))
     }
