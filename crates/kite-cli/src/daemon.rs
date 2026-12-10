@@ -13,9 +13,12 @@ use crate::session::{self, Params, Shared};
 use crate::store::{hex, Store};
 use crate::Transport;
 use kite_ipc::{
-    read_line, Device, DisplayPairing, Mode, Request, Response, State, Stats, Status, MAX_REQUEST,
+    read_line, Device, DisplayPairing, Mode, PairedPhone, Request, Response, State, Stats, Status,
+    MAX_LISTED, MAX_REQUEST,
 };
+use kite_relay::noise::KEY_LEN;
 use kite_relay::pair::{self, PairAttempt};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -181,7 +184,6 @@ fn changes_trust(req: &Request) -> bool {
             | Request::PairDisplayWifiStart { .. }
             | Request::PairDisplayWait { .. }
             | Request::PairDisplayAnswer { .. }
-            | Request::RemovePeer { .. }
     )
 }
 
@@ -237,6 +239,8 @@ struct Inner {
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
     auto: Auto,
+    /// The USB serial each stored phone last answered a probe on; only keys still stored.
+    names: HashMap<[u8; KEY_LEN], String>,
 }
 
 /// "Connect when the phone is plugged in", and where its polling stands.
@@ -373,11 +377,13 @@ impl Daemon {
             }
             Request::Pair { code } => self.pair(&code).await,
             Request::Peers {} => match self.store.phones() {
-                Ok(phones) => peers(phones.iter().map(|k| hex(k)).collect()),
+                Ok(phones) => self.peers(&phones),
                 Err(e) => Response::err(e.to_string()),
             },
+            // Open to every caller that may connect: it only takes trust away (see the threat model).
             Request::RemovePeer { key } => match self.store.remove_phone(&key) {
                 Ok(phone) => {
+                    self.inner().names.remove(&phone);
                     // The open tunnel to it ends too, and it is not dialled again.
                     if let Some(active) = &self.inner().session {
                         active.shared.unpair(&phone);
@@ -386,6 +392,23 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
+        }
+    }
+
+    fn peers(&self, phones: &[[u8; KEY_LEN]]) -> Response {
+        let inner = self.inner();
+        let listed = phones
+            .iter()
+            .take(MAX_LISTED)
+            .map(|k| PairedPhone {
+                key: hex(k),
+                fingerprint: pair::fingerprint(k).unwrap_or_default(),
+                name: inner.names.get(k).cloned(),
+            })
+            .collect();
+        Response {
+            paired_phones: Some(listed),
+            ..peers(phones.iter().map(|k| hex(k)).collect())
         }
     }
 
@@ -732,8 +755,11 @@ impl Daemon {
                 let key = self.store.key()?;
                 tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
                     .await
+                    .map(|reply| reply.map(|(availability, phone)| (availability, Some(phone))))
             } else {
-                tokio::time::timeout_at(deadline, pair::probe(&mut stream)).await
+                tokio::time::timeout_at(deadline, pair::probe(&mut stream))
+                    .await
+                    .map(|reply| reply.map(|availability| (availability, None)))
             };
             stream.close().await;
             reply?
@@ -749,17 +775,24 @@ impl Daemon {
             }
         };
         match reply {
-            Ok(availability) => Response {
-                pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
-                probe_paired: Some(matches!(
-                    availability,
-                    pair::PhoneAvailability::Paired | pair::PhoneAvailability::ConnectRequested
-                )),
-                connect_requested: Some(
-                    authenticated && availability == pair::PhoneAvailability::ConnectRequested,
-                ),
-                ..Response::ok()
-            },
+            Ok((availability, phone)) => {
+                if let (Some(phone), Transport::Usb(Some(serial))) = (phone, transport) {
+                    let mut inner = self.inner();
+                    inner.names.retain(|k, _| phones.contains(k));
+                    inner.names.insert(phone, serial.clone());
+                }
+                Response {
+                    pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
+                    probe_paired: Some(matches!(
+                        availability,
+                        pair::PhoneAvailability::Paired | pair::PhoneAvailability::ConnectRequested
+                    )),
+                    connect_requested: Some(
+                        authenticated && availability == pair::PhoneAvailability::ConnectRequested,
+                    ),
+                    ..Response::ok()
+                }
+            }
             Err(e) => Response::err(e.to_string()),
         }
     }
@@ -1289,10 +1322,8 @@ mod tests {
     #[tokio::test]
     async fn removing_a_phone_ends_the_open_tunnel_and_the_redial() {
         use kite_relay::noise::StaticKey;
+        // Removing needs no administrator: it only takes trust away.
         let d = start("unpair").await;
-        if !os::test_is_admin() {
-            return d.end().await;
-        }
         // A phone that has this daemon paired.
         let store = Store::at(d.dir.join("state")).unwrap();
         let phone = Arc::new(StaticKey::generate().unwrap());
@@ -1360,6 +1391,55 @@ mod tests {
         .unwrap();
         assert!(again.unwrap().contains("not paired"));
         d.end().await;
+    }
+
+    #[tokio::test]
+    async fn lists_paired_phones_and_removes_one_without_an_administrator() {
+        let running = start("list").await;
+        let daemon = daemon_at(&running);
+        let phones: Vec<_> = (0..MAX_LISTED + 2)
+            .map(|_| {
+                kite_relay::noise::StaticKey::generate()
+                    .unwrap()
+                    .public()
+                    .unwrap()
+            })
+            .collect();
+        for phone in &phones {
+            daemon.store.add_phone(*phone).unwrap();
+        }
+        let stored = daemon.store.phones().unwrap();
+        daemon.inner().names.insert(stored[1], "Pixel-8".into());
+
+        let r = daemon.handle(Request::Peers {}, false).await;
+        assert_eq!(r.peers.unwrap().len(), MAX_LISTED + 2);
+        let listed = r.paired_phones.unwrap();
+        assert_eq!(listed.len(), MAX_LISTED);
+        assert_eq!(listed[0].key, hex(&stored[0]));
+        assert_eq!(
+            listed[0].fingerprint,
+            pair::fingerprint(&stored[0]).unwrap()
+        );
+        assert_eq!(listed[0].name, None);
+        assert_eq!(listed[1].name.as_deref(), Some("Pixel-8"));
+
+        let remove = Request::RemovePeer {
+            key: hex(&stored[1]),
+        };
+        assert!(daemon.handle(remove, false).await.ok);
+        assert!(!daemon.store.phones().unwrap().contains(&stored[1]));
+        assert!(daemon.inner().names.is_empty());
+        // Adding a phone still needs one.
+        let r = daemon
+            .handle(
+                Request::Pair {
+                    code: "123456".into(),
+                },
+                false,
+            )
+            .await;
+        assert!(r.error.unwrap().contains("changing the paired phones"));
+        running.end().await;
     }
 
     #[tokio::test]
