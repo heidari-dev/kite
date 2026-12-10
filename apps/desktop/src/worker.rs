@@ -238,6 +238,10 @@ pub struct View {
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
     pub action_answers: u64,
+    /// Counts the answers to `SetAutoConnect` and `SetAllowPhoneConnect`.
+    pub setting_answers: u64,
+    /// Why the daemon refused the last of those; the switch shows the daemon's value again.
+    pub setting_refused: Option<String>,
     /// The daemon refused the last command; its words.
     pub message: Option<String>,
     /// Seconds the tunnel has been up.
@@ -410,6 +414,19 @@ impl Worker {
         }
     }
 
+    /// A switch the window already shows as flipped: a refusal is kept for Settings, not the card.
+    async fn setting(&mut self, req: Request) {
+        self.view.setting_refused = match call(&self.socket, &req, COMMAND_WAIT).await {
+            Ok(_) => None,
+            Err(CallError::Refused(why)) => Some(why),
+            Err(CallError::Unreachable(why)) => {
+                self.view.unreachable = Some(why);
+                None
+            }
+        };
+        self.view.setting_answers = self.view.setting_answers.wrapping_add(1);
+    }
+
     async fn ask(&mut self, req: Request, wait: Duration) -> Option<kite_ipc::Response> {
         match call(&self.socket, &req, wait).await {
             Ok(r) => Some(r),
@@ -478,12 +495,9 @@ impl Worker {
                 self.ask(Request::Disconnect {}, COMMAND_WAIT).await;
                 self.view.action_answers = self.view.action_answers.wrapping_add(1);
             }
-            Cmd::SetAutoConnect { on } => {
-                self.ask(Request::SetAutoConnect { on }, COMMAND_WAIT).await;
-            }
+            Cmd::SetAutoConnect { on } => self.setting(Request::SetAutoConnect { on }).await,
             Cmd::SetAllowPhoneConnect { on } => {
-                self.ask(Request::SetAllowPhoneConnect { on }, COMMAND_WAIT)
-                    .await;
+                self.setting(Request::SetAllowPhoneConnect { on }).await;
             }
             Cmd::RemovePeer { key } => {
                 self.ask(Request::RemovePeer { key }, COMMAND_WAIT).await;
@@ -613,7 +627,10 @@ impl Worker {
                     Pair::Idle
                 };
             }
-            Cmd::Refresh => self.slow_at = None,
+            Cmd::Refresh => {
+                self.slow_at = None;
+                self.view.setting_refused = None;
+            }
         }
     }
 
@@ -667,6 +684,7 @@ impl Worker {
                     unreachable: self.view.unreachable.take(),
                     pair_answers: self.view.pair_answers,
                     action_answers: self.view.action_answers,
+                    setting_answers: self.view.setting_answers,
                     ..View::default()
                 };
                 #[cfg(not(windows))]
@@ -984,6 +1002,26 @@ mod tests {
         let asked = asked.lock().unwrap();
         assert_eq!(asked[0], Request::SetAutoConnect { on: true });
         assert_eq!(asked[1], Request::SetAutoConnect { on: false });
+        assert_eq!(w.view.setting_answers, 2);
+        assert_eq!(w.view.setting_refused, None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_switch_is_answered_and_says_why_in_settings_only() {
+        let (path, _) = daemon("refused-switch", |req| match req {
+            Request::SetAllowPhoneConnect { .. } => Response::err("the daemon is shutting down"),
+            _ => Response::ok(),
+        });
+        let mut w = worker(path);
+        w.command(Cmd::SetAllowPhoneConnect { on: false }).await;
+        assert_eq!(w.view.setting_answers, 1);
+        assert_eq!(
+            w.view.setting_refused.as_deref(),
+            Some("the daemon is shutting down")
+        );
+        assert_eq!(w.view.message, None);
+        w.command(Cmd::Refresh).await;
+        assert_eq!(w.view.setting_refused, None);
     }
 
     #[tokio::test]

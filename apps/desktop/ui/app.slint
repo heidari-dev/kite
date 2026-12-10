@@ -200,7 +200,7 @@ component Btn inherits Rectangle {
             }
         }
         key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) {
+            if root.enabled && (event.text == " " || event.text == Key.Return) {
                 root.clicked();
                 return accept;
             }
@@ -285,7 +285,7 @@ component Toggle inherits Rectangle {
             }
         }
         key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) {
+            if root.enabled && (event.text == " " || event.text == Key.Return) {
                 root.toggled(!root.checked);
                 return accept;
             }
@@ -651,6 +651,7 @@ export component AppWindow inherits Window {
     in property <int> phone-index: -1;
     in property <string> phones-note;
     in property <[PairedPhone]> paired-phones;
+    in property <string> settings-note;
     in property <bool> wifi;
     in property <string> wifi-addr;
     in property <string> wifi-error;
@@ -714,7 +715,7 @@ export component AppWindow inherits Window {
     property <string> primary-label: root.pair-step == 2 ? "Done"
         : root.pairing ? "Cancel"
         : root.action-pending != "" ? root.action-pending : root.action-label;
-    property <string> wifi-hint: "Same WiFi as the phone, with Share over WiFi on.";
+    property <string> wifi-hint: "Same WiFi as the phone, or the phone's hotspot.";
     // The kite pauses once it is scrolled out of sight.
     out property <bool> show-kite: !root.settings-page
         && content.content-y + 62px + (root.pair-card ? 136px : 190px) > 0px;
@@ -849,8 +850,7 @@ export component AppWindow inherits Window {
                     text: root.blocker != "" ? root.blocker
                         : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
                     horizontal-alignment: center;
-                    wrap: root.overflow || root.blocker != "" || root.details != "" ? word-wrap : no-wrap;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
             }
 
@@ -1126,7 +1126,7 @@ export component AppWindow inherits Window {
                     }
                     Toggle {
                         text: "Kill switch";
-                        subtitle: "Block traffic if phone drops";
+                        subtitle: "Block traffic if the phone drops";
                         checked: root.kill-switch;
                         enabled: root.mode == 0 && !root.locked;
                         toggled(on) => { root.set-kill-switch(on); }
@@ -1139,12 +1139,13 @@ export component AppWindow inherits Window {
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
-                        text: "Allow paired phone to start connect";
-                        subtitle: "Only when plugged in by USB";
+                        text: "Let the phone connect by itself";
+                        subtitle: "Over USB, with a paired phone";
                         checked: root.allow-phone-connect;
                         toggled(on) => { root.set-allow-phone-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
+                    if root.settings-note != "": Note { text: root.settings-note; }
                     if root.paired-phones.length > 0: Heading { text: "Paired phones"; }
                     for phone in root.paired-phones: PhoneRow {
                         name: phone.name;
