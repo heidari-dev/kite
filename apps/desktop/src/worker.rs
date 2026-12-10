@@ -367,12 +367,15 @@ pub async fn run(
 ) {
     let mut w = Worker::new(socket);
     let mut shown = None;
+    let mut show = |view: &View| {
+        if shown.as_ref() != Some(view) {
+            publish(view.clone());
+            shown = Some(view.clone());
+        }
+    };
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
-        if shown.as_ref() != Some(&w.view) {
-            publish(w.view.clone());
-            shown = Some(w.view.clone());
-        }
+        show(&w.view);
         let wait = if visible.load(Ordering::Relaxed) {
             POLL_OPEN
         } else {
@@ -380,7 +383,16 @@ pub async fn run(
         };
         tokio::select! {
             cmd = cmds.recv() => match cmd {
-                Some(cmd) => w.command(cmd).await,
+                Some(cmd) => {
+                    let answers = (w.view.action_answers, w.view.setting_answers);
+                    w.command(cmd).await;
+                    // The answer shows now, not after the poll that follows. Connecting,
+                    // disconnecting and the switches answer in the daemon's status, which only
+                    // that poll reads; shown earlier, the old status would undo the click.
+                    if answers == (w.view.action_answers, w.view.setting_answers) {
+                        show(&w.view);
+                    }
+                }
                 None => return,
             },
             () = tokio::time::sleep(wait) => {}
@@ -501,8 +513,7 @@ impl Worker {
             }
             Cmd::RemovePeer { key } => {
                 self.ask(Request::RemovePeer { key }, COMMAND_WAIT).await;
-                // The list is asked for again at once.
-                self.slow_at = None;
+                self.read_peers().await;
             }
             Cmd::PairStart { transport } => {
                 #[cfg(not(windows))]
@@ -574,7 +585,10 @@ impl Worker {
                 if matches!(self.view.pair, Pair::Waiting { .. }) {
                     let r = self.ask(Request::Pair { code }, COMMAND_WAIT).await;
                     match r.and_then(|r| r.peers?.into_iter().next()) {
-                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        Some(key) => {
+                            self.view.pair = Pair::Done(key.chars().take(8).collect());
+                            self.read_peers().await;
+                        }
                         None => self.pair_failed("Pairing could not be completed. Start it again."),
                     }
                     self.slow_at = None;
@@ -590,7 +604,10 @@ impl Worker {
                     };
                     let r = self.ask(request, COMMAND_WAIT).await;
                     match r.and_then(|r| r.peers?.into_iter().next()) {
-                        Some(key) => self.view.pair = Pair::Done(key.chars().take(8).collect()),
+                        Some(key) => {
+                            self.view.pair = Pair::Done(key.chars().take(8).collect());
+                            self.read_peers().await;
+                        }
                         None => self.pair_failed("Pairing could not be completed. Start it again."),
                     }
                 }
@@ -787,6 +804,10 @@ impl Worker {
                 return;
             }
         }
+        self.read_peers().await;
+    }
+
+    async fn read_peers(&mut self) {
         if let Some(r) = self.ask(Request::Peers {}, POLL_WAIT).await {
             self.view.paired = r.peers.map_or(0, |p| p.len());
             self.view.paired_phones = r.paired_phones.unwrap_or_default();
@@ -891,6 +912,34 @@ mod tests {
         );
         assert_eq!(w.view.paired, 0);
         assert_eq!(w.view.icon(), Icon::Error);
+    }
+
+    #[tokio::test]
+    async fn removing_a_phone_reads_the_paired_list_at_once() {
+        let (path, asked) = daemon("remove", |req| match req {
+            Request::Peers {} => Response {
+                peers: Some(Vec::new()),
+                paired_phones: Some(Vec::new()),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let mut w = worker(path);
+        w.view.paired = 1;
+        w.command(Cmd::RemovePeer {
+            key: "ab".repeat(32),
+        })
+        .await;
+        assert_eq!(w.view.paired, 0);
+        // Only the two calls it needs: no phone list, no status.
+        let asked = asked.lock().unwrap();
+        assert!(
+            matches!(
+                asked.as_slice(),
+                [Request::RemovePeer { .. }, Request::Peers {}]
+            ),
+            "{asked:?}"
+        );
     }
 
     #[tokio::test]
