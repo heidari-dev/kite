@@ -230,7 +230,13 @@ impl Pairing {
     pub fn set_usb_foreground(&self, foreground: bool) {
         let mut state = self.lock();
         state.usb_foreground = foreground;
-        if !foreground && state.pending.as_ref().is_some_and(|p| p.display) {
+        // A code the user already matched only waits for Done on the computer; it still expires.
+        if !foreground
+            && state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.display && p.decision != Some(true))
+        {
             state.pending = None;
             self.answered.notify_waiters();
         }
@@ -339,6 +345,7 @@ impl Pairing {
             pairing: self,
             id,
             expires,
+            committed: false,
             paired: false,
         })
     }
@@ -350,12 +357,16 @@ impl std::fmt::Debug for Pairing {
     }
 }
 
-/// A pairing in progress. Dropping it without success counts as a failed attempt, so a
-/// computer that hangs up or times out costs a try like a wrong code does.
+/// A pairing in progress. Once the computer has sent its half of the code, dropping it without
+/// success counts as a failed attempt, so a computer that hangs up or times out costs a try like
+/// a wrong code does. Before that it has seen nothing to guess with, so hanging up is free (a
+/// paired computer the phone forgot, retrying a tunnel). A code the user matched on the phone
+/// costs nothing either: the guess was right, and only Done on the computer was missing.
 struct Slot<'a> {
     pairing: &'a Pairing,
     id: u64,
     expires: Instant,
+    committed: bool,
     paired: bool,
 }
 
@@ -444,8 +455,14 @@ impl Drop for Slot<'_> {
             return;
         }
         let mut state = self.pairing.lock();
+        let matched = self
+            .mine(&mut state)
+            .is_some_and(|p| p.display && p.decision == Some(true));
         if self.mine(&mut state).is_some() {
             state.pending = None;
+        }
+        if !self.committed || matched {
+            return;
         }
         state.failures += 1;
         if state.failures >= MAX_FAILURES {
@@ -543,6 +560,7 @@ where
     send(&mut s, &msg).await?;
     let mut theirs = [0u8; 32];
     step(STEP_TIMEOUT, s.read_exact(&mut theirs)).await?;
+    slot.committed = true;
     send(&mut s, &mine).await?;
     let code = code(&peer.hash, &theirs, &mine)?;
     if display {
@@ -1695,5 +1713,79 @@ mod tests {
         ] {
             assert!(parse_code(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_computer_that_hangs_up_before_its_half_of_the_code_costs_nothing() {
+        // Auto-connect from a computer the phone forgot, while pairing is open.
+        let (pairing, pk, ck) = (opened(), key(), key());
+        for _ in 0..=MAX_FAILURES {
+            let (io, task) = phone(&pairing, &pk);
+            let e = connect(io, &ck, &[pk.public().unwrap()]).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert!(task.await.unwrap().is_err());
+        }
+        assert_eq!(pairing.lock().failures, 0);
+        assert!(pairing.lock().locked_until.is_none());
+        let (io, task) = phone(&pairing, &pk);
+        let attempt = start(io, &ck).await.unwrap();
+        attempt.finish(&allow(&pairing).await).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_matched_code_survives_the_app_leaving_the_screen_and_costs_nothing() {
+        let pairing = Arc::new(Pairing::new(vec![]));
+        let (phone, computer) = (key(), key());
+        for done in [true, false] {
+            pairing.set_usb_foreground(true);
+            let (desktop, android) = duplex(4096);
+            let task = {
+                let (pairing, phone) = (pairing.clone(), phone.clone());
+                tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
+            };
+            let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+            let (_, code) = attempt.displayed_code().unwrap();
+            let (id, _, _) = pairing.usb_request().unwrap();
+            assert_eq!(pairing.answer_usb(id, Some(&code)), Some(true));
+            pairing.set_usb_foreground(false);
+            attempt
+                .phone_accepted(Instant::now() + CODE_LIFETIME)
+                .await
+                .unwrap();
+            if done {
+                attempt.confirm_display_with_io().await.unwrap();
+                assert!(task.await.unwrap().unwrap().is_none());
+                assert_eq!(pairing.peers(), vec![computer.public().unwrap()]);
+                pairing.lock().peers.clear();
+            } else {
+                // The person at the computer closes the window instead of clicking Done.
+                drop(attempt);
+                assert!(task.await.unwrap().is_err());
+            }
+            assert_eq!(pairing.lock().failures, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_the_screen_before_a_match_still_ends_the_attempt_and_costs_a_try() {
+        let pairing = Arc::new(Pairing::new(vec![]));
+        pairing.set_usb_foreground(true);
+        let (phone, computer) = (key(), key());
+        let (desktop, android) = duplex(4096);
+        let task = {
+            let (pairing, phone) = (pairing.clone(), phone.clone());
+            tokio::spawn(async move { accept_android_usb(android, &phone, &pairing).await })
+        };
+        let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+        assert!(pairing.usb_request().is_some());
+        pairing.set_usb_foreground(false);
+        assert!(pairing.usb_request().is_none());
+        assert!(attempt
+            .phone_accepted(Instant::now() + CODE_LIFETIME)
+            .await
+            .is_err());
+        assert!(task.await.unwrap().is_err());
+        assert_eq!(pairing.lock().failures, 1);
     }
 }
