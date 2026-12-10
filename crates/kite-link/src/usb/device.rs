@@ -22,6 +22,11 @@ const ADB: (u8, u8, u8) = (0xff, 0x42, 0x01);
 const USB_MEDIA: (u8, u8, u8) = (0x06, 0x01, 0x01);
 /// Bytes per USB transfer; a multiple of every max packet size.
 const TRANSFER: usize = 16 * 1024;
+/// Transfers kept queued on each endpoint. With one, the bus idles from each completion to the
+/// next submit, and WinUSB's RAW_IO (which nusb turns on for reads) expects several reads queued.
+/// Eight reads hold a whole 64 KiB ADB packet with its header; four writes hold its data.
+const READS: usize = 8;
+const WRITES: usize = 4;
 
 struct Phone {
     serial: String,
@@ -287,8 +292,14 @@ async fn open_nusb(phone: &Phone) -> io::Result<(Usb, (nusb::Device, nusb::Inter
         ));
     };
     let usb = Usb {
-        read: interface.endpoint::<Bulk, In>(ep_in)?.reader(TRANSFER),
-        write: interface.endpoint::<Bulk, Out>(ep_out)?.writer(TRANSFER),
+        read: interface
+            .endpoint::<Bulk, In>(ep_in)?
+            .reader(TRANSFER)
+            .with_num_transfers(READS),
+        write: interface
+            .endpoint::<Bulk, Out>(ep_out)?
+            .writer(TRANSFER)
+            .with_num_transfers(WRITES),
         ending: false,
     };
     Ok((usb, (device, interface)))
