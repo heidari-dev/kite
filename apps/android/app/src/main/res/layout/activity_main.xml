@@ -15,6 +15,7 @@
         android:id="@+id/home"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:defaultFocusHighlightEnabled="false"
         android:focusableInTouchMode="true"
         android:orientation="vertical">
 
@@ -319,6 +320,7 @@
         android:id="@+id/settings_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:defaultFocusHighlightEnabled="false"
         android:focusableInTouchMode="true"
         android:orientation="vertical"
         android:visibility="gone">
