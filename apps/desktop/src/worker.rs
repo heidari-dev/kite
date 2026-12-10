@@ -787,7 +787,8 @@ impl Worker {
             }
         };
         // A daemon that stopped answering is not asked twice more.
-        let waiting = self.view.devices.is_empty();
+        // A phone list the daemon cannot give is not a phone being plugged in.
+        let waiting = self.view.devices.is_empty() && self.view.devices_error.is_none();
         if self.view.unreachable.is_some()
             || (!waiting && self.slow_at.is_some_and(|t| t.elapsed() < SLOW))
         {
