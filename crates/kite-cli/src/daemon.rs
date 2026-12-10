@@ -52,8 +52,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
-/// How often "connect when the phone is plugged in" looks, and how long one look may take.
-const AUTO_POLL: Duration = Duration::from_secs(5);
+/// How often "connect when the phone is plugged in" looks, and how long one look may take. A look
+/// at the USB bus costs well under a millisecond of CPU.
+const AUTO_POLL: Duration = Duration::from_secs(2);
 
 pub struct Options {
     /// The Unix socket, or on Windows the named pipe (`\.\pipe\NAME`).
