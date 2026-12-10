@@ -14,7 +14,6 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Where adb servers listen by default.
@@ -31,7 +30,7 @@ const MAX_REPLY: usize = 16 * 1024;
 /// On Windows, when the phone's driver stops the direct way, through the adb that comes with
 /// Kite, which is started for the purpose, see [`crate::bundled`].
 pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Result<crate::Stream> {
-    let server = || TcpStream::connect(SERVER);
+    let server = || crate::connect_local(SERVER);
     match open_with(server, serial).await {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
             match crate::usb::open(serial, key_path).await {
@@ -75,7 +74,7 @@ async fn start_bundled() -> bool {
 /// The phones connected by USB as `(serial, adb state)`, from the adb server if one runs, else
 /// straight from the USB bus.
 pub async fn devices() -> io::Result<Vec<(String, String)>> {
-    match devices_with(|| TcpStream::connect(SERVER)).await {
+    match devices_with(|| crate::connect_local(SERVER)).await {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => crate::usb::devices().await,
         Ok(mut adb) => {
             if let Ok(native) = crate::usb::devices().await {

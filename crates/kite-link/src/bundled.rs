@@ -12,7 +12,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
@@ -75,7 +74,7 @@ pub async fn start() -> bool {
         return false;
     }
     let up = timeout(READY, async {
-        while TcpStream::connect(crate::adb::SERVER).await.is_err() {
+        while crate::connect_local(crate::adb::SERVER).await.is_err() {
             sleep(Duration::from_millis(250)).await;
         }
     })

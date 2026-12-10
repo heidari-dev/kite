@@ -44,7 +44,11 @@ type Mux = tokio::net::UnixStream;
 type Mux = tokio::net::TcpStream;
 
 async fn dial() -> io::Result<Mux> {
-    timeout(STEP, Mux::connect(SOCKET))
+    #[cfg(unix)]
+    let connect = Mux::connect(SOCKET);
+    #[cfg(windows)]
+    let connect = crate::connect_local(SOCKET);
+    timeout(STEP, connect)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "usbmuxd did not answer"))?
 }
