@@ -466,7 +466,9 @@ component ThemeHalf inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
+    // A mouse pick leaves the focus, and its frame, on Back.
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
                 root.clicked();
