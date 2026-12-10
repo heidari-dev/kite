@@ -22,6 +22,8 @@ pub const DEFAULT_SOCKET: &str = r"\\.\pipe\kite";
 pub const MAX_REQUEST: usize = 4096;
 /// Longest response line a client accepts.
 pub const MAX_RESPONSE: usize = 64 * 1024;
+/// Paired phones described in one `Peers` answer, so it stays well under `MAX_RESPONSE`.
+pub const MAX_LISTED: usize = 32;
 
 /// How to reach the phone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +284,18 @@ impl std::fmt::Debug for DisplayPairing {
     }
 }
 
+/// A phone paired with this computer, as the desktop lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedPhone {
+    /// The hex public key; `RemovePeer` takes it.
+    pub key: String,
+    /// The key as both screens show it, such as `8C1D 4E70 B2A9 5F36`.
+    pub fingerprint: String,
+    /// The USB serial the phone last answered on, while the daemon runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// The answer to one request. Only the field that belongs to the command is set. Unknown fields are
 /// ignored, so an older client keeps working with a newer daemon (requests stay strict).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +319,9 @@ pub struct Response {
     /// Hex public keys: `Peers`, and the phone just paired by `Pair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<Vec<String>>,
+    /// Set on `Peers`: at most `MAX_LISTED` of the same phones, with what the desktop shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_phones: Option<Vec<PairedPhone>>,
     /// This computer's key as the phone shows it, from `PairStart` and `PairDisplayStart`; the
     /// phone's key from `PairDisplayWait`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

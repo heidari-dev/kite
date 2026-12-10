@@ -34,7 +34,7 @@ use worker::{format_rate, Cmd, Discovery, Icon, Pair, ProbeResult, View};
 mod ui {
     slint::include_modules!();
 }
-use ui::{AppWindow, Kind, KiteFrame, Theme, Tray};
+use ui::{AppWindow, Kind, KiteFrame, PairedPhone, Theme, Tray};
 
 /// What the UI thread knows between events.
 struct State {
@@ -50,6 +50,7 @@ struct State {
     action_pending: Option<Action>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<SharedString>>,
+    paired_phones: Rc<VecModel<PairedPhone>>,
     kite: Kite,
     cloud_ms: f32,
     motion_reduced: bool,
@@ -277,6 +278,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let hidden = std::env::args().any(|a| a == "--hidden");
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
     let settings_path = Settings::path();
+    let paired_phones = Rc::new(VecModel::default());
     let phones = Rc::new(VecModel::default());
     let settings = settings_path
         .as_deref()
@@ -295,6 +297,7 @@ fn main() -> Result<(), slint::PlatformError> {
         found: None,
         action_pending: None,
         phones: phones.clone(),
+        paired_phones: paired_phones.clone(),
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
         motion_reduced: reduced,
@@ -314,6 +317,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .map_or_else(SharedString::default, |digit| digit.to_string().into())
     });
     ui.set_phones(ModelRc::from(phones));
+    ui.set_paired_phones(ModelRc::from(paired_phones));
     #[cfg(debug_assertions)]
     debug_preview(&ui);
     let tray = Tray::new()?;
@@ -653,6 +657,10 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     ui.on_set_allow_phone_connect(move |on| {
         let _ = c.send(Cmd::SetAllowPhoneConnect { on });
     });
+    let c = cmds.clone();
+    ui.on_remove_phone(move |key| {
+        let _ = c.send(Cmd::RemovePeer { key: key.into() });
+    });
 
     #[cfg(not(windows))]
     let (c, handle) = (cmds.clone(), ui.as_weak());
@@ -939,6 +947,18 @@ fn render(ui: &AppWindow, tray: &Tray) {
                 .collect(),
         );
         ui.set_phone_index(phone_index);
+        sync(
+            &s.paired_phones,
+            v.paired_phones
+                .iter()
+                .take(kite_ipc::MAX_LISTED)
+                .map(|p| PairedPhone {
+                    key: p.key.as_str().into(),
+                    name: present::phone_name(p.name.as_deref()).into(),
+                    fingerprint: p.fingerprint.as_str().into(),
+                })
+                .collect(),
+        );
         ui.set_phones_note(present::phones_note(v).into());
         let mode = running.and_then(|st| st.mode).unwrap_or(s.settings.mode);
         let kill_switch = running.map_or(s.settings.kill_switch, |st| st.kill_switch);

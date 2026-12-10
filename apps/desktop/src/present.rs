@@ -261,6 +261,11 @@ pub fn pair_ready(view: &View, link: Link) -> bool {
     view.can_pair() && link.ready() && view.paired == 0
 }
 
+/// A paired phone's name in Settings: its USB serial when the daemon knows it.
+pub fn phone_name(serial: Option<&str>) -> &str {
+    serial.filter(|s| !s.trim().is_empty()).unwrap_or("Phone")
+}
+
 pub fn uptime(seconds: u64) -> String {
     let hours = seconds / 3600;
     let minutes = seconds / 60 % 60;
@@ -534,6 +539,13 @@ mod tests {
         assert!(pair_ready(&idle, USB));
         assert!(!pair_ready(&idle, NO_PHONE));
         assert!(!pair_ready(&view(Some(State::Connected), None), USB));
+    }
+
+    #[test]
+    fn a_paired_phone_is_named_by_its_serial_or_phone() {
+        assert_eq!(phone_name(Some("Pixel-8")), "Pixel-8");
+        assert_eq!(phone_name(Some(" ")), "Phone");
+        assert_eq!(phone_name(None), "Phone");
     }
 
     #[test]

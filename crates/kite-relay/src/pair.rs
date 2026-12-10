@@ -674,19 +674,19 @@ where
     probe_on(io, &StaticKey::generate()?, &[]).await
 }
 
-/// Polls a pinned phone using this computer's stored key.
+/// Polls a pinned phone using this computer's stored key. Also says which pinned phone answered.
 pub async fn probe_with_key<T>(
     io: T,
     key: &StaticKey,
     phones: &[[u8; KEY_LEN]],
-) -> io::Result<PhoneAvailability>
+) -> io::Result<(PhoneAvailability, [u8; KEY_LEN])>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     if phones.is_empty() {
         return Err(denied("no pinned phone for discovery"));
     }
-    probe_on(io, key, phones).await
+    probe_peer(io, key, phones).await
 }
 
 async fn probe_on<T>(
@@ -697,17 +697,31 @@ async fn probe_on<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut s, _) = noise::connect_probe(io, key, phones).await?;
-    match status(&mut s).await? {
-        PROBE_READY => Ok(PhoneAvailability::Ready),
-        PROBE_PAIR_REQUESTED => Ok(PhoneAvailability::PairRequested),
-        PROBE_PAIRED if !phones.is_empty() => Ok(PhoneAvailability::Paired),
-        PROBE_CONNECT_REQUESTED if !phones.is_empty() => Ok(PhoneAvailability::ConnectRequested),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid discovery reply",
-        )),
-    }
+    probe_peer(io, key, phones).await.map(|(reply, _)| reply)
+}
+
+async fn probe_peer<T>(
+    io: T,
+    key: &StaticKey,
+    phones: &[[u8; KEY_LEN]],
+) -> io::Result<(PhoneAvailability, [u8; KEY_LEN])>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut s, peer) = noise::connect_probe(io, key, phones).await?;
+    let reply = match status(&mut s).await? {
+        PROBE_READY => PhoneAvailability::Ready,
+        PROBE_PAIR_REQUESTED => PhoneAvailability::PairRequested,
+        PROBE_PAIRED if !phones.is_empty() => PhoneAvailability::Paired,
+        PROBE_CONNECT_REQUESTED if !phones.is_empty() => PhoneAvailability::ConnectRequested,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid discovery reply",
+            ))
+        }
+    };
+    Ok((reply, peer.key))
 }
 
 /// Computer side of a pairing, waiting for the user to type the code the phone shows.
@@ -1279,6 +1293,22 @@ mod tests {
             accept_android_usb(android, &phone, &pairing),
         );
         assert_eq!(reply.unwrap(), PhoneAvailability::ConnectRequested);
+    }
+
+    #[tokio::test]
+    async fn a_probe_with_the_stored_key_names_the_phone_that_answered() {
+        let (phone, computer, other) = (key(), key(), key());
+        let pinned = [other.public().unwrap(), phone.public().unwrap()];
+        let pairing = Pairing::new(vec![computer.public().unwrap()]);
+        let (desktop, android) = duplex(4096);
+        let (reply, _) = tokio::join!(
+            probe_with_key(desktop, &computer, &pinned),
+            accept_android_usb(android, &phone, &pairing),
+        );
+        assert_eq!(
+            reply.unwrap(),
+            (PhoneAvailability::Paired, phone.public().unwrap())
+        );
     }
 
     #[tokio::test]
