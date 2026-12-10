@@ -6,7 +6,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 main=apps/android/app/src/main
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 -o "$main/jniLibs" \
+# The relay encrypts every byte on the phone's slower CPU; code built for speed moves about 25%
+# more per CPU second there, for about 95 KB more library. The desktop keeps the size profile.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 -o "$main/jniLibs" \
   build --release -p kite-ffi --lib
 # The release libraries are stripped, which removes the metadata uniffi reads, so the bindings come
 # from a debug build for this machine. The interface is the same on every target.

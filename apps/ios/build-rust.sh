@@ -9,7 +9,8 @@ ios=apps/ios
 # The app's deployment target, so the Rust objects do not ask for a newer iOS than the app.
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-  cargo rustc -q --release -p kite-ffi --lib --crate-type staticlib --target "$target"
+  # Built for speed, not size, as in apps/android/build-rust.sh.
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo rustc -q --release -p kite-ffi --lib --crate-type staticlib --target "$target"
 done
 # As in apps/android/build-rust.sh: the bindings come from a debug build for this machine, and the
 # generator is installed outside the workspace at the version of the uniffi library.

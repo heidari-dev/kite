@@ -418,4 +418,109 @@ mod tests {
         let mut buf = [0u8; 1];
         assert!(matches!(s.read(&mut buf).await, Ok(0) | Err(_)));
     }
+
+    /// Throughput of the whole pipeline on loopback, with no phone: client -> proxy -> yamux ->
+    /// Noise -> TCP (as adb forward) -> Noise -> relay -> SOCKS5 -> a local source or sink. The
+    /// relay and the targets each get their own thread, as the phone and the internet would.
+    /// `cargo test --release -p kite-cli bench_pipeline -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_pipeline() {
+        use kite_relay::noise::{self, StaticKey};
+        use std::time::Instant;
+
+        const TOTAL: usize = 512 << 20;
+        fn rt() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        }
+        fn thread<F: Future<Output = ()> + Send + 'static>(f: F) {
+            std::thread::spawn(move || rt().block_on(f));
+        }
+
+        // Targets: one sends TOTAL bytes per connection, the other reads to the end.
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread(async move {
+            let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send((source.local_addr().unwrap(), sink.local_addr().unwrap()))
+                .unwrap();
+            loop {
+                tokio::select! {
+                    Ok((mut s, _)) = source.accept() => { tokio::spawn(async move {
+                        let chunk = vec![7u8; 64 * 1024];
+                        let mut n = 0;
+                        while n < TOTAL {
+                            if s.write_all(&chunk).await.is_err() { return; }
+                            n += chunk.len();
+                        }
+                    }); }
+                    Ok((mut s, _)) = sink.accept() => { tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut s, &mut tokio::io::sink()).await;
+                    }); }
+                }
+            }
+        });
+        let (source, sink) = rx.recv().unwrap();
+
+        // The phone: Noise responder and relay on one thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread(async move {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(l.local_addr().unwrap()).unwrap();
+            let (s, _) = l.accept().await.unwrap();
+            s.set_nodelay(true).unwrap();
+            let key = StaticKey::generate().unwrap();
+            let (session, _) = noise::accept(s, &key).await.unwrap();
+            let cfg = kite_relay::Config {
+                allow_loopback: true,
+                ..kite_relay::Config::default()
+            };
+            let _ = kite_relay::serve(session, cfg).await;
+        });
+        let phone = rx.recv().unwrap();
+
+        rt().block_on(async move {
+            let s = TcpStream::connect(phone).await.unwrap();
+            s.set_nodelay(true).unwrap();
+            let key = StaticKey::generate().unwrap();
+            let (session, _) = noise::connect(s, &key, |_| true).await.unwrap();
+            let p = proxy(session).await;
+            for (name, conns) in [("1 connection", 1), ("4 connections", 4)] {
+                for down in [true, false] {
+                    let each = TOTAL / conns;
+                    let start = Instant::now();
+                    let mut set = JoinSet::new();
+                    for _ in 0..conns {
+                        let addr = p.addr;
+                        set.spawn(async move {
+                            let mut s = TcpStream::connect(addr).await.unwrap();
+                            assert_eq!(
+                                socks_connect(&mut s, if down { source } else { sink }).await,
+                                0
+                            );
+                            let mut buf = vec![0u8; 64 * 1024];
+                            let mut n = 0;
+                            while n < each {
+                                let k = buf.len().min(each - n);
+                                if down {
+                                    n += s.read(&mut buf[..k]).await.unwrap();
+                                } else {
+                                    s.write_all(&buf[..k]).await.unwrap();
+                                    n += k;
+                                }
+                            }
+                        });
+                    }
+                    while set.join_next().await.is_some() {}
+                    let secs = start.elapsed().as_secs_f64();
+                    let mbps = (each * conns) as f64 * 8.0 / secs / 1e6;
+                    let dir = if down { "down" } else { "up" };
+                    println!("{name:>14} {dir:>4}: {mbps:8.0} Mbit/s");
+                }
+            }
+        });
+    }
 }
