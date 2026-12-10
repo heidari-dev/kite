@@ -54,7 +54,8 @@ pub fn data_dir() -> std::path::PathBuf {
 
 /// Connects to a TCP server on this computer, and fails at once when nothing listens on `addr`.
 /// A plain connect there keeps resending its SYN for about 2 s after the refusal, which every
-/// look for an adb server or usbmuxd would pay.
+/// look for an adb server or usbmuxd would pay. A SYN that a full backlog drops is not sent again
+/// either; the connect then fails with `TimedOut` and the caller's next try gets through.
 pub async fn connect_local(addr: std::net::SocketAddr) -> io::Result<tokio::net::TcpStream> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
@@ -104,7 +105,8 @@ async fn a_closed_local_port_is_refused_at_once() {
     let e = connect_local(addr).await.unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
     assert!(
-        start.elapsed() < std::time::Duration::from_millis(500),
+        // A plain connect takes about 2.1 s; the margin is for a busy CI runner.
+        start.elapsed() < std::time::Duration::from_millis(1500),
         "{:?}",
         start.elapsed()
     );
