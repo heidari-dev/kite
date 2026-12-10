@@ -52,6 +52,67 @@ pub fn data_dir() -> std::path::PathBuf {
         .join("Kite")
 }
 
+/// Connects to a TCP server on this computer, and fails at once when nothing listens on `addr`.
+/// A plain connect there keeps resending its SYN for about 2 s after the refusal, which every
+/// look for an adb server or usbmuxd would pay.
+pub async fn connect_local(addr: std::net::SocketAddr) -> io::Result<tokio::net::TcpStream> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAIoctl, SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS,
+    };
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    let rto = TCP_INITIAL_RTO_PARAMETERS {
+        // 0xffff: keep the system's initial RTT.
+        Rtt: u16::MAX,
+        // mstcpip.h defines it as (UCHAR)-2; windows-sys gives it as a u16.
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0u32;
+    // SAFETY: the socket is open for the whole call; the input buffer is a live struct and its
+    // exact size is passed; there is no output buffer, no OVERLAPPED and no completion routine,
+    // so the call is synchronous and keeps no pointer.
+    // Before Windows 10 1903 the option is unknown and the call fails; the connect is then only
+    // slower to fail, so the result is not checked.
+    let _ = unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as SOCKET,
+            SIO_TCP_INITIAL_RTO,
+            (&rto as *const TCP_INITIAL_RTO_PARAMETERS).cast::<c_void>(),
+            std::mem::size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+            None,
+        )
+    };
+    socket.connect(addr).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_closed_local_port_is_refused_at_once() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let start = std::time::Instant::now();
+    let e = connect_local(addr).await.unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "{:?}",
+        start.elapsed()
+    );
+
+    let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connect_local(open.local_addr().unwrap()).await.unwrap();
+}
+
 /// A UTF-16 string with the terminating zero the system calls expect.
 fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
