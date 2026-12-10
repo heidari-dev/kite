@@ -13,8 +13,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Paint
 import android.net.Uri
 import android.os.BatteryManager
@@ -91,6 +93,8 @@ class MainActivity : Activity() {
     private var notice = 0
     private var actionId = 0
     private var usbPlugged = false
+    /** The configuration the views were built with; see [onConfigurationChanged]. */
+    private lateinit var built: Configuration
 
     // Throughput, from the byte counters of the last two looks; bytes per second.
     private var lastAt = 0L
@@ -119,6 +123,7 @@ class MainActivity : Activity() {
         // the pairing card, because screencap shows a secure window black.
         screenshots = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             intent.getBooleanExtra("screenshots", false)
+        built = Configuration(resources.configuration)
         setContentView(R.layout.activity_main)
         home = findViewById(R.id.home)
         settings = findViewById(R.id.settings_view)
@@ -221,6 +226,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * A theme switch or a new font or display size would recreate the activity and end a code entry,
+     * so the manifest keeps the activity; it rebuilds itself here once no code entry is on screen.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        restyleWhenIdle()
+    }
+
+    private fun restyleWhenIdle() {
+        val look = ActivityInfo.CONFIG_UI_MODE or ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY
+        if (built.diff(resources.configuration) and look != 0 && resumed && card.visibility != View.VISIBLE) {
+            recreate()
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("settings", settings.visibility == View.VISIBLE)
@@ -240,6 +261,7 @@ class MainActivity : Activity() {
         usbPlugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB
         clearSecureAfterDraw()
         handler.post(refresh)
+        restyleWhenIdle()
     }
 
     override fun onPause() {
@@ -594,6 +616,8 @@ class MainActivity : Activity() {
         if (card.visibility == View.VISIBLE) return
         // The code is on screen: keep it out of screenshots, screen sharing and the recents preview.
         if (!screenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // The user reads the code off the computer and clicks Done there; a screen timeout must not end it.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         card.visibility = View.VISIBLE
         if (ValueAnimator.areAnimatorsEnabled()) {
             card.alpha = 0f
@@ -614,7 +638,11 @@ class MainActivity : Activity() {
         card.animate().cancel()
         card.alpha = 1f
         card.visibility = View.GONE
-        if (!keepSecure) clearSecureAfterDraw()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!keepSecure) {
+            clearSecureAfterDraw()
+            handler.post(::restyleWhenIdle)
+        }
     }
 
     private fun clearSecureAfterDraw() {
