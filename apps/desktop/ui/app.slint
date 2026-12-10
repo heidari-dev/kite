@@ -452,9 +452,16 @@ component ThemeHalf inherits Rectangle {
     in property <bool> on;
     /// The icon in a 24-unit box, drawn at 18 px.
     in property <string> commands;
+    /// The left end of the pill.
+    in property <bool> first;
     callback clicked();
 
     width: 44px;
+    // The software renderer does not clip to a rounded parent, so the outer corners curve here.
+    border-top-left-radius: root.first ? self.height / 2 : 0px;
+    border-bottom-left-radius: root.first ? self.height / 2 : 0px;
+    border-top-right-radius: root.first ? 0px : self.height / 2;
+    border-bottom-right-radius: root.first ? 0px : self.height / 2;
     background: root.on ? Theme.primary.with-alpha(0.14) : ta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
     accessible-role: AccessibleRole.radio-button;
     accessible-label: root.label;
@@ -490,6 +497,10 @@ component ThemeHalf inherits Rectangle {
         accessible-role: AccessibleRole.none;
     }
     if fs.has-focus: Rectangle {
+        border-top-left-radius: root.border-top-left-radius;
+        border-bottom-left-radius: root.border-bottom-left-radius;
+        border-top-right-radius: root.border-top-right-radius;
+        border-bottom-right-radius: root.border-bottom-right-radius;
         border-width: 2px;
         border-color: Theme.focus;
     }
@@ -504,9 +515,9 @@ component ThemeSwitch inherits Rectangle {
     border-radius: 18px;
     border-width: 1.5px;
     border-color: Theme.line;
-    clip: true;
     HorizontalLayout {
         ThemeHalf {
+            first: true;
             label: "Light";
             on: !Theme.dark;
             commands: "M16,12 A4,4 0 1 1 8,12 A4,4 0 1 1 16,12 Z M12,2 L12,4 M12,20 L12,22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M2,12 L4,12 M20,12 L22,12 M4.9,19.1 L6.3,17.7 M17.7,6.3 L19.1,4.9";
@@ -990,14 +1001,6 @@ export component AppWindow inherits Window {
                     text: "Phone fingerprint " + root.pair-phone-fingerprint;
                     horizontal-alignment: center;
                 }
-                Btn {
-                    text: "Done";
-                    primary: true;
-                    description: "My phone says Code accepted";
-                    enabled: !root.pair-canceling && !root.pair-pending;
-                    clicked => { root.pair-confirm(); }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
             }
             if !root.settings-page && root.pair-step == 1: PairForm {
                 fingerprint: root.fingerprint;
@@ -1059,6 +1062,16 @@ export component AppWindow inherits Window {
                 }
             }
             if !root.settings-page: Rectangle { vertical-stretch: 1; }
+            // Before the Cancel row, so the keyboard reaches Done first.
+            if !root.settings-page && root.pair-phone-fingerprint != "": Btn {
+                min-height: 48px;
+                text: "Done";
+                primary: true;
+                description: "My phone says Code accepted";
+                enabled: !root.pair-canceling && !root.pair-pending;
+                clicked => { root.pair-confirm(); }
+                revealed(y, h) => { root.reveal(y, h); }
+            }
             if !root.settings-page && root.blocker == "": HorizontalLayout {
                 spacing: 8px;
                 Btn {
