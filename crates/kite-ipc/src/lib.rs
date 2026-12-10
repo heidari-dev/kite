@@ -5,6 +5,8 @@
 //! [`MAX_REQUEST`] bytes, parsed strictly (unknown commands and unknown fields are refused) and
 //! its values are checked by [`Request::parse`] before anything acts on them.
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::SocketAddr;
