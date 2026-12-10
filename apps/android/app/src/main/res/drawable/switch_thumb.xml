@@ -1,33 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Off: a disc in the line colour. On: a disc in the colour of the text on the accent. Twice its
-     28dp width is the track's 56dp, so a switch is as wide on as off and every one ends on the same edge. -->
+<!-- Off: a disc in the line colour. On: a disc in the colour of the text on the accent. A 28 by 32dp
+     box with the disc in its middle: twice its width is the track's 56dp, so a switch is as wide on as
+     off and every one ends on the same edge. A layer list, not an inset: Switch moves the track by an
+     inset drawable's optical insets, differently on and off. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_checked="true">
-        <inset
-            android:insetBottom="6dp"
-            android:insetLeft="4dp"
-            android:insetRight="4dp"
-            android:insetTop="6dp">
-            <shape android:shape="oval">
-                <solid android:color="@color/kite_on_button" />
-                <size
-                    android:width="20dp"
-                    android:height="20dp" />
-            </shape>
-        </inset>
+        <layer-list>
+            <item
+                android:width="28dp"
+                android:height="32dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+            <item
+                android:width="20dp"
+                android:height="20dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="@color/kite_on_button" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
     <item>
-        <inset
-            android:insetBottom="6dp"
-            android:insetLeft="4dp"
-            android:insetRight="4dp"
-            android:insetTop="6dp">
-            <shape android:shape="oval">
-                <solid android:color="@color/kite_line" />
-                <size
-                    android:width="20dp"
-                    android:height="20dp" />
-            </shape>
-        </inset>
+        <layer-list>
+            <item
+                android:width="28dp"
+                android:height="32dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+            <item
+                android:width="20dp"
+                android:height="20dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="@color/kite_line" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
 </selector>
