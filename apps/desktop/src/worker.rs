@@ -340,7 +340,8 @@ impl Meter {
 pub fn format_rate(bytes_per_sec: u64) -> String {
     let mut value = bytes_per_sec.saturating_mul(8) as f64 / 1000.0;
     let mut unit = 0;
-    while value >= 1000.0 && unit < 2 {
+    // 999.5 and up would round to "1000" in this unit.
+    while value >= 999.5 && unit < 2 {
         value /= 1000.0;
         unit += 1;
     }
@@ -407,6 +408,7 @@ mod rate_tests {
             (0, "0 kbps"),
             (950, "7.6 kbps"),
             (124_000, "992 kbps"),
+            (124_950, "1.0 Mbps"),
             (125_000, "1.0 Mbps"),
             (2_400_000, "19 Mbps"),
             (35_000_000, "280 Mbps"),
