@@ -222,6 +222,7 @@ where
         // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
+    crate::flows::limit(&mut args);
 
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);

@@ -2973,6 +2973,7 @@ dependencies = [
  "kite-link",
  "kite-relay",
  "kite-win",
+ "log",
  "netlink-packet-route",
  "nlink",
  "rtnetlink",

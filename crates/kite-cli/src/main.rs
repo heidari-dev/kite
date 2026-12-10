@@ -15,6 +15,8 @@ mod auto;
 mod client;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod daemon;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod flows;
 mod proxy;
 #[cfg(target_os = "linux")]
 mod route;

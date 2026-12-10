@@ -160,6 +160,7 @@ where
         // IPv6 target the phone cannot reach would look connected and then fail, with no fallback.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
+    crate::flows::limit(&mut args);
 
     let token = CancellationToken::new();
     let (proxied, tunneled, (), ()) = tokio::join!(

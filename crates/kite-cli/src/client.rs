@@ -202,6 +202,12 @@ pub async fn status(socket: &Path) -> io::Result<()> {
         println!("kill switch: on");
     }
     println!("streams: {} of {}", stats.streams, stats.max_streams);
+    if stats.refused_flows > 0 {
+        println!(
+            "flow limit reached: {} new connections refused",
+            stats.refused_flows
+        );
+    }
     println!("reconnects: {}", stats.reconnects);
     println!("uptime: {}s", stats.uptime_secs);
     if let Some(error) = s.error {

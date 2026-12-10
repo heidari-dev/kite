@@ -24,6 +24,8 @@ yamux = "0.14"
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 tokio = { version = "1.53", features = ["fs", "process", "rt-multi-thread"] }
 tun = { version = "0.8.14", features = ["async"] }
+# Already in the tree through tun2proxy; catches its warning for a refused flow.
+log = "0.4"
 tun2proxy = { version = "0.8.7", default-features = false, features = ["udpgw"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
