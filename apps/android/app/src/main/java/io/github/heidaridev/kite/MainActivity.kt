@@ -1046,12 +1046,14 @@ class MainActivity : Activity() {
         if (keys.size == listed.size && keys.zip(listed).all { (a, b) -> a.contentEquals(b) }) return
         listed = keys
         computers.removeAllViews()
-        for (key in keys) {
-            val name = fingerprint(key) ?: "?"
+        keys.forEachIndexed { index, key ->
+            val print = fingerprint(key) ?: "?"
+            val name = if (keys.size == 1) getString(R.string.computer_name) else getString(R.string.computer_numbered, index + 1)
             val row = layoutInflater.inflate(R.layout.item_computer, computers, false)
             row.findViewById<TextView>(R.id.name).text = name
+            row.findViewById<TextView>(R.id.fingerprint).text = print
             row.findViewById<Button>(R.id.remove).apply {
-                contentDescription = getString(R.string.remove_computer, name)
+                contentDescription = getString(R.string.remove_computer, "$name, $print")
                 filterTouchesWhenObscured = true
                 setOnClickListener { confirmRemove(key, name) }
             }

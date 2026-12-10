@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A paired computer: its fingerprint, the name the desktop app and `kite pair` show, and remove. -->
+<!-- A paired computer: a numbered name, its fingerprint (as the desktop app and `kite pair` show it), and remove. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -10,14 +10,30 @@
     android:orientation="horizontal"
     android:paddingStart="14dp">
 
-    <TextView
-        android:id="@+id/name"
+    <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:fontFamily="monospace"
-        android:textColor="@color/kite_text"
-        android:textSize="15sp" />
+        android:orientation="vertical"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:id="@+id/name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@color/kite_text"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/fingerprint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:fontFamily="monospace"
+            android:textColor="@color/kite_text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <Button
         android:id="@+id/remove"

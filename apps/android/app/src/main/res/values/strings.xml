@@ -65,8 +65,11 @@
 
     <string name="computers">Computers</string>
     <string name="add_another">Add another computer</string>
+    <!-- The desktop sends no name, so paired computers are numbered; the fingerprint goes under it. -->
+    <string name="computer_name">Computer</string>
+    <string name="computer_numbered">Computer %1$d</string>
     <string name="remove">Remove</string>
-    <string name="remove_computer">Remove computer %1$s</string>
+    <string name="remove_computer">Remove %1$s</string>
     <string name="remove_title">Remove %1$s?</string>
     <string name="remove_message">It must be paired again before it can use this phone\'s connection.</string>
 
