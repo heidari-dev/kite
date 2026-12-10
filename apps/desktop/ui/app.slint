@@ -446,6 +446,81 @@ component PhoneRow inherits Rectangle {
     }
 }
 
+/// One half of the theme switch: a radio button drawn as an icon.
+component ThemeHalf inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    /// The icon in a 24-unit box, drawn at 18 px.
+    in property <string> commands;
+    callback clicked();
+
+    width: 44px;
+    background: root.on ? Theme.primary.with-alpha(0.14) : ta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    // A mouse pick leaves the focus, and its frame, on Back.
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Path {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.on ? Theme.text : Theme.muted;
+        stroke-width: 1.8 * 18px / 24;
+        commands: root.commands;
+        accessible-role: AccessibleRole.none;
+    }
+    if fs.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.focus;
+    }
+}
+
+/// Light or dark, at the top of Settings. Until the user picks, the system decides.
+component ThemeSwitch inherits Rectangle {
+    callback picked(bool);
+
+    width: 88px;
+    height: 36px;
+    border-radius: 18px;
+    border-width: 1.5px;
+    border-color: Theme.line;
+    clip: true;
+    HorizontalLayout {
+        ThemeHalf {
+            label: "Light";
+            on: !Theme.dark;
+            commands: "M16,12 A4,4 0 1 1 8,12 A4,4 0 1 1 16,12 Z M12,2 L12,4 M12,20 L12,22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M2,12 L4,12 M20,12 L22,12 M4.9,19.1 L6.3,17.7 M17.7,6.3 L19.1,4.9";
+            clicked => { root.picked(false); }
+        }
+        ThemeHalf {
+            label: "Dark";
+            on: Theme.dark;
+            commands: "M20,14.5 A8,8 0 1 1 9.5,4 A6.5,6.5 0 0 0 20,14.5 Z";
+            clicked => { root.picked(true); }
+        }
+    }
+}
+
 component Cloud inherits Path {
     viewbox-width: 128;
     viewbox-height: 36;
@@ -692,6 +767,7 @@ export component AppWindow inherits Window {
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
     callback remove-phone(string);
+    callback set-dark(bool);
     callback pair-start();
     callback dismiss-recovery();
     pure callback pair-code-valid(string) -> bool;
@@ -1009,9 +1085,9 @@ export component AppWindow inherits Window {
             }
 
             if root.settings-page: HorizontalLayout {
-                alignment: start;
                 spacing: 12px;
                 Btn {
+                    horizontal-stretch: 0;
                     text: "← Back";
                     accessible-description: root.show-details ? "Back to settings" : "Back to the connection page";
                     quiet: true;
@@ -1026,11 +1102,19 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
+                    horizontal-stretch: 0;
                     text: "Settings";
                     color: Theme.text;
                     font-size: 23px * Theme.text-scale;
                     font-weight: 700;
                     vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    ThemeSwitch {
+                        picked(dark) => { root.set-dark(dark); }
+                    }
                 }
             }
 

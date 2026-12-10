@@ -1,4 +1,5 @@
-//! What the app remembers per user: the mode, the kill switch and how to reach the phone, in
+//! What the app remembers per user: the mode, the kill switch, how to reach the phone and the
+//! theme, in
 //! `kite/desktop.json` in the user's config directory. The file is only a convenience: a missing or
 //! damaged one gives the defaults, and nothing in it is used for anything but those choices.
 
@@ -24,6 +25,15 @@ pub struct Settings {
     pub wifi: bool,
     /// The phone's `HOST` or `HOST:PORT`; empty finds it with mDNS. Always passes [`clean_addr`].
     pub wifi_addr: String,
+    /// The user's pick in Settings; `None` follows the system until they pick one.
+    pub theme: Option<ThemePick>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePick {
+    Light,
+    Dark,
 }
 
 impl Default for Settings {
@@ -33,6 +43,7 @@ impl Default for Settings {
             kill_switch: false,
             wifi: false,
             wifi_addr: String::new(),
+            theme: None,
         }
     }
 }
@@ -150,6 +161,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_the_theme_switch_follows_the_system() {
+        let d = dir("theme");
+        let path = d.join("kite").join("desktop.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"mode":"tun","kill_switch":true,"wifi":false,"wifi_addr":""}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert!(s.kill_switch);
+        assert_eq!(s.theme, None);
+        std::fs::write(&path, r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(Settings::load(&path).theme, Some(ThemePick::Light));
+        // Only Light and Dark: anything else is not one of ours.
+        std::fs::write(&path, r#"{"theme":"auto","kill_switch":true}"#).unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+    }
+
+    #[test]
     fn remembers_what_was_saved() {
         let d = dir("save");
         let path = d.join("kite").join("desktop.json");
@@ -158,6 +189,7 @@ mod tests {
             kill_switch: true,
             wifi: true,
             wifi_addr: "192.168.1.20:47810".into(),
+            theme: Some(ThemePick::Dark),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

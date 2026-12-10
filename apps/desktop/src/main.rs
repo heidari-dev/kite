@@ -18,7 +18,7 @@ mod worker;
 use kite::Kite;
 use kite_ipc::{Mode, State as Tunnel, Transport};
 use present::{Action, Link};
-use settings::Settings;
+use settings::{Settings, ThemePick};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -325,6 +325,9 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.set_phones(ModelRc::from(phones));
     ui.set_paired_phones(ModelRc::from(paired_phones));
+    if let Some(pick) = with_state(|s| s.settings.theme) {
+        apply_theme(&ui, pick);
+    }
     #[cfg(debug_assertions)]
     debug_preview(&ui);
     let tray = Tray::new()?;
@@ -683,6 +686,21 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
+    let handle = ui.as_weak();
+    ui.on_set_dark(move |dark| {
+        let pick = if dark {
+            ThemePick::Dark
+        } else {
+            ThemePick::Light
+        };
+        with_state(|s| {
+            s.settings.theme = Some(pick);
+            remember(s);
+        });
+        if let Some(ui) = handle.upgrade() {
+            apply_theme(&ui, pick);
+        }
+    });
     let c = cmds.clone();
     ui.on_remove_phone(move |key| {
         let _ = c.send(Cmd::RemovePeer { key: key.into() });
@@ -725,6 +743,15 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             }
         });
     }
+}
+
+/// The Windows caption follows through `caption-theme-changed`.
+fn apply_theme(ui: &AppWindow, pick: ThemePick) {
+    use slint::language::ColorScheme;
+    ui.global::<ui::Palette>().set_color_scheme(match pick {
+        ThemePick::Light => ColorScheme::Light,
+        ThemePick::Dark => ColorScheme::Dark,
+    });
 }
 
 fn valid_pair_code(code: &str) -> bool {
