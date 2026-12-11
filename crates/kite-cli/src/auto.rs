@@ -6,6 +6,7 @@
 //! and the rule for when to repeat it.
 
 use kite_ipc::Mode;
+use std::time::Duration;
 
 /// The last USB connection that came up, which auto-connect repeats.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,12 +81,16 @@ pub fn pick(
     (on && !busy && !*held).then(|| phone.clone())
 }
 
+/// How often the daemon looks for a plugged-in phone. A look at the USB bus costs well under a
+/// millisecond of CPU.
+pub const POLL: Duration = Duration::from_secs(2);
+
 /// Tries in a row before auto-connect gives up until the phone is plugged in again: about a
 /// minute and a half with the pauses of [`Retry`].
 pub const MAX_TRIES: u32 = 6;
 
-/// The pause between tries, in polls. A phone that is only charging is not dialled every 5 s, and
-/// not for ever: on Windows and macOS each try runs the TUN cleanup first.
+/// The pause between tries, in polls. A phone that is only charging is not dialled at every poll,
+/// and not for ever: on Windows and macOS each try runs the TUN cleanup first.
 #[derive(Default)]
 pub struct Retry {
     tries: u32,
@@ -103,8 +108,9 @@ impl Retry {
     /// A try is being made. True when it is the last one.
     pub fn tried(&mut self) -> bool {
         self.tries += 1;
-        // 5 s after the first try, then 10, 15 and at most 20 s.
-        self.skip = self.tries.min(3);
+        // 10 s from the first try to the second, then 15 and at most 20 s, whatever the poll.
+        let gap = 5 * u64::from(self.tries.min(3) + 1);
+        self.skip = u32::try_from(gap.div_ceil(POLL.as_secs()).saturating_sub(1)).unwrap_or(0);
         self.tries >= MAX_TRIES
     }
 
@@ -149,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn pauses_grow_to_three_polls() {
+    fn pauses_grow_to_twenty_seconds() {
         let mut retry = Retry::default();
         let mut pauses = Vec::new();
         for _ in 0..MAX_TRIES {
@@ -160,7 +166,8 @@ mod tests {
             }
             pauses.push(n);
         }
-        assert_eq!(pauses, [1, 2, 3, 3, 3, 3]);
+        // In polls of 2 s: 10, 16, then 20 s from one try to the next.
+        assert_eq!(pauses, [4, 7, 9, 9, 9, 9]);
     }
 
     fn last(serial: Option<&str>) -> Last {

@@ -52,8 +52,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
-/// How often "connect when the phone is plugged in" looks, and how long one look may take.
-const AUTO_POLL: Duration = Duration::from_secs(5);
+/// How long one look for plugged-in phones may take; an adb server that has just started can be
+/// slow. Looks start every [`auto::POLL`] and a slow one skips the next.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Options {
     /// The Unix socket, or on Windows the named pipe (`\.\pipe\NAME`).
@@ -91,7 +92,7 @@ pub async fn run_with(
     let poll = tokio::spawn({
         let daemon = daemon.clone();
         async move {
-            let mut tick = tokio::time::interval(AUTO_POLL);
+            let mut tick = tokio::time::interval(auto::POLL);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
@@ -584,7 +585,7 @@ impl Daemon {
         let Ok(Some(last)) = self.store.last_usb() else {
             return;
         };
-        let Ok(Ok(found)) = timeout(AUTO_POLL, kite_link::devices()).await else {
+        let Ok(Ok(found)) = timeout(LOOK_TIMEOUT, kite_link::devices()).await else {
             return;
         };
         // adb's `device`, and `iPhone` from kite-link: not `unauthorized` or `offline`.
@@ -681,7 +682,10 @@ impl Daemon {
                 return None;
             }
         }
-        let found = timeout(AUTO_POLL, kite_link::devices()).await.ok()?.ok()?;
+        let found = timeout(LOOK_TIMEOUT, kite_link::devices())
+            .await
+            .ok()?
+            .ok()?;
         let plugged: Vec<String> = found
             .into_iter()
             .filter(|(_, state)| state == "device")

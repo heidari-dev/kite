@@ -13,7 +13,8 @@ use tokio::sync::watch;
 /// Time between polls while the window is open, and while only the tray is.
 const POLL_OPEN: Duration = Duration::from_secs(1);
 const POLL_TRAY: Duration = Duration::from_secs(3);
-/// Phones and paired phones change rarely; they are asked for this often while the window is open.
+/// Phones and paired phones change rarely; they are asked for this often while the window is open
+/// and a phone is listed. With none listed one is being plugged in, so they are asked every poll.
 const SLOW: Duration = Duration::from_secs(3);
 /// The daemon answers a poll at once; a command may take long (pairing dials the phone).
 const POLL_WAIT: Duration = Duration::from_secs(5);
@@ -867,7 +868,11 @@ impl Worker {
             }
         };
         // A daemon that stopped answering is not asked twice more.
-        if self.view.unreachable.is_some() || self.slow_at.is_some_and(|t| t.elapsed() < SLOW) {
+        // A phone list the daemon cannot give is not a phone being plugged in.
+        let waiting = self.view.devices.is_empty() && self.view.devices_error.is_none();
+        if self.view.unreachable.is_some()
+            || (!waiting && self.slow_at.is_some_and(|t| t.elapsed() < SLOW))
+        {
             return;
         }
         self.slow_at = Some(Instant::now());
@@ -1021,6 +1026,43 @@ mod tests {
             ),
             "{asked:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn phones_are_asked_every_poll_until_one_is_plugged_in() {
+        let plugged = Arc::new(AtomicBool::new(false));
+        let phone = plugged.clone();
+        let (path, asked) = daemon("plug", move |req| match req {
+            Request::Devices {} => Response {
+                devices: Some(if phone.load(Ordering::Relaxed) {
+                    vec![Device {
+                        serial: "R5CT".into(),
+                        state: "device".into(),
+                    }]
+                } else {
+                    Vec::new()
+                }),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let lists = || {
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| matches!(r, Request::Devices {}))
+                .count()
+        };
+        let mut w = worker(path);
+        w.poll(true).await;
+        w.poll(true).await;
+        assert_eq!(lists(), 2, "no phone yet: asked every poll");
+        plugged.store(true, Ordering::Relaxed);
+        w.poll(true).await;
+        assert_eq!(w.view.devices.len(), 1);
+        w.poll(true).await;
+        assert_eq!(lists(), 3, "a phone is listed: asked every few seconds");
     }
 
     #[tokio::test]
