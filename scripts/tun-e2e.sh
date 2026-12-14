@@ -104,20 +104,24 @@ host, port = sys.argv[1].rsplit(":", 1)
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind((host, int(port)))
 while True:
-    data, peer = s.recvfrom(2048)
+    data, peer = s.recvfrom(65535)
     s.sendto(data, peer)
 PY
 pids+=($!)
+# Sends a datagram of $1 bytes (8 by default) and waits for it to come back unchanged. Above 1472
+# bytes the pc sends IP fragments and the reply comes back as fragments too, as with the IKEv2
+# messages that carry certificates.
 udp_echo() {
-  pc python3 - "$UDP_ECHO" <<'PY'
+  pc python3 - "$UDP_ECHO" "${1:-8}" <<'PY'
 import socket, sys
 host, port = sys.argv[1].rsplit(":", 1)
+data = bytes(i % 251 for i in range(int(sys.argv[2])))
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(5)
 for _ in range(3):
-    s.sendto(b"kite udp", (host, int(port)))
+    s.sendto(data, (host, int(port)))
     try:
-        if s.recvfrom(64)[0] == b"kite udp":
+        if s.recvfrom(65535)[0] == data:
             sys.exit(0)
     except socket.timeout:
         pass
@@ -125,7 +129,7 @@ sys.exit(1)
 PY
 }
 sleep 0.5
-udp_echo || fail "no direct UDP path out of the pc"
+udp_echo 9000 || fail "no direct UDP path out of the pc"
 
 # Leak counters. pc: everything that leaves except the relay connection, logged to the kernel log.
 # phone: everything it forwards for the pc, and what its own sockets send.
@@ -212,6 +216,9 @@ check_leaks DNS
 
 echo "== UDP through the tunnel"
 udp_echo || fail "UDP echo through the tunnel"
+for size in 3000 9000; do
+  udp_echo "$size" || fail "a $size-byte UDP datagram through the tunnel"
+done
 check_leaks UDP
 
 echo "== the relay carried it"
