@@ -2,6 +2,7 @@
 //! tun2proxy turns the TUN device's packets into connections to the local proxy from proxy mode.
 
 use crate::route;
+use kite_link::ipfrag::{Device, STACK_MTU};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -172,7 +173,7 @@ where
             r
         },
         async {
-            let r = tun2proxy::run(device, MTU, args, token.clone()).await;
+            let r = tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
             token.cancel();
             r
         },

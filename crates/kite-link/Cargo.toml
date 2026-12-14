@@ -10,6 +10,8 @@ rust-version.workspace = true
 
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
+# Already in the tree through tun2proxy; puts IP fragments together for the TUN stack.
+etherparse = "0.21"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 if-addrs = "0.15.0"
 socket2 = { version = "0.6", features = ["all"] }
