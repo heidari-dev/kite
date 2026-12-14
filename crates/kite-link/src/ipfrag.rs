@@ -25,6 +25,8 @@ pub const STACK_MTU: u16 = u16::MAX;
 const MAX_PENDING: usize = 8;
 /// A datagram whose fragments do not all arrive within this is dropped.
 const MAX_AGE: Duration = Duration::from_secs(5);
+/// Fragments taken in one read before it yields, so a flood cannot hold the stack's task.
+const MAX_HELD_PER_READ: usize = 64;
 const IPV6_HEADER: usize = 40;
 const FRAGMENT_HEADER: usize = 8;
 
@@ -268,7 +270,7 @@ impl<D: AsyncRead + Unpin> AsyncRead for Device<D> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
-        loop {
+        for _ in 0..MAX_HELD_PER_READ {
             let start = buf.filled().len();
             ready!(Pin::new(&mut this.inner).poll_read(cx, buf))?;
             let packet = &buf.filled()[start..];
@@ -287,6 +289,9 @@ impl<D: AsyncRead + Unpin> AsyncRead for Device<D> {
                 }
             }
         }
+        // A run of fragments gives the stack's other work a turn before reading on.
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
 
@@ -461,6 +466,17 @@ mod tests {
         dev.write_all(&udp4(10)).await.unwrap();
         assert_eq!(dev.inner.0.len(), parts.len() + 1);
         assert!(dev.inner.0.iter().all(|p| p.len() <= 1500));
+    }
+
+    #[test]
+    fn a_run_of_fragments_yields() {
+        let held = (0..100).map(|id| fragment(&udp4(3000), 1500, id).unwrap().remove(0));
+        let mut dev = Device::new(Reads(held.collect()), 1500);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut mem = vec![0; 2000];
+        let mut buf = ReadBuf::new(&mut mem);
+        assert!(Pin::new(&mut dev).poll_read(&mut cx, &mut buf).is_pending());
+        assert_eq!(dev.inner.0.len(), 100 - MAX_HELD_PER_READ);
     }
 
     /// An adapter that yields each packet in its own read.
