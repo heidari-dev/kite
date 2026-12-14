@@ -4,7 +4,8 @@ use kite_link::ipfrag::{fragment, Reassembler};
 use std::time::Instant;
 
 // Packets from the adapter, each led by a 2-byte length; every one is also split as if written.
-libfuzzer_sys::fuzz_target!(|mut data: &[u8]| {
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    let mut data = data;
     let mut r = Reassembler::default();
     let now = Instant::now();
     while let [hi, lo, rest @ ..] = data {
