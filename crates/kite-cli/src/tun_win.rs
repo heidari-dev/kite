@@ -38,6 +38,7 @@
 //! Every filter Kite adds only blocks or softly permits, so a second VPN's kill switch keeps
 //! blocking whatever it blocks, whether Kite runs or not.
 
+use kite_link::ipfrag::{Device, STACK_MTU};
 use kite_win::firewall;
 use kite_win::route::{self, Route};
 use std::future::Future;
@@ -264,7 +265,8 @@ where
                 r
             },
             async {
-                let r = tun2proxy::run(device, MTU, args, token.clone()).await;
+                let r =
+                    tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
                 token.cancel();
                 r
             },

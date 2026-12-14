@@ -5,6 +5,7 @@
 pub mod adb;
 #[cfg(windows)]
 mod bundled;
+pub mod ipfrag;
 pub mod mdns;
 pub mod usb;
 pub mod usbmux;

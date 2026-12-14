@@ -35,3 +35,10 @@ path = "fuzz_targets/usbmux_plist.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ip_fragments"
+path = "fuzz_targets/ip_fragments.rs"
+test = false
+doc = false
+bench = false
