@@ -469,6 +469,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_past_64_kib_drops_the_datagram() {
+        let mut h = Ipv4Header::new(16, 64, IpNumber::UDP, [10, 0, 0, 1], [10, 0, 0, 2]).unwrap();
+        h.more_fragments = true;
+        h.fragment_offset = IpFragOffset::try_new(8191).unwrap();
+        h.header_checksum = h.calc_header_checksum();
+        let mut p = Vec::new();
+        h.write(&mut p).unwrap();
+        p.extend_from_slice(&[0; 16]);
+        let mut r = Reassembler::default();
+        assert_eq!(r.push(&p, Instant::now()), Reassembly::Held);
+        assert!(r.pending.is_empty());
+    }
+
+    #[test]
     fn a_run_of_fragments_yields() {
         let held = (0..100).map(|id| fragment(&udp4(3000), 1500, id).unwrap().remove(0));
         let mut dev = Device::new(Reads(held.collect()), 1500);
