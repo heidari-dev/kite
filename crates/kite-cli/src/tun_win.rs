@@ -46,6 +46,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
@@ -63,8 +64,8 @@ const METRIC: u16 = 3;
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 /// DNS queries go here, as DNS over TCP through the relay.
 const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
-/// The adapter's identity, fixed so Windows keeps one network profile for it across runs.
-const GUID: u128 = 0x6b69_7465_0000_4000_8000_0a11_2233_4455;
+/// A hint under the TUN lock. Windows assigns the LUID only after creating the adapter.
+static LAST_LUID: AtomicU64 = AtomicU64::new(0);
 /// The comment of the catch-all DNS rule that versions up to 0.1.0-rc.2 added.
 const RULE: &str = "kite";
 /// What `undo` needs to know: the host route for the relay.
@@ -136,7 +137,7 @@ where
     // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
-    let device = create()?;
+    let device = create(&LAST_LUID, open_device)?;
     serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
@@ -195,8 +196,36 @@ fn dll() -> io::Result<PathBuf> {
     }
 }
 
-/// The Wintun adapter. It is created already holding its address and DNS server.
-fn create() -> io::Result<tun::AsyncDevice> {
+// Reusing a GUID on a different LUID can leave Windows reporting NoTraffic after a successful
+// Internet probe. NET_LUID stores the type and index above 24 reserved bits.
+fn adapter_guid(luid: u64) -> u128 {
+    0x6b69_7465_0000_4000_8000_0000_0000_0000 | u128::from(luid >> 24)
+}
+
+#[derive(Clone, Copy)]
+struct Interface {
+    luid: u64,
+    guid: u128,
+}
+
+fn create<T>(
+    last: &AtomicU64,
+    mut open: impl FnMut(u128) -> io::Result<(T, u64)>,
+) -> io::Result<(T, Interface)> {
+    let guess = adapter_guid(last.load(Ordering::Relaxed));
+    let (device, luid) = open(guess)?;
+    let wanted = adapter_guid(luid);
+    if guess == wanted {
+        return Ok((device, Interface { luid, guid: guess }));
+    }
+    // Retry once before installing routes or DNS. Another VPN may claim the slot in between.
+    drop(device);
+    let (device, luid) = open(wanted)?;
+    last.store(luid, Ordering::Relaxed);
+    Ok((device, Interface { luid, guid: wanted }))
+}
+
+fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
     let dll = dll()?;
     let mut cfg = tun::Configuration::default();
     cfg.tun_name(NAME)
@@ -208,13 +237,22 @@ fn create() -> io::Result<tun::AsyncDevice> {
     // No DNS server yet: it is set after the DNS guard is up.
     cfg.platform_config(|p| {
         p.wintun_file(dll.as_os_str());
-        p.device_guid(GUID);
+        p.device_guid(guid);
     });
-    tun::create_as_async(&cfg).map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))
+    let device = tun::create_as_async(&cfg)
+        .map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))?;
+    let index =
+        u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
+    let luid = route::luid_of_index(index)?;
+    // tun can open an existing adapter by name instead of creating one with the requested GUID.
+    if route::luid_of_guid(guid)? != luid {
+        return Err(io::Error::other("unexpected Wintun adapter identity"));
+    }
+    Ok((device, luid))
 }
 
 async fn serve<F, Fut>(
-    device: tun::AsyncDevice,
+    (device, interface): (tun::AsyncDevice, Interface),
     flows: Connector,
     relay: Option<IpAddr>,
     kill_switch: bool,
@@ -225,13 +263,10 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
-    let index =
-        u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
-    let luid = route::luid_of_index(index)?;
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {
-        r = setup(luid, relay, kill_switch) => {
+        r = setup(interface, relay, kill_switch) => {
             if let Err(e) = r {
                 // A failed start, not a lost tunnel: it restores as usual.
                 let _ = undo(true).await;
@@ -285,7 +320,7 @@ where
             },
             async {
                 tokio::select! {
-                    () = follow_dns(luid) => {}
+                    () = follow_dns(interface) => {}
                     () = token.cancelled() => {}
                 }
             },
@@ -343,7 +378,11 @@ fn legacy_routes(luid: u64) -> impl Iterator<Item = Route> {
     })
 }
 
-async fn setup(luid: u64, relay: Option<IpAddr>, kill_switch: bool) -> io::Result<()> {
+async fn setup(
+    Interface { luid, guid }: Interface,
+    relay: Option<IpAddr>,
+    kill_switch: bool,
+) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
         firewall::engage(luid, relay, false)?;
@@ -397,7 +436,7 @@ async fn setup(luid: u64, relay: Option<IpAddr>, kill_switch: bool) -> io::Resul
             )));
         }
     }
-    route::set_dns(GUID, &DNS.to_string())
+    route::set_dns(guid, &DNS.to_string())
 }
 
 /// Whether the interface is a network card; one that went away is not.
@@ -445,7 +484,7 @@ impl Carrier {
 /// of its own carries the default route, so that names go to that VPN's servers, not around it; a
 /// dial-up VPN's DNS passes the DNS guard while it carries the default route. A failure to look
 /// leaves the settings as they are, and is said once.
-async fn follow_dns(luid: u64) {
+async fn follow_dns(Interface { luid, guid }: Interface) {
     let mut now = Carrier::Tunnel;
     let mut said = false;
     loop {
@@ -469,7 +508,7 @@ async fn follow_dns(luid: u64) {
                     } else {
                         String::new()
                     };
-                    r = route::set_dns(GUID, &servers);
+                    r = route::set_dns(guid, &servers);
                 }
                 if r.is_ok() {
                     now = next;
@@ -636,6 +675,55 @@ async fn powershell(script: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnects_reuse_the_profile_until_windows_moves_the_adapter() {
+        let last = AtomicU64::new(0);
+        let a = 0x0035_0080_0400_0000;
+        let b = 0x0035_0080_0300_0000;
+        let mut requests = Vec::new();
+        let mut connect = |luid| {
+            let (_, interface) = create(&last, |guid| {
+                requests.push(guid);
+                Ok(((), luid))
+            })
+            .unwrap();
+            assert_eq!(interface.luid, luid);
+            assert_eq!(interface.guid, adapter_guid(luid));
+        };
+        connect(a);
+        connect(a);
+        connect(b);
+        connect(b);
+        let (ga, gb) = (adapter_guid(a), adapter_guid(b));
+        assert_ne!(ga, gb);
+        assert_eq!(requests, [adapter_guid(0), ga, ga, ga, gb, gb]);
+    }
+
+    #[test]
+    fn a_race_keeps_dns_on_the_verified_adapter_without_a_third_open() {
+        let last = AtomicU64::new(0);
+        let mut slots = [1 << 24, 2 << 24].into_iter();
+        let (device, interface) = create(&last, |guid| Ok((guid, slots.next().unwrap()))).unwrap();
+        assert_eq!(interface.guid, device);
+        assert_eq!(device, adapter_guid(1 << 24));
+        assert_eq!(interface.luid, 2 << 24);
+        assert_eq!(last.load(Ordering::Relaxed), interface.luid);
+    }
+
+    #[test]
+    fn a_failed_reopen_does_not_cache_an_unverified_profile() {
+        let last = AtomicU64::new(0);
+        let result = create(&last, |guid| {
+            if guid == adapter_guid(0) {
+                Ok(((), 1 << 24))
+            } else {
+                Err(io::Error::other("adapter unavailable"))
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(last.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn the_state_survives_a_round_trip() {

@@ -12,14 +12,14 @@ use windows_sys::Win32::Foundation::{
     ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceAliasToLuid, ConvertInterfaceIndexToLuid, CreateIpForwardEntry2,
-    CreateIpNetEntry2, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
-    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpForwardEntry,
-    InitializeIpInterfaceEntry, SetInterfaceDnsSettings, SetIpInterfaceEntry,
-    DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER,
-    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
-    GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
-    MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
+    ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
+    CreateIpForwardEntry2, CreateIpNetEntry2, DeleteIpForwardEntry2, DeleteIpNetEntry2,
+    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry,
+    InitializeIpForwardEntry, InitializeIpInterfaceEntry, SetInterfaceDnsSettings,
+    SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
+    DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
+    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::Networking::WinSock::{
@@ -214,6 +214,15 @@ pub fn set_dns(guid: u128, servers: &str) -> io::Result<()> {
     check(unsafe { SetInterfaceDnsSettings(windows_sys::core::GUID::from_u128(guid), &settings) })
 }
 
+pub fn luid_of_guid(guid: u128) -> io::Result<u64> {
+    let guid = windows_sys::core::GUID::from_u128(guid);
+    let mut luid = NET_LUID_LH { Value: 0 };
+    // SAFETY: both values live through the call, which writes the LUID on success.
+    check(unsafe { ConvertInterfaceGuidToLuid(&guid, &mut luid) })?;
+    // SAFETY: the Value field covers all 64 bits of the initialized union.
+    Ok(unsafe { luid.Value })
+}
+
 /// The LUID of the interface with index `index`.
 pub fn luid_of_index(index: u32) -> io::Result<u64> {
     let mut luid = NET_LUID_LH { Value: 0 };
@@ -336,6 +345,7 @@ mod tests {
     #[test]
     fn an_interface_that_is_not_there_is_none() {
         assert_eq!(luid_of_alias("kite-no-such-interface").unwrap(), None);
+        assert!(luid_of_guid(0).is_err());
     }
 
     #[test]
