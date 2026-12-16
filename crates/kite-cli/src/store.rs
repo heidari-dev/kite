@@ -292,7 +292,7 @@ fn open_private(path: &Path) -> io::Result<fs::File> {
 /// the old file or the new one.
 // shortcut: two kite processes changing the phone list at once can lose one change; add a lock
 // file if pairing ever runs from more than one process.
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = write_temp(path, data)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);

@@ -8,7 +8,8 @@
 //! all of it back:
 //!
 //! - The adapter `kite0` (198.18.0.1/30, interface metric 3, DNS 1.1.1.1). It goes away with the
-//!   process, or stays without routes until `restore`.
+//!   process, or stays without routes until `restore`. Its LUID is kept in `adapter.luid`, for the
+//!   GUID of the next one.
 //! - Default routes on that adapter, `0.0.0.0/0` through 198.18.0.2 (an address in its /30, so a
 //!   VPN that copies the default gateway gets one) and `::/0`, metric 0. With the interface metric of
 //!   3 they win over every network card (automatic metrics start at 5) and lose to a second VPN that
@@ -42,11 +43,10 @@ use kite_link::ipfrag::{Device, STACK_MTU};
 use kite_win::firewall;
 use kite_win::route::{self, Route};
 use std::future::Future;
-use std::io;
+use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
@@ -64,8 +64,11 @@ const METRIC: u16 = 3;
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 /// DNS queries go here, as DNS over TCP through the relay.
 const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
-/// A hint under the TUN lock. Windows assigns the LUID only after creating the adapter.
-static LAST_LUID: AtomicU64 = AtomicU64::new(0);
+/// The LUID the adapter had last time, for the next one's GUID. Only a hint: Windows assigns the LUID
+/// when it creates the adapter. It stays after `undo`, and is used under the TUN lock.
+const LUID: &str = "adapter.luid";
+/// How often the adapter is created again because it got another LUID than its GUID was made for.
+const REOPENS: usize = 2;
 /// The comment of the catch-all DNS rule that versions up to 0.1.0-rc.2 added.
 const RULE: &str = "kite";
 /// What `undo` needs to know: the host route for the relay.
@@ -137,7 +140,17 @@ where
     // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
-    let device = create(&LAST_LUID, open_device)?;
+    let dir = dir()?;
+    let last = last_luid(&dir);
+    let device = create(last, open_device)?;
+    if device.1.luid != last {
+        // Without it the next start only creates the adapter once more.
+        if let Err(e) =
+            crate::store::write_private(&dir.join(LUID), device.1.luid.to_string().as_bytes())
+        {
+            eprintln!("kite: {NAME} is not remembered: {e}");
+        }
+    }
     serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
@@ -208,21 +221,46 @@ struct Interface {
     guid: u128,
 }
 
+/// The LUID in the file [`LUID`], or 0 if there is none that a Wintun adapter could have.
+fn last_luid(dir: &Path) -> u64 {
+    let mut text = String::new();
+    let read =
+        std::fs::File::open(dir.join(LUID)).and_then(|f| f.take(21).read_to_string(&mut text));
+    if read.is_err() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return 0;
+    }
+    // Type 53 (proprietary virtual) in the top 16 bits, and nothing in the 24 reserved ones.
+    let luid = text.parse().unwrap_or(0);
+    if luid >> 48 == 53 && luid & 0xff_ffff == 0 {
+        luid
+    } else {
+        0
+    }
+}
+
+/// Opens the adapter with the GUID for the LUID it gets, `last` being the first guess. A GUID that no
+/// longer fits is tried again before any route or DNS setting, at most [`REOPENS`] times: another
+/// program may take the slot in between.
 fn create<T>(
-    last: &AtomicU64,
+    last: u64,
     mut open: impl FnMut(u128) -> io::Result<(T, u64)>,
 ) -> io::Result<(T, Interface)> {
-    let guess = adapter_guid(last.load(Ordering::Relaxed));
-    let (device, luid) = open(guess)?;
-    let wanted = adapter_guid(luid);
-    if guess == wanted {
-        return Ok((device, Interface { luid, guid: guess }));
+    let mut guid = adapter_guid(last);
+    let mut reopens = 0;
+    loop {
+        let (device, luid) = open(guid)?;
+        let wanted = adapter_guid(luid);
+        if guid != wanted && reopens < REOPENS {
+            drop(device);
+            guid = wanted;
+            reopens += 1;
+            continue;
+        }
+        if guid != wanted {
+            eprintln!("kite: {NAME} keeps moving; Windows may show it without Internet until the next connection");
+        }
+        return Ok((device, Interface { luid, guid }));
     }
-    // Retry once before installing routes or DNS. Another VPN may claim the slot in between.
-    drop(device);
-    let (device, luid) = open(wanted)?;
-    last.store(luid, Ordering::Relaxed);
-    Ok((device, Interface { luid, guid: wanted }))
 }
 
 fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
@@ -676,53 +714,109 @@ async fn powershell(script: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reconnects_reuse_the_profile_until_windows_moves_the_adapter() {
-        let last = AtomicU64::new(0);
-        let a = 0x0035_0080_0400_0000;
-        let b = 0x0035_0080_0300_0000;
-        let mut requests = Vec::new();
-        let mut connect = |luid| {
-            let (_, interface) = create(&last, |guid| {
-                requests.push(guid);
-                Ok(((), luid))
-            })
-            .unwrap();
-            assert_eq!(interface.luid, luid);
-            assert_eq!(interface.guid, adapter_guid(luid));
-        };
-        connect(a);
-        connect(a);
-        connect(b);
-        connect(b);
-        let (ga, gb) = (adapter_guid(a), adapter_guid(b));
-        assert_ne!(ga, gb);
-        assert_eq!(requests, [adapter_guid(0), ga, ga, ga, gb, gb]);
-    }
+    const A: u64 = 0x0035_0080_0400_0000;
+    const B: u64 = 0x0035_0080_0300_0000;
+    const C: u64 = 0x0035_0080_0200_0000;
 
-    #[test]
-    fn a_race_keeps_dns_on_the_verified_adapter_without_a_third_open() {
-        let last = AtomicU64::new(0);
-        let mut slots = [1 << 24, 2 << 24].into_iter();
-        let (device, interface) = create(&last, |guid| Ok((guid, slots.next().unwrap()))).unwrap();
+    /// Creates the adapter while Windows hands out `slots`; the GUIDs asked for, and the result.
+    fn created(last: u64, slots: &[u64]) -> (Vec<u128>, Interface) {
+        let mut asked = Vec::new();
+        let mut slots = slots.iter();
+        let (device, interface) = create(last, |guid| {
+            asked.push(guid);
+            Ok((guid, *slots.next().expect("one open too many")))
+        })
+        .unwrap();
+        assert!(slots.next().is_none());
+        // DNS goes to the adapter that is open.
         assert_eq!(interface.guid, device);
-        assert_eq!(device, adapter_guid(1 << 24));
-        assert_eq!(interface.luid, 2 << 24);
-        assert_eq!(last.load(Ordering::Relaxed), interface.luid);
+        (asked, interface)
     }
 
     #[test]
-    fn a_failed_reopen_does_not_cache_an_unverified_profile() {
-        let last = AtomicU64::new(0);
-        let result = create(&last, |guid| {
-            if guid == adapter_guid(0) {
-                Ok(((), 1 << 24))
+    fn the_guid_follows_the_slot_the_adapter_gets() {
+        let (none, a, b, c) = (
+            adapter_guid(0),
+            adapter_guid(A),
+            adapter_guid(B),
+            adapter_guid(C),
+        );
+        assert!(none != a && a != b && b != c);
+        for (last, slots, guids) in [
+            // The first start, and one where the slot was remembered.
+            (0, &[A, A][..], &[none, a][..]),
+            (A, &[A], &[a]),
+            // The slot moved once, and twice.
+            (A, &[B, B], &[a, b]),
+            (A, &[B, C, C], &[a, b, c]),
+        ] {
+            let (asked, interface) = created(last, slots);
+            assert_eq!(asked, guids);
+            assert_eq!(interface.luid, *slots.last().unwrap());
+            assert_eq!(interface.guid, adapter_guid(interface.luid));
+        }
+    }
+
+    #[test]
+    fn an_adapter_that_keeps_moving_is_used_as_it_is() {
+        let (asked, interface) = created(A, &[B, C, A]);
+        assert_eq!(asked.len(), 1 + REOPENS);
+        assert_eq!((interface.luid, interface.guid), (A, adapter_guid(C)));
+    }
+
+    #[test]
+    fn a_failed_reopen_is_an_error() {
+        let mut opens = 0;
+        let result = create(0, |_| {
+            opens += 1;
+            if opens == 1 {
+                Ok(((), A))
             } else {
                 Err(io::Error::other("adapter unavailable"))
             }
         });
         assert!(result.is_err());
-        assert_eq!(last.load(Ordering::Relaxed), 0);
+        assert_eq!(opens, 2);
+    }
+
+    #[test]
+    fn only_a_wintun_luid_is_taken_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("kite-luid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(LUID);
+        assert_eq!(last_luid(&dir), 0, "no file");
+        crate::store::write_private(&file, A.to_string().as_bytes()).unwrap();
+        assert_eq!(last_luid(&dir), A, "kept across a restart");
+        crate::store::write_private(&file, B.to_string().as_bytes()).unwrap();
+        assert_eq!(last_luid(&dir), B, "replaced");
+        let wifi = (71u64 << 48).to_string();
+        let reserved = (A | 1).to_string();
+        let huge = "9".repeat(1 << 20);
+        let padded = format!("{A}\n");
+        let signed = format!("+{A}");
+        for bad in [
+            "",
+            "0",
+            "1",
+            "x",
+            " ",
+            "99999999999999999999",
+            "-1",
+            &wifi,
+            &reserved,
+            &huge,
+            &padded,
+            &signed,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(last_luid(&dir), 0, "{:.30}", bad);
+        }
+        std::fs::write(&file, [0xff; 8]).unwrap();
+        assert_eq!(last_luid(&dir), 0, "not text");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(last_luid(&dir), 0, "a directory");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

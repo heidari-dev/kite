@@ -307,8 +307,10 @@ What it changes on the system, and nothing else:
   router's `.lan` name) stop resolving while the tunnel is up. While a second VPN with its own DNS
   servers carries the default route, `kite0` offers no DNS server, so names go to that VPN; a
   dial-up VPN (IKEv2) gets its DNS through the guard while it carries the default route.
-- `tun.lock` and `tunnel.state` in `%ProgramData%\Kite`: the first keeps two kites from setting up
-  at once, the second remembers the relay's host route.
+- `tun.lock`, `tunnel.state` and `adapter.luid` in `%ProgramData%\Kite`: the first keeps two kites
+  from setting up at once, the second remembers the relay's host route, the third the number Windows
+  gave `kite0` last time, so the adapter comes back as the same network. It stays until Kite is
+  uninstalled.
 
 How it is undone: a normal stop (Ctrl+C, `kite disconnect`, the link lost, an error) removes the
 routes, the DNS guard and the state file. If kite was killed, the adapter goes away with the process
