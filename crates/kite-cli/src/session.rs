@@ -10,13 +10,12 @@
 //! again with backoff until it answers or the user disconnects. Nothing reaches the network
 //! meanwhile, because everything that enters the tunnel ends at a proxy with no tunnel behind it.
 
-use crate::proxy::Bytes;
+use crate::proxy::{Bytes, Flow, Source};
 use crate::store::Store;
 use crate::{dial, proxy, Transport, Tunnel};
 use kite_ipc::State;
 use kite_relay::noise::{StaticKey, KEY_LEN};
 use kite_relay::pair;
-use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -24,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 /// First wait before dialling again after a lost link, doubled up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
@@ -240,7 +239,9 @@ pub struct Started {
     first: Tunnel,
     /// Where `first` reached the relay, for TUN mode to keep that traffic out of the tunnel.
     relay: Option<SocketAddr>,
-    listener: TcpListener,
+    source: Source,
+    /// TUN mode's way into `source`.
+    flows: Option<mpsc::Sender<Flow>>,
     kill_switch: bool,
 }
 
@@ -264,13 +265,13 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
     // A phone removed while this ran must not come back with the list above.
     let now = store.phones()?;
     shared.phones.list().retain(|k| now.contains(k));
-    // TUN mode feeds tun2proxy through a proxy on a free port.
-    let listen = if p.tun {
-        SocketAddr::from(([127, 0, 0, 1], 0))
+    // TUN mode takes its flows in memory and opens no port.
+    let (source, flows) = if p.tun {
+        let (tx, rx) = mpsc::channel(1);
+        (Source::Flows(rx), Some(tx))
     } else {
-        p.listen
+        (Source::Port(TcpListener::bind(p.listen).await?), None)
     };
-    let listener = TcpListener::bind(listen).await?;
     let link = Link {
         // Once, before the tunnel exists, so the first dial does not wait on a lookup twice.
         transport: Mutex::new(crate::resolve(&p.transport).await?),
@@ -285,7 +286,8 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
         link,
         first,
         relay,
-        listener,
+        source,
+        flows,
         kill_switch: p.kill_switch,
     })
 }
@@ -293,10 +295,9 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
 impl Started {
     /// What is being shared, for the user.
     pub fn mode(&self) -> io::Result<String> {
-        Ok(if self.link.tun {
-            "all traffic through the tunnel".to_string()
-        } else {
-            format!("SOCKS5 proxy on {}", self.listener.local_addr()?)
+        Ok(match &self.source {
+            Source::Port(listener) => format!("SOCKS5 proxy on {}", listener.local_addr()?),
+            Source::Flows(_) => "all traffic through the tunnel".to_string(),
         })
     }
 
@@ -310,21 +311,21 @@ impl Started {
             link,
             first,
             relay,
-            listener,
+            mut source,
+            flows,
             kill_switch,
         } = self;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if link.tun {
-            let addr = listener.local_addr()?;
+        if let Some(flows) = flows {
             return crate::tun::run(
-                addr,
+                crate::flows::connector(flows),
                 relay,
                 kill_switch,
                 |token| {
                     keep(
                         &link,
                         first,
-                        &listener,
+                        &mut source,
                         shared,
                         kill_switch,
                         token.cancelled_owned(),
@@ -334,16 +335,16 @@ impl Started {
             )
             .await;
         }
-        keep(&link, first, &listener, shared, kill_switch, shutdown).await
+        keep(&link, first, &mut source, shared, kill_switch, shutdown).await
     }
 }
 
-/// Serves `listener` through `first`, and with `reconnect` through a new tunnel each time the
+/// Serves `source` through `first`, and with `reconnect` through a new tunnel each time the
 /// link is lost, until `shutdown` completes.
 async fn keep(
     link: &Link,
     first: Tunnel,
-    listener: &TcpListener,
+    source: &mut Source,
     shared: &Shared,
     reconnect: bool,
     shutdown: impl Future<Output = ()>,
@@ -358,7 +359,7 @@ async fn keep(
         };
         let run = proxy::run(
             tunnel,
-            listener,
+            source,
             shared.active.clone(),
             shared.bytes.clone(),
             shutdown.as_mut(),
@@ -382,12 +383,12 @@ async fn keep(
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                never = refuse(listener) => match never {},
+                never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                never = refuse(listener) => match never {},
+                never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,
                     Err(e) => shared.set(State::Reconnecting, Some(e.to_string())),
@@ -396,15 +397,5 @@ async fn keep(
             delay = (delay * 2).min(MAX_BACKOFF);
         };
         shared.live().reconnects += 1;
-    }
-}
-
-/// Closes local connections as they come, so programs fail at once while nothing carries them.
-async fn refuse(listener: &TcpListener) -> Infallible {
-    loop {
-        match listener.accept().await {
-            Ok((local, _)) => drop(local),
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
     }
 }

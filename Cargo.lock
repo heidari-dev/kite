@@ -2961,6 +2961,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kite-cli"
 version = "0.1.0-rc.2"
 dependencies = [
+ "etherparse",
  "futures-util",
  "kite-ipc",
  "kite-link",
@@ -5757,8 +5758,6 @@ dependencies = [
 [[package]]
 name = "tun2proxy"
 version = "0.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62fe12ec15b4555ef3068d1082e5fab7d366bd65ba59127990cb917ed5a1f2e0"
 dependencies = [
  "android_logger",
  "async-trait",
@@ -5779,7 +5778,6 @@ dependencies = [
  "nix 0.31.3",
  "percent-encoding",
  "serde",
- "serde_json",
  "shlex 2.0.1",
  "socks5-impl",
  "thiserror 2.0.21",

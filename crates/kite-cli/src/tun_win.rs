@@ -1,6 +1,6 @@
 //! TUN mode on Windows: every connection and DNS query of this computer goes through the relay.
-//! A Wintun adapter feeds tun2proxy, which turns its packets into connections to the local proxy
-//! from proxy mode, as on Linux.
+//! A Wintun adapter feeds tun2proxy, which turns its packets into streams to the proxy,
+//! as on Linux.
 //!
 //! The adapter is set up the way a network card with the best metric would be, so that a second VPN
 //! started on top of it treats it as the computer's way out and sends its own connection to its
@@ -48,7 +48,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tun::AbstractDevice;
-use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
+use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
 pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
@@ -114,13 +114,13 @@ pub async fn allow(relay: Option<SocketAddr>, discovery: bool) -> io::Result<()>
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
-/// that reaches the proxy at `proxy` through a tunnel to the relay, until the token it is given is
+/// that comes out of `flows` through a tunnel to the relay, until the token it is given is
 /// cancelled. `relay` is the address that tunnel connects to, so it can stay out of the tunnel.
 ///
 /// With `kill_switch`, everything but the tunnel is blocked, and stays so when this ends for any
 /// reason but `shutdown`, until `restore`.
 pub async fn run<F, Fut>(
-    proxy: SocketAddr,
+    flows: Connector,
     relay: Option<SocketAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -137,7 +137,7 @@ where
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
     let device = create()?;
-    serve(device, proxy, relay, kill_switch, serve_link, shutdown).await
+    serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
@@ -215,7 +215,7 @@ fn create() -> io::Result<tun::AsyncDevice> {
 
 async fn serve<F, Fut>(
     device: tun::AsyncDevice,
-    proxy: SocketAddr,
+    flows: Connector,
     relay: Option<IpAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -243,10 +243,8 @@ where
     // Set when the user ends the tunnel; any other end leaves the kill switch's block up.
     let stopped = std::cell::Cell::new(false);
 
-    let proxy_url = format!("socks5://{proxy}");
     let mut args = Args::default();
-    args.proxy(ProxyParameters::try_from(proxy_url.as_str()).map_err(io::Error::other)?)
-        .dns(ArgDns::OverTcp)
+    args.dns(ArgDns::OverTcp)
         .dns_addr(DNS)
         .udpgw_server(UDPGW)
         // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
@@ -254,7 +252,7 @@ where
         .ipv6_enabled(false);
     // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
     args.tcp_mss = Some(MTU - 40);
-    crate::flows::limit(&mut args);
+    crate::flows::limit(&mut args)?;
 
     let token = CancellationToken::new();
     let work = async {
@@ -265,8 +263,14 @@ where
                 r
             },
             async {
-                let r =
-                    tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
+                let r = tun2proxy::run_with(
+                    Device::new(device, MTU),
+                    STACK_MTU,
+                    args,
+                    Some(flows),
+                    token.clone(),
+                )
+                .await;
                 token.cancel();
                 r
             },

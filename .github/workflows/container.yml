@@ -8,6 +8,7 @@ on:
     tags: ["v*"]
     paths:
       - "crates/**"
+      - "vendor/**"
       - Cargo.toml
       - Cargo.lock
       - packaging/container/**
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "vendor/**"
       - Cargo.toml
       - Cargo.lock
       - packaging/container/**

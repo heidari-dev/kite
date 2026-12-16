@@ -8,9 +8,9 @@ address. Plain USB tethering is forwarded in the kernel and skips the VPN, which
 
 ```
  computer                                                       phone
- apps -> TUN (Linux tun / macOS utun / Wintun)
-      -> local SOCKS5 + UDP gateway on 127.0.0.1
-      -> each local TCP connection = one yamux stream
+ apps -> TUN (Linux tun / macOS utun / Wintun) -> tun2proxy, in memory
+      or the SOCKS5 port on 127.0.0.1 (proxy mode)
+      -> each flow or local connection = one yamux stream
       -> Noise-encrypted session
       -> one byte stream: ADB local socket | usbmux TCP (iPhone) | TCP over WiFi
                                                                 -> Noise -> yamux accept
@@ -27,8 +27,8 @@ address. Plain USB tethering is forwarded in the kernel and skips the VPN, which
 
 ## UDP
 
-tun2proxy's udpgw client does not dial the gateway directly. It opens a TCP connection through the
-same SOCKS5 proxy as everything else and sends a CONNECT for the gateway address it was given. So the
+tun2proxy's udpgw client does not dial the gateway directly. It opens a stream through the same
+SOCKS5 proxy as everything else and sends a CONNECT for the gateway address it was given. So the
 phone needs no second protocol on a yamux stream: its SOCKS5 handler treats a CONNECT to the reserved
 address `192.0.2.1:7300` as "speak udpgw on this stream" and serves it in-process. That address is in
 TEST-NET-1 (RFC 5737) and never routes; 198.18.0.0/15 was avoided because tun2proxy's virtual DNS
@@ -53,8 +53,12 @@ fits the largest IPv4 datagram (65507 bytes).
 ## TUN mode on Linux
 
 `kite connect --tun` creates the TUN device `kite0` and runs tun2proxy on it as a library. tun2proxy
-turns each TCP connection into a SOCKS5 connection to kite's own proxy on 127.0.0.1, sends DNS over
-TCP, and carries other UDP through the relay's gateway. It drops AAAA answers: its TCP stack accepts
+turns each TCP connection into a SOCKS5 stream to kite's own proxy, sends DNS over TCP, and carries
+other UDP through the relay's gateway. The streams are in memory, with no port and no TCP of their
+own on every OS: some VPN clients close the TCP connections of all other programs when they connect,
+the loopback included, and flows over it would be cut too. When such a client closes a program's own
+connection, its flow ends at once, whatever the target does. This takes a small change to tun2proxy,
+whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: its TCP stack accepts
 every handshake before the relay connects, so an IPv6 target the phone cannot reach would look
 connected and then fail instead of falling back to IPv4. Routing follows wg-quick:
 
@@ -78,8 +82,7 @@ rules left behind point at an empty table and fall through to the main table, so
 working. kite deletes them at the next start, on a clean exit, and with `kite restore`.
 
 With the kill switch the device and the rules also outlive a lost link, not only a clean exit: the
-proxy listener and tun2proxy keep running, the proxy refuses local connections while no tunnel is
-up, and kite dials the relay again with backoff (1 s up to 15 s). Everything that enters the device
+proxy and tun2proxy keep running, the proxy refuses flows while no tunnel is up, and kite dials the relay again with backoff (1 s up to 15 s). Everything that enters the device
 ends at a proxy with nothing behind it, so nothing leaves. A blackhole default route (metric 1) in
 table 5300 outlives the device and keeps traffic blocked if kite dies, until `kite restore`.
 
