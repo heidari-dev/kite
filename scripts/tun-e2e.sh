@@ -221,6 +221,10 @@ for size in 3000 9000; do
 done
 check_leaks UDP
 
+echo "== no local port, and no TCP but the link to the phone"
+sockets=$(pc ss -Htanp | grep "pid=$kite_pid," | grep -v " $RELAY " || true)
+[ -z "$sockets" ] || fail "kite has other TCP sockets: $sockets"
+
 echo "== the relay carried it"
 [ "$(counter phone iptables OUTPUT 1)" -gt 0 ] || fail "the relay opened no HTTPS connection"
 [ "$(counter phone iptables OUTPUT 2)" -gt 0 ] || fail "the relay sent no DNS"
