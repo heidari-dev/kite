@@ -272,9 +272,11 @@ async fn pipe<L>(
         }
     };
     tokio::select! {
+        // First: a reset also ends the program's data. If `copy` saw that end before, it would pass on
+        // an orderly one, and the phone would keep the connection for a target that says nothing.
         biased;
-        _ = &mut copy => return,
         () = gone => {}
+        _ = &mut copy => return,
     }
     // A program that ends in order stays for the target's end of stream. After that it may leave with
     // data still on its way; before that it was reset, and nothing of it goes on.
@@ -698,6 +700,41 @@ mod tests {
             drop(s);
             until_idle(&p, Duration::from_secs(1)).await;
         }
+    }
+
+    /// Browsers and VPN clients reset connections all the time, often while the target says nothing.
+    /// The phone must not keep them, or it runs into its stream limit and ends the whole tunnel.
+    #[tokio::test]
+    async fn resets_do_not_use_up_the_phones_streams() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut remotes = Vec::new();
+        for i in 0..400 {
+            let (mut s, ours) = flow();
+            flows.send(ours).await.unwrap();
+            let open = tokio::time::timeout(Duration::from_secs(5), async {
+                s.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]).await?;
+                s.write_all(&to.port().to_be_bytes()).await?;
+                s.read_exact(&mut [0; 12]).await
+            });
+            assert!(
+                matches!(open.await, Ok(Ok(_))),
+                "the tunnel ended after {i} resets"
+            );
+            remotes.push(target.accept().await.unwrap().0);
+            drop(s);
+        }
+        // The phone let go of every target, though none of them said anything.
+        for mut r in remotes {
+            let end = tokio::time::timeout(Duration::from_secs(5), r.read(&mut [0; 1])).await;
+            assert!(
+                matches!(end, Ok(Ok(0) | Err(_))),
+                "a reset connection is still open"
+            );
+        }
+        assert!(!p.task.is_finished());
     }
 
     #[tokio::test]
