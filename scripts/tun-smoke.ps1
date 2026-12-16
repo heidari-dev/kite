@@ -115,6 +115,26 @@ function Assert-Clean([string]$When) {
     if ((Rules).Count -ne 0) { Fail "${When}: a DNS rule is still there" }
     if ((Route-To 1.1.1.1) -eq 'kite0') { Fail "${When}: traffic still goes to the tunnel" }
 }
+# One adapter, whose GUID was made for the LUID that Windows gave it, with the DNS server on it: Windows
+# may show an adapter without Internet when a GUID comes back with another LUID.
+function Assert-Identity {
+    $found = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -eq 'kite0' -or $_.InterfaceGuid -like '{6B697465-*' })
+    if ($found.Count -ne 1) { Fail "there are $($found.Count) kite0 adapters" }
+    $wanted = '{6B697465-0000-4000-8000-%012X}'.Replace('%012X', ('{0:X12}' -f ([uint64]$found[0].NetLuid -shr 24)))
+    if ($found[0].InterfaceGuid -ne $wanted) { Fail "the GUID of kite0 is $($found[0].InterfaceGuid), its LUID makes $wanted" }
+    $dns = (Get-DnsClientServerAddress -InterfaceIndex $found[0].ifIndex -AddressFamily IPv4).ServerAddresses
+    if ($dns -notcontains '1.1.1.1') { Fail 'kite0 has no DNS server' }
+    $file = Get-Content (Join-Path $env:ProgramData 'Kite\adapter.luid') -Raw
+    if ($file -ne [string]$found[0].NetLuid) { Fail 'kite0 is not remembered' }
+}
+# How often Windows set up one of Kite's adapters since $Since, from its plug and play log.
+function Adapter-Starts([datetime]$Since) {
+    Start-Sleep -Seconds 2
+    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'; StartTime = $Since } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'SWD\\Wintun\\\{6B697465-' })
+    $events | Sort-Object TimeCreated | ForEach-Object { Write-Host "pnp $($_.Id): $(($_.Message -split "`n")[0].Trim())" }
+    @($events | Where-Object Id -eq 410).Count
+}
 function Assert-Up([bool]$KillSwitch) {
     Wait-For 'the tunnel routes' { (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
     if (-not (Adapter)) { Fail 'no adapter kite0' }
@@ -131,6 +151,7 @@ function Assert-Up([bool]$KillSwitch) {
     if (Test-Path $errLog) {
         Get-Content $errLog | Select-String 'NUD|neighbor|tune' | ForEach-Object { Write-Host "daemon.err: $_" }
     }
+    Assert-Identity
     Assert-Filters $KillSwitch
 }
 
@@ -301,8 +322,13 @@ try {
     Pair 'relay'
 
     # A clean disconnect takes everything away.
+    $fresh = -not (Test-Path (Join-Path $env:ProgramData 'Kite\adapter.luid'))
+    $since = Get-Date
     Kite @('connect', '--tcp', $relay, '--tun')
     Assert-Up $false
+    # The first time Windows has to say which LUID it gives.
+    $starts = Adapter-Starts $since
+    if ($fresh -and $starts -ne 2) { Fail "the first start set up the adapter $starts times, not 2" }
     Write-Host 'tunnel is up: routes, DNS server, filters, address and the route to 1.1.1.1 are as expected'
     Kite @('status')
     Write-Rss 'tunnel up'
@@ -436,6 +462,22 @@ try {
         Write-Host 'clean after kill and restore'
     }
     if ((Kite-Filters).Count -ne 0) { Fail 'filters are left after restore' }
+
+    # A new process remembers the adapter: it is there once, and Windows set it up once.
+    if ($Service) { Restart-Service Kite }
+    else {
+        $daemon = Start-Logged $Kite @('daemon', '--socket', $pipe, '--state-dir', (Join-Path $work 'state')) 'daemon'
+    }
+    Wait-For 'the new process' { & $Kite status --socket $pipe 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
+    $since = Get-Date
+    Kite @('connect', '--tcp', $relay, '--tun')
+    Assert-Up $false
+    $starts = Adapter-Starts $since
+    if ($starts -ne 1) { Fail "the start after a restart set up the adapter $starts times" }
+    Kite @('disconnect')
+    Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
+    Assert-Clean 'after the second start'
+    Write-Host 'after a restart: one kite0, set up once, with the GUID of its LUID; gone after disconnect'
 
     # What 0.1.0-rc.2 left when it was killed: its state file and its catch-all DNS rule. The next
     # start or restore takes the rule away.
