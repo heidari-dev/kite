@@ -715,7 +715,10 @@ export component AppWindow inherits Window {
     max-width: 396px;
     min-height: 524px;
     max-height: 524px;
-    background: Theme.bg;
+    // Flipping this draws the whole window again: the renderer only puts what changed on the screen.
+    // The two colours look the same.
+    in-out property <bool> repaint;
+    background: root.repaint ? Theme.bg.mix(Theme.text, 0.999) : Theme.bg;
 
     property <bool> dark-caption: Theme.dark;
     callback caption-theme-changed();

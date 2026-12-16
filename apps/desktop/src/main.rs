@@ -121,6 +121,11 @@ fn pace(ui: &AppWindow) {
     });
 }
 
+/// Draws the whole window again, for when the system dropped what it showed.
+fn repaint(ui: &AppWindow) {
+    ui.set_repaint(!ui.get_repaint());
+}
+
 fn draw_kite(ui: &AppWindow) {
     let (f, cloud_ms) = with_state(|s| (s.kite.frame(), s.cloud_ms));
     // Slow enough to advance about one pixel per update in the default window.
@@ -575,7 +580,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             match event {
                 WindowEvent::Occluded(occluded) => {
                     with_state(|s| s.occluded = *occluded);
+                    if !occluded {
+                        repaint(&ui);
+                    }
                     pace(&ui);
+                }
+                #[cfg(windows)]
+                WindowEvent::RedrawRequested
+                    if kite_win::prefs::lost_content(&ui.window().window_handle()) =>
+                {
+                    repaint(&ui);
                 }
                 WindowEvent::Focused(_) | WindowEvent::Resized(_) => pace(&ui),
                 _ => {}
@@ -764,6 +778,45 @@ fn the_pair_code_must_match_the_field_exactly() {
     assert!(valid_pair_code("012345"));
     for code in ["12345", "1234567", "12 3456", "123456a", "12345\u{0666}"] {
         assert!(!valid_pair_code(code));
+    }
+}
+
+/// What the system dropped comes back only if the whole window is drawn, not just what changed.
+#[cfg(test)]
+#[test]
+fn a_repaint_covers_the_whole_window() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::{PhysicalSize, Rgb8Pixel};
+
+    struct Screen(std::rc::Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Screen {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let size = PhysicalSize::new(396, 524);
+    screen.set_size(size);
+    ui.show().unwrap();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    let mut drawn = || {
+        let mut area = 0;
+        screen.draw_if_needed(|r| {
+            let region = r.render(&mut pixels, size.width as usize);
+            area = region.iter().map(|(_, s)| s.width * s.height).sum();
+        });
+        area
+    };
+    let all = size.width * size.height;
+    assert_eq!(drawn(), all);
+    assert!(drawn() < all, "nothing changed");
+    for _ in 0..2 {
+        repaint(&ui);
+        assert_eq!(drawn(), all);
     }
 }
 
