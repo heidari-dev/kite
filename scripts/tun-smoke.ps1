@@ -188,8 +188,11 @@ function Cut-Tcp($Connection) {
     $swap = { param([uint32]$p) ($p -shr 8) -bor (($p -band 0xff) -shl 8) }
     $row.LocalPort = & $swap $Connection.LocalPort
     $row.RemotePort = & $swap $Connection.RemotePort
+    # It fails for one that is gone already, as the second end of a loopback connection is.
     $r = [Kite.IpHelper]::SetTcpEntry([ref]$row)
-    if ($r -ne 0) { Fail "SetTcpEntry for $($Connection.LocalPort) -> $($Connection.RemotePort): error $r" }
+    $left = Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPort -eq $Connection.LocalPort -and $_.RemotePort -eq $Connection.RemotePort -and $_.LocalAddress -eq $Connection.LocalAddress }
+    if ($left) { Fail "SetTcpEntry left $($Connection.LocalPort) -> $($Connection.RemotePort) open: error $r" }
 }
 function Streams {
     $m = [regex]::Match((& $Kite status --socket $pipe | Out-String), 'streams: (\d+)')
