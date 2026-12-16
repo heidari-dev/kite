@@ -1,5 +1,5 @@
 //! TUN mode (Linux): every connection and DNS query of this computer goes through the relay.
-//! tun2proxy turns the TUN device's packets into connections to the local proxy from proxy mode.
+//! tun2proxy turns the TUN device's packets into streams to the proxy.
 
 use crate::route;
 use kite_link::ipfrag::{Device, STACK_MTU};
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tun::AbstractDevice;
-use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
+use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
 mod dns_guard;
 
@@ -40,14 +40,14 @@ pub async fn allow(_relay: Option<SocketAddr>, _discovery: bool) -> io::Result<(
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
-/// that reaches the proxy at `proxy` through a tunnel to the relay, until the token it is given is
+/// that comes out of `flows` through a tunnel to the relay, until the token it is given is
 /// cancelled; that tunnel must bypass the routes set up here, see [`route::TABLE`].
 ///
 /// The device and the rules live as long as this runs, whether or not a tunnel is up. Without the
 /// kill switch they go away when it ends. With it they stay when it ends for any reason but
 /// `shutdown`, so nothing leaks until the user runs `kite restore`.
 pub async fn run<F, Fut>(
-    proxy: SocketAddr,
+    flows: Connector,
     // The relay socket carries a firewall mark here; only Windows needs the address.
     _relay: Option<SocketAddr>,
     kill_switch: bool,
@@ -90,7 +90,7 @@ where
         serve(
             Pin::new(device.clone().lock_owned().await),
             guard.as_ref().map(|_| link),
-            proxy,
+            flows,
             serve_link,
             shutdown,
             &mut stopped,
@@ -142,7 +142,7 @@ async fn restore_settings() -> io::Result<()> {
 async fn serve<F, Fut>(
     device: Pin<OwnedMutexGuard<tun::AsyncDevice>>,
     dns_link: Option<u32>,
-    proxy: SocketAddr,
+    flows: Connector,
     serve_link: F,
     shutdown: impl Future<Output = ()>,
     stopped: &mut bool,
@@ -151,10 +151,8 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
-    let proxy_url = format!("socks5://{proxy}");
     let mut args = Args::default();
-    args.proxy(ProxyParameters::try_from(proxy_url.as_str()).map_err(io::Error::other)?)
-        .dns(ArgDns::OverTcp)
+    args.dns(ArgDns::OverTcp)
         .dns_addr(DNS)
         .udpgw_server(UDPGW)
         // Drops AAAA answers. The TCP stack accepts every handshake before the relay connects, so an
@@ -163,7 +161,7 @@ where
         .ipv6_enabled(false);
     // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
     args.tcp_mss = Some(MTU - 40);
-    crate::flows::limit(&mut args);
+    crate::flows::limit(&mut args)?;
 
     let token = CancellationToken::new();
     let (proxied, tunneled, (), ()) = tokio::join!(
@@ -173,7 +171,14 @@ where
             r
         },
         async {
-            let r = tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
+            let r = tun2proxy::run_with(
+                Device::new(device, MTU),
+                STACK_MTU,
+                args,
+                Some(flows),
+                token.clone(),
+            )
+            .await;
             token.cancel();
             r
         },

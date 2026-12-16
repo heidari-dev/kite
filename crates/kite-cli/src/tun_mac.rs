@@ -1,6 +1,6 @@
 //! TUN mode on macOS: every connection and DNS query of this computer goes through the relay.
-//! A utun device feeds tun2proxy, which turns its packets into connections to the local proxy
-//! from proxy mode, as on Linux and Windows. It needs root.
+//! A utun device feeds tun2proxy, which turns its packets into streams to the proxy,
+//! as on Linux and Windows. It needs root.
 //!
 //! The device is set up as the computer's primary network service, the way a VPN's is, so that a
 //! second VPN started on top of it treats it as the way out and sends its own connection to its
@@ -61,7 +61,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tun::AbstractDevice;
-use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
+use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
 const MTU: u16 = 1500;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
@@ -107,13 +107,13 @@ pub async fn allow(_relay: Option<SocketAddr>, _discovery: bool) -> io::Result<(
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
-/// that reaches the proxy at `proxy` through a tunnel to the relay, until the token it is given is
+/// that comes out of `flows` through a tunnel to the relay, until the token it is given is
 /// cancelled. `relay` is the address that tunnel connects to, so it can stay out of the tunnel.
 ///
 /// With `kill_switch`, everything but the tunnel is blocked, and stays so when this ends for any
 /// reason but `shutdown`, until `restore`.
 pub async fn run<F, Fut>(
-    proxy: SocketAddr,
+    flows: Connector,
     relay: Option<SocketAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -130,7 +130,7 @@ where
     // without the kill switch it goes.
     undo(!kill_switch).await?;
     let device = create()?;
-    serve(device, proxy, relay, kill_switch, serve_link, shutdown).await
+    serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
@@ -198,7 +198,7 @@ fn create() -> io::Result<tun::AsyncDevice> {
 
 async fn serve<F, Fut>(
     device: tun::AsyncDevice,
-    proxy: SocketAddr,
+    flows: Connector,
     relay: Option<SocketAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -214,10 +214,8 @@ where
             "the system gave the device a strange name",
         ));
     }
-    let proxy_url = format!("socks5://{proxy}");
     let mut args = Args::default();
-    args.proxy(ProxyParameters::try_from(proxy_url.as_str()).map_err(io::Error::other)?)
-        .dns(ArgDns::OverTcp)
+    args.dns(ArgDns::OverTcp)
         .dns_addr(DNS)
         .udpgw_server(UDPGW)
         // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
@@ -225,7 +223,7 @@ where
         .ipv6_enabled(false);
     // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
     args.tcp_mss = Some(MTU - 40);
-    crate::flows::limit(&mut args);
+    crate::flows::limit(&mut args)?;
 
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
@@ -251,8 +249,14 @@ where
                 r
             },
             async {
-                let r =
-                    tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
+                let r = tun2proxy::run_with(
+                    Device::new(device, MTU),
+                    STACK_MTU,
+                    args,
+                    Some(flows),
+                    token.clone(),
+                )
+                .await;
                 token.cancel();
                 r
             },
