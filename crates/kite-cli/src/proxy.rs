@@ -6,13 +6,13 @@ use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
@@ -26,7 +26,7 @@ const BUF: usize = 16 * 1024;
 /// A local client must send its first bytes within this time, or it gives up its slot.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A flow whose program sent everything and is gone gets this long to deliver what is left.
+/// What a program sent before it ended in order gets this long to reach the relay.
 const LINGER: Duration = Duration::from_secs(5);
 
 /// The relay closes a tunnel that carried no stream for 5 minutes (`kite_relay::Config`). An idle
@@ -88,37 +88,23 @@ enum Local {
 /// This side of an in-memory flow, for [`Source::Flows`].
 pub struct Flow {
     pub stream: DuplexStream,
-    /// Completes when the other side is dropped, with whether it had sent everything.
-    pub gone: oneshot::Receiver<bool>,
+    /// Completes when the other side is dropped.
+    pub gone: oneshot::Receiver<Infallible>,
 }
 
-/// The program's side of an in-memory flow. Dropped without a shutdown, it is a reset connection: the
-/// flow ends at once, whatever the target does.
+/// The program's side of an in-memory flow. Dropped before the target's end of stream, it is a reset
+/// connection: the flow ends at once, whatever the target does.
 #[derive(Debug)]
 pub struct FlowStream {
     inner: DuplexStream,
-    finished: bool,
-    gone: Option<oneshot::Sender<bool>>,
+    _gone: oneshot::Sender<Infallible>,
 }
 
 /// A new in-memory flow.
 pub fn flow() -> (FlowStream, Flow) {
     let (inner, stream) = tokio::io::duplex(BUF);
-    let (tx, gone) = oneshot::channel();
-    let theirs = FlowStream {
-        inner,
-        finished: false,
-        gone: Some(tx),
-    };
-    (theirs, Flow { stream, gone })
-}
-
-impl Drop for FlowStream {
-    fn drop(&mut self) {
-        if let Some(gone) = self.gone.take() {
-            let _ = gone.send(self.finished);
-        }
-    }
+    let (_gone, gone) = oneshot::channel();
+    (FlowStream { inner, _gone }, Flow { stream, gone })
 }
 
 impl AsyncRead for FlowStream {
@@ -145,7 +131,6 @@ impl AsyncWrite for FlowStream {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.finished = true;
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
@@ -154,8 +139,8 @@ impl AsyncWrite for FlowStream {
 struct Counted<T> {
     inner: T,
     bytes: Arc<Bytes>,
-    /// Told when everything the program sent is on its way.
-    sent: Arc<Notify>,
+    /// The target sent everything.
+    ended: Arc<AtomicBool>,
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
@@ -169,6 +154,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         if r.is_ready() {
             let n = (buf.filled().len() - before) as u64;
             self.bytes.down.fetch_add(n, Ordering::Relaxed);
+            if n == 0 {
+                self.ended.store(true, Ordering::Relaxed);
+            }
         }
         r
     }
@@ -192,11 +180,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let r = Pin::new(&mut self.inner).poll_shutdown(cx);
-        if r.is_ready() {
-            self.sent.notify_one();
-        }
-        r
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -248,11 +232,10 @@ where
     }
 }
 
-/// Pipes one local connection into a new stream until both sides are done, or until `gone` says that
-/// the program is.
+/// Pipes one local connection into a new stream until both sides are done, or the program is `gone`.
 async fn pipe<L>(
     mut local: L,
-    gone: Option<oneshot::Receiver<bool>>,
+    gone: Option<oneshot::Receiver<Infallible>>,
     opener: mpsc::Sender<OpenRequest>,
     bytes: Arc<Bytes>,
 ) where
@@ -269,11 +252,11 @@ async fn pipe<L>(
         return;
     }
     let Ok(stream) = rx.await else { return };
-    let sent = Arc::new(Notify::new());
+    let ended = Arc::new(AtomicBool::new(false));
     let mut stream = Counted {
         inner: stream.compat(),
         bytes,
-        sent: sent.clone(),
+        ended: ended.clone(),
     };
     let copy = async {
         stream.write_all(&first[..n]).await?;
@@ -283,25 +266,20 @@ async fn pipe<L>(
     tokio::pin!(copy);
     let gone = async {
         match gone {
-            Some(gone) => gone.await.unwrap_or(false),
+            Some(gone) => drop(gone.await),
             // A TCP connection reports its own end.
             None => std::future::pending().await,
         }
     };
-    let finished = tokio::select! {
+    tokio::select! {
         biased;
         _ = &mut copy => return,
-        finished = gone => finished,
-    };
-    if finished {
-        // Nobody reads an answer any more.
-        let rest = async {
-            tokio::select! {
-                _ = copy => {}
-                () = sent.notified() => {}
-            }
-        };
-        let _ = tokio::time::timeout(LINGER, rest).await;
+        () = gone => {}
+    }
+    // A program that ends in order stays for the target's end of stream. After that it may leave with
+    // data still on its way; before that it was reset, and nothing of it goes on.
+    if ended.load(Ordering::Relaxed) {
+        let _ = tokio::time::timeout(LINGER, copy).await;
     }
 }
 
@@ -669,8 +647,9 @@ mod tests {
         until_idle(&p, Duration::from_secs(1)).await;
     }
 
+    /// The target ends first, reads slowly, and the program leaves as soon as it sent everything.
     #[tokio::test]
-    async fn a_finished_flow_delivers_everything() {
+    async fn an_orderly_end_delivers_everything() {
         const SIZE: usize = 1 << 20;
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let to = target.local_addr().unwrap();
@@ -678,11 +657,12 @@ mod tests {
         let (p, flows) = flow_proxy(tunnel);
         let mut s = open_flow(&flows, to).await;
         let (mut remote, _) = target.accept().await.unwrap();
+        remote.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
         let program = tokio::spawn(async move {
             s.write_all(&vec![7; SIZE]).await.unwrap();
             s.shutdown().await.unwrap();
         });
-        // A slow target: all the buffers on the way are full when the program goes.
         let mut got = 0;
         let mut buf = vec![0; 64 * 1024];
         loop {
@@ -694,26 +674,30 @@ mod tests {
         }
         program.await.unwrap();
         assert_eq!(got, SIZE);
-        drop(remote);
         until_idle(&p, Duration::from_secs(1)).await;
     }
 
-    /// The program sent everything and is gone; the target says nothing.
+    /// tun2proxy ends the program's data also when the connection was reset, and then drops the flow.
     #[tokio::test]
-    async fn a_finished_and_dropped_flow_does_not_wait_for_an_answer() {
+    async fn a_shut_down_flow_that_is_dropped_ends_at_once() {
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let to = target.local_addr().unwrap();
         let (tunnel, _relay) = relay();
         let (p, flows) = flow_proxy(tunnel);
-        let mut s = open_flow(&flows, to).await;
-        let (mut remote, _) = target.accept().await.unwrap();
-        s.write_all(b"bye").await.unwrap();
-        s.shutdown().await.unwrap();
-        drop(s);
-        until_idle(&p, Duration::from_secs(1)).await;
-        let mut got = Vec::new();
-        remote.read_to_end(&mut got).await.unwrap();
-        assert_eq!(got, b"bye");
+        // A silent target, with nothing on its way and with data stuck on it.
+        for stuck in [false, true] {
+            let mut s = open_flow(&flows, to).await;
+            let _remote = target.accept().await.unwrap();
+            let chunk = [0u8; 16 * 1024];
+            while stuck
+                && tokio::time::timeout(Duration::from_millis(300), s.write_all(&chunk))
+                    .await
+                    .is_ok()
+            {}
+            s.shutdown().await.unwrap();
+            drop(s);
+            until_idle(&p, Duration::from_secs(1)).await;
+        }
     }
 
     #[tokio::test]

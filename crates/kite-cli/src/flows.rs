@@ -177,6 +177,23 @@ mod tests {
         }
     }
 
+    impl Client {
+        /// Takes the next data and acknowledges it.
+        async fn data(&mut self) -> Vec<u8> {
+            loop {
+                let packet = soon(self.from_stack.recv()).await.unwrap();
+                let packet = SlicedPacket::from_ip(&packet).unwrap();
+                if let Some(TransportSlice::Tcp(t)) = packet.transport {
+                    if !t.payload().is_empty() {
+                        self.ack = t.sequence_number() + t.payload().len() as u32;
+                        self.send(|t| t.ack = true, &[]);
+                        return t.payload().to_vec();
+                    }
+                }
+            }
+        }
+    }
+
     /// A program's connection through tun2proxy, and the proxy's end of its flow after the SOCKS
     /// handshake.
     async fn connected() -> (Client, Flow, CancellationToken) {
@@ -207,8 +224,10 @@ mod tests {
         let mut request = [0; 10];
         flow.stream.read_exact(&mut request).await.unwrap();
         assert_eq!(request, [5, 1, 0, 1, 203, 0, 113, 5, 0, 80]);
-        let granted = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        // The reply, and the target's first bytes right behind it.
+        let granted = [&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], b"220 ready"].concat();
         flow.stream.write_all(&granted).await.unwrap();
+        assert_eq!(client.data().await, b"220 ready");
         client.send(|t| (t.ack, t.psh) = (true, true), b"hello");
         let mut hello = [0; 5];
         flow.stream.read_exact(&mut hello).await.unwrap();
@@ -226,7 +245,7 @@ mod tests {
     async fn a_reset_connection_ends_its_flow_at_once() {
         let (mut client, flow, _stop) = connected().await;
         client.send(|t| (t.rst, t.ack) = (true, true), &[]);
-        soon(flow.gone).await.unwrap();
+        soon(flow.gone).await.unwrap_err();
     }
 
     #[tokio::test]
@@ -239,7 +258,7 @@ mod tests {
         let more = tokio::time::timeout(Duration::from_millis(300), &mut flow.gone);
         assert!(more.await.is_err(), "a half-closed flow ended");
         client.send(|t| (t.rst, t.ack) = (true, true), &[]);
-        assert!(soon(flow.gone).await.unwrap(), "it had sent everything");
+        soon(flow.gone).await.unwrap_err();
     }
 
     /// The target finishes first and the program's upload is still on its way when the stack has
@@ -269,13 +288,12 @@ mod tests {
         let mut got = Vec::new();
         soon(flow.stream.read_to_end(&mut got)).await.unwrap();
         assert_eq!(got.len(), SIZE);
-        assert!(soon(flow.gone).await.unwrap(), "cut short");
     }
 
     #[tokio::test]
     async fn a_stopped_tunnel_drops_its_flows() {
         let (_client, flow, stop) = connected().await;
         stop.cancel();
-        assert!(!soon(flow.gone).await.unwrap_or(false));
+        soon(flow.gone).await.unwrap_err();
     }
 }

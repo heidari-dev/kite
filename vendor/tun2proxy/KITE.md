@@ -11,6 +11,7 @@ What Kite changed:
 - A TCP session ends as soon as the application's connection is gone. Before, a reset looked like an
   orderly end of stream and left the proxy's side open while the destination was silent. After the
   server's own end of stream, data still held for it gets 5 s to arrive.
+- Data that the server sends in the same read as the proxy's reply is kept (upstream's fix in 0.8.8).
 - The version text no longer needs the build script.
 
 To update: replace the sources with the new crate's and apply the same change again

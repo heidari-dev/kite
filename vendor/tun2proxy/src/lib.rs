@@ -701,10 +701,23 @@ async fn relay_tcp_session(
 
     log::info!("Beginning {session_info}");
 
+    let handler = proxy_handler.clone();
     if let Err(e) = handle_proxy_session(&mut server, proxy_handler).await {
         tcp_stack.shutdown().await?;
         return Err(e);
     }
+
+    // What the server sent in the same read as the proxy's reply (fixed upstream in 0.8.8).
+    let early = {
+        let mut handler = handler.lock().await;
+        let event = IncomingDataEvent {
+            direction: IncomingDirection::FromServer,
+            buffer: &[],
+        };
+        handler.push_data(event).await?;
+        handler.peek_data(OutgoingDirection::ToClient).buffer.to_vec()
+    };
+    tcp_stack.write_all(&early).await?;
 
     let (mut t_rx, mut t_tx) = tokio::io::split(tcp_stack);
     let (mut s_rx, mut s_tx) = tokio::io::split(server);
