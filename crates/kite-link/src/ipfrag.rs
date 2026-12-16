@@ -238,6 +238,46 @@ pub fn fragment(packet: &[u8], mtu: usize, id: u32) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
+/// Windows takes an adapter for one without Internet while everything on it comes from fewer than 8
+/// hops away, until its own slower probe says otherwise; VPN clients refuse to start meanwhile. The
+/// stack writes its packets itself, so they look like zero hops.
+const HOPS: u8 = 15;
+
+/// Puts [`HOPS`] on a packet that carries data, which came from its target. The stack's own answers
+/// (SYN-ACK, ACK) say nothing about the Internet and stay as they are.
+fn add_hops(packet: &mut [u8]) -> Option<()> {
+    let carries_data = |protocol: u8, payload: &[u8]| match protocol {
+        6 => payload
+            .get(12)
+            .is_some_and(|b| payload.len() > usize::from(b >> 4) * 4),
+        17 => payload.len() > 8,
+        _ => false,
+    };
+    match packet.first()? >> 4 {
+        4 => {
+            let header = usize::from(packet[0] & 0x0f) * 4;
+            let len = usize::from(u16::from_be_bytes([*packet.get(2)?, *packet.get(3)?]));
+            if header < 20 || !carries_data(*packet.get(9)?, packet.get(header..len)?) {
+                return None;
+            }
+            packet[8] = packet[8].checked_sub(HOPS)?;
+            // The TTL is the high byte of its word, so the checksum grows by as much (RFC 1624).
+            let sum = u32::from(u16::from_be_bytes([packet[10], packet[11]]));
+            let sum = sum + (u32::from(HOPS) << 8);
+            let sum = (sum & 0xffff) + (sum >> 16);
+            packet[10..12].copy_from_slice(&(sum as u16).to_be_bytes());
+        }
+        6 => {
+            if !carries_data(*packet.get(6)?, packet.get(IPV6_HEADER..)?) {
+                return None;
+            }
+            packet[7] = packet[7].checked_sub(HOPS)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 /// A TUN device whose reads come out reassembled and whose writes go in no bigger than `mtu`.
 /// It expects one IP packet per read and write, as a TUN device and the stack use it.
 pub struct Device<D> {
@@ -248,6 +288,8 @@ pub struct Device<D> {
     queued: VecDeque<Vec<u8>>,
     queued_len: usize,
     next_id: u32,
+    /// The packet being written, with its hops; only on Windows.
+    far: Vec<u8>,
 }
 
 impl<D> Device<D> {
@@ -259,6 +301,7 @@ impl<D> Device<D> {
             queued: VecDeque::new(),
             queued_len: 0,
             next_id: 0,
+            far: Vec::new(),
         }
     }
 }
@@ -304,6 +347,14 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Device<D> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
+        let buf = if cfg!(windows) && this.queued.is_empty() {
+            this.far.clear();
+            this.far.extend_from_slice(buf);
+            let _ = add_hops(&mut this.far);
+            &this.far[..]
+        } else {
+            buf
+        };
         if this.queued.is_empty() {
             if buf.len() <= this.mtu {
                 return Pin::new(&mut this.inner).poll_write(cx, buf);
@@ -338,6 +389,51 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Device<D> {
 mod tests {
     use super::*;
     use etherparse::PacketBuilder;
+
+    #[test]
+    fn only_data_gets_hops_and_the_checksum_stays_right() {
+        let tcp = |data: &[u8]| {
+            let mut p = Vec::new();
+            PacketBuilder::ipv4([203, 0, 113, 9], [198, 18, 0, 1], 128)
+                .tcp(443, 40000, 7, 1000)
+                .ack(8)
+                .write(&mut p, data)
+                .unwrap();
+            p
+        };
+        let mut v6 = Vec::new();
+        PacketBuilder::ipv6([1; 16], [2; 16], 128)
+            .udp(443, 40000)
+            .write(&mut v6, b"x")
+            .unwrap();
+        for ttl in 0..=255u8 {
+            let mut p = tcp(b"data");
+            p[8] = ttl;
+            let sum = Ipv4Header::from_slice(&p).unwrap().0.calc_header_checksum();
+            p[10..12].copy_from_slice(&sum.to_be_bytes());
+            let changed = add_hops(&mut p).is_some();
+            assert_eq!(changed, ttl >= HOPS);
+            let (h, _) = Ipv4Header::from_slice(&p).unwrap();
+            assert_eq!(h.time_to_live, if changed { ttl - HOPS } else { ttl });
+            // 0 and 0xffff mean the same here.
+            assert_eq!(
+                h.header_checksum % 0xffff,
+                h.calc_header_checksum() % 0xffff
+            );
+        }
+        assert!(add_hops(&mut v6).is_some());
+        assert_eq!(v6[7], 128 - HOPS);
+        // The stack's own answer, and anything cut short.
+        assert!(add_hops(&mut tcp(b"")).is_none());
+        let whole = tcp(b"data");
+        for n in 0..whole.len() {
+            let mut part = whole[..n].to_vec();
+            let _ = add_hops(&mut part);
+            let mut odd = whole[..n].to_vec();
+            odd.iter_mut().for_each(|b| *b = 0xff);
+            let _ = add_hops(&mut odd);
+        }
+    }
 
     fn udp4(len: usize) -> Vec<u8> {
         let payload: Vec<u8> = (0..len).map(|i| i as u8).collect();

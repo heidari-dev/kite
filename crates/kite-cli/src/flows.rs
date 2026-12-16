@@ -290,6 +290,56 @@ mod tests {
         assert_eq!(got.len(), SIZE);
     }
 
+    /// A name lookup is one question and one answer. It must not keep its place among the flows for
+    /// as long as a UDP flow may be idle.
+    #[tokio::test]
+    async fn a_lookup_ends_soon_after_its_answer() {
+        let (to_stack, from_computer) = mpsc::unbounded_channel();
+        let (to_computer, mut from_stack) = mpsc::unbounded_channel();
+        let adapter = Adapter {
+            from_computer,
+            to_computer,
+        };
+        let mut args = Args::default();
+        args.dns(tun2proxy::ArgDns::OverTcp);
+        limit(&mut args).unwrap();
+        let (tx, mut flows) = mpsc::channel(1);
+        let stop = CancellationToken::new();
+        tokio::spawn(tun2proxy::run_with(
+            adapter,
+            1500,
+            args,
+            Some(connector(tx)),
+            stop.clone(),
+        ));
+        // "example.com", type A.
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
+        let mut p = Vec::new();
+        PacketBuilder::ipv4([198, 18, 0, 1], [1, 1, 1, 1], 64)
+            .udp(50000, 53)
+            .write(&mut p, query)
+            .unwrap();
+        to_stack.send(p).unwrap();
+        let mut flow = soon(flows.recv()).await.unwrap();
+        let mut greeting = [0; 5];
+        soon(flow.stream.read_exact(&mut greeting)).await.unwrap();
+        flow.stream.write_all(&[5, 0]).await.unwrap();
+        let mut request = [0; 10];
+        flow.stream.read_exact(&mut request).await.unwrap();
+        flow.stream
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        let mut asked = vec![0; 2 + query.len()];
+        soon(flow.stream.read_exact(&mut asked)).await.unwrap();
+        let mut answer = asked.clone();
+        answer[4] |= 0x80;
+        flow.stream.write_all(&answer).await.unwrap();
+        assert!(soon(from_stack.recv()).await.is_some());
+        let end = tokio::time::timeout(Duration::from_secs(5), flow.gone).await;
+        assert!(end.is_ok(), "an answered lookup still holds its flow");
+    }
+
     #[tokio::test]
     async fn a_stopped_tunnel_drops_its_flows() {
         let (_client, flow, stop) = connected().await;

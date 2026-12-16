@@ -1002,6 +1002,11 @@ async fn handle_udp_associate_session(
     Ok(())
 }
 
+/// How long an answered lookup waits for another question from the same port.
+const DNS_LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a lookup waits for its answer; resolvers give up sooner.
+const DNS_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn handle_dns_over_tcp_session(
     mut udp_stack: IpStackUdpStream,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
@@ -1023,14 +1028,20 @@ async fn handle_dns_over_tcp_session(
     let mut buf1 = [0_u8; 4096];
     let mut buf2 = [0_u8; 4096];
     let mut response_buffer = Vec::new();
+    // A lookup is one question and one answer. Waiting for the idle timeout of UDP would hold a
+    // session for a minute after each of them.
+    let mut unanswered = 0_usize;
     loop {
+        let wait = if unanswered == 0 { DNS_LINGER } else { DNS_ANSWER_TIMEOUT };
         tokio::select! {
+            () = tokio::time::sleep(wait) => break,
             len = udp_stack.read(&mut buf1) => {
                 let len = len?;
                 if len == 0 {
                     break;
                 }
                 let buf1 = &buf1[..len];
+                unanswered += 1;
 
                 _ = dns::parse_data_to_dns_message(buf1, false)?;
 
@@ -1053,6 +1064,7 @@ async fn handle_dns_over_tcp_session(
 
                 for packet in decode_dns_tcp_responses(&mut response_buffer, &buf2[..len], ipv6_enabled)? {
                     udp_stack.write_all(&packet).await?;
+                    unanswered = unanswered.saturating_sub(1);
                 }
             }
         }

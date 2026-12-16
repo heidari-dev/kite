@@ -198,6 +198,10 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, msg)
 }
 
+/// The idle limit once nothing more is written to this side. A computer that drops a connection it
+/// had already ended tells us no more than that, so a silent target must not hold it for long.
+const HALF_CLOSED_LIMIT: Duration = Duration::from_secs(30);
+
 /// Fails a pending read or write with `TimedOut` once no bytes moved for `limit`.
 struct Idle<S> {
     inner: S,
@@ -269,6 +273,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Idle<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this.limit > HALF_CLOSED_LIMIT {
+            this.limit = HALF_CLOSED_LIMIT;
+            this.touch();
+        }
         match Pin::new(&mut this.inner).poll_shutdown(cx) {
             Poll::Ready(r) => Poll::Ready(r),
             Poll::Pending => this.expired(cx),
@@ -488,6 +496,18 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::TimedOut);
         let mut buf = [0u8; 1];
         assert_eq!(client.read(&mut buf).await.unwrap(), 0);
+    }
+
+    /// The computer ended its side and the target says nothing: no reason to keep it for minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_half_closed_connection_is_dropped_sooner() {
+        let (_target, outbound) = tokio::io::duplex(64);
+        let mut idle = Idle::new(outbound, Duration::from_secs(300));
+        idle.shutdown().await.unwrap();
+        let start = Instant::now();
+        let e = idle.read(&mut [0; 1]).await.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        assert!((30..40).contains(&start.elapsed().as_secs()));
     }
 
     #[tokio::test]
