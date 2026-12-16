@@ -218,7 +218,7 @@ function Echo-Udp([Net.Sockets.UdpClient]$Client, [byte[]]$Data) {
     } catch { $null }
 }
 function Test-SocketCut([int]$KitePid) {
-    if (Get-NetTCPConnection -OwningProcess $KitePid -State Listen -ErrorAction SilentlyContinue) { $ports = $true }
+    $ports = @(Get-NetTCPConnection -OwningProcess $KitePid -State Listen -ErrorAction SilentlyContinue)
     $tcp = [Net.Sockets.TcpClient]::new('203.0.113.5', 7)
     $udp = [Net.Sockets.UdpClient]::new('203.0.113.5', 7)
     $dns = [Net.Sockets.UdpClient]::new('9.9.9.9', 53)
@@ -231,12 +231,14 @@ function Test-SocketCut([int]$KitePid) {
         if (-not (Echo-Udp $dns $query)) { Fail 'no DNS through the tunnel' }
 
         $own = @(Get-NetTCPConnection -OwningProcess $KitePid -State Established | Where-Object { $_.LocalAddress -match '\.' -and $_.RemotePort -ne 7000 })
-        $own | ForEach-Object { Cut-Tcp $_ }
-        Write-Host "cut $($own.Count) TCP connections of kite"
+        # Both ends in kite: a flow over the loopback.
+        $inside = @($own | Where-Object { $own.LocalPort -contains $_.RemotePort })
+        $own | ForEach-Object { Write-Host "kite: $($_.LocalAddress):$($_.LocalPort) -> $($_.RemoteAddress):$($_.RemotePort)"; Cut-Tcp $_ }
+        Write-Host "cut $($own.Count) TCP connections of kite, $($inside.Count) of them inside it"
         if (-not (Echo-Tcp $tcp 100000)) { Fail "a TCP flow did not survive the cut of kite's own connections" }
         if ((Echo-Udp $udp @(4, 5, 6)).Count -ne 3) { Fail "a UDP flow did not survive the cut of kite's own connections" }
         if (-not (Echo-Udp $dns $query)) { Fail "DNS did not survive the cut of kite's own connections" }
-        if ($ports -or $own) { Fail 'TUN mode opened a local TCP port or connection' }
+        if ($ports -or $inside) { Fail "TUN mode opened local TCP: ports $($ports.LocalPort), connections $($inside.LocalPort)" }
 
         # The program's own connection, cut while it is idle: its stream must end at once.
         $before = Streams
