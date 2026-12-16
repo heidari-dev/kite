@@ -1,13 +1,18 @@
 # Smoke test of TUN mode on Windows, with relay-dev standing in for the phone on the loopback
 # address. It checks what kite changes on the system and that all of it is gone again, after a
-# clean disconnect and after the daemon was killed. It does not move data through the tunnel: the
-# relay runs on this machine, so its own connections would enter the tunnel and loop back to it;
-# relay-dev refuses every target but the loopback for that reason, and anything this machine sends
-# meanwhile reaches the tunnel, is refused and closed.
+# clean disconnect and after the daemon was killed. The relay runs on this machine, so its own
+# connections would enter the tunnel and loop back to it; relay-dev --echo connects to nothing for
+# that reason. It answers for 203.0.113.0/24 itself and refuses the rest of what this machine sends
+# meanwhile.
 #
 # Run it from an administrator prompt with wintun.dll next to kite.exe (scripts\fetch-wintun.ps1):
 #
 #   scripts\tun-smoke.ps1 target\release\kite.exe target\release\examples\relay-dev.exe
+#
+# Some VPN clients close the TCP connections of every other program when they connect, the loopback
+# included. So the test deletes every TCP connection of the daemon but its link to the relay, which
+# a phone on USB does not have: flows through the tunnel must not notice. A program's own connection
+# that is closed that way must end its flow at once, and TUN mode must open no port.
 #
 # It also tests the kill switch: with the tunnel's routes taken away, as if the adapter were gone,
 # a connection to 1.1.1.1 and a DNS query to 8.8.8.8 must fail while the kill switch is on and the
@@ -167,6 +172,81 @@ function Assert-Blocked([string]$When) {
     if (Reach-Dns) { Fail "${When}: a DNS query to 8.8.8.8 got out of the computer" }
 }
 
+# Deletes a TCP connection the way a VPN client does, through the IP helper API.
+Add-Type -Namespace Kite -Name IpHelper -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct TcpRow { public uint State, LocalAddr, LocalPort, RemoteAddr, RemotePort; }
+[DllImport("iphlpapi.dll")]
+public static extern uint SetTcpEntry(ref TcpRow row);
+'@
+function Cut-Tcp($Connection) {
+    $row = [Kite.IpHelper+TcpRow]::new()
+    $row.State = 12 # MIB_TCP_STATE_DELETE_TCB
+    $row.LocalAddr = [BitConverter]::ToUInt32([Net.IPAddress]::Parse($Connection.LocalAddress).GetAddressBytes(), 0)
+    $row.RemoteAddr = [BitConverter]::ToUInt32([Net.IPAddress]::Parse($Connection.RemoteAddress).GetAddressBytes(), 0)
+    # Ports are in network byte order.
+    $swap = { param([uint32]$p) ($p -shr 8) -bor (($p -band 0xff) -shl 8) }
+    $row.LocalPort = & $swap $Connection.LocalPort
+    $row.RemotePort = & $swap $Connection.RemotePort
+    $r = [Kite.IpHelper]::SetTcpEntry([ref]$row)
+    if ($r -ne 0) { Fail "SetTcpEntry for $($Connection.LocalPort) -> $($Connection.RemotePort): error $r" }
+}
+function Streams {
+    $m = [regex]::Match((& $Kite status --socket $pipe | Out-String), 'streams: (\d+)')
+    [int]$m.Groups[1].Value
+}
+function Echo-Tcp([Net.Sockets.TcpClient]$Client, [int]$Size) {
+    $data = [byte[]]::new($Size)
+    [Random]::new(1).NextBytes($data)
+    $back = [byte[]]::new($Size)
+    try {
+        $s = $Client.GetStream()
+        $s.ReadTimeout = $s.WriteTimeout = 10000
+        $s.Write($data, 0, $Size)
+        $s.ReadExactly($back, 0, $Size)
+        [Linq.Enumerable]::SequenceEqual($data, $back)
+    } catch { $false }
+}
+function Echo-Udp([Net.Sockets.UdpClient]$Client, [byte[]]$Data) {
+    try {
+        $null = $Client.Send($Data, $Data.Length)
+        $from = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+        , $Client.Receive([ref]$from)
+    } catch { $null }
+}
+function Test-SocketCut([int]$KitePid) {
+    if (Get-NetTCPConnection -OwningProcess $KitePid -State Listen -ErrorAction SilentlyContinue) { $ports = $true }
+    $tcp = [Net.Sockets.TcpClient]::new('203.0.113.5', 7)
+    $udp = [Net.Sockets.UdpClient]::new('203.0.113.5', 7)
+    $dns = [Net.Sockets.UdpClient]::new('9.9.9.9', 53)
+    $udp.Client.ReceiveTimeout = $dns.Client.ReceiveTimeout = 5000
+    # example.com, type A.
+    $query = [byte[]](@(1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7) + [Text.Encoding]::ASCII.GetBytes('example') + @(3) + [Text.Encoding]::ASCII.GetBytes('com') + @(0, 0, 1, 0, 1))
+    try {
+        if (-not (Echo-Tcp $tcp 100000)) { Fail 'no TCP through the tunnel' }
+        if ((Echo-Udp $udp @(1, 2, 3)).Count -ne 3) { Fail 'no UDP through the tunnel' }
+        if (-not (Echo-Udp $dns $query)) { Fail 'no DNS through the tunnel' }
+
+        $own = @(Get-NetTCPConnection -OwningProcess $KitePid -State Established | Where-Object { $_.LocalAddress -match '\.' -and $_.RemotePort -ne 7000 })
+        $own | ForEach-Object { Cut-Tcp $_ }
+        Write-Host "cut $($own.Count) TCP connections of kite"
+        if (-not (Echo-Tcp $tcp 100000)) { Fail "a TCP flow did not survive the cut of kite's own connections" }
+        if ((Echo-Udp $udp @(4, 5, 6)).Count -ne 3) { Fail "a UDP flow did not survive the cut of kite's own connections" }
+        if (-not (Echo-Udp $dns $query)) { Fail "DNS did not survive the cut of kite's own connections" }
+        if ($ports -or $own) { Fail 'TUN mode opened a local TCP port or connection' }
+
+        # The program's own connection, cut while it is idle: its stream must end at once.
+        $before = Streams
+        $port = ([Net.IPEndPoint]$tcp.Client.LocalEndPoint).Port
+        $mine = Get-NetTCPConnection -OwningProcess $PID -LocalPort $port -RemotePort 7
+        Cut-Tcp $mine
+        Wait-For "the cut program's stream to end" { (Streams) -lt $before } 5
+        if (Echo-Tcp $tcp 10) { Fail 'a cut connection still carries data' }
+        Write-Host 'socket cut: flows survive it inside kite, and a cut program loses its flow at once'
+    } finally {
+        $tcp.Dispose(); $udp.Dispose(); $dns.Dispose()
+    }
+}
 # The daemon's memory, for the pull request; the service is not measured.
 function Write-Rss([string]$When) {
     if ($Service) { return }
@@ -175,7 +255,7 @@ function Write-Rss([string]$When) {
 }
 
 function Start-Relay([string]$Name) {
-    $p = Start-Logged $RelayDev @($relay, '--refuse-external') $Name
+    $p = Start-Logged $RelayDev @($relay, '--echo') $Name
     Wait-For 'relay-dev' { (Get-Content (Join-Path $work "$Name.log") -ErrorAction SilentlyContinue) -match 'listening' }
     $p
 }
@@ -221,6 +301,7 @@ try {
     Write-Host 'tunnel is up: routes, DNS server, filters, address and the route to 1.1.1.1 are as expected'
     Kite @('status')
     Write-Rss 'tunnel up'
+    if (-not $Service) { Test-SocketCut $daemon.Id }
 
     if ($FakeVpn) {
         $vpn = Start-Logged (Resolve-Path $FakeVpn).Path @((Join-Path (Split-Path $Kite) 'wintun.dll')) 'vpn2'
