@@ -154,7 +154,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         if r.is_ready() {
             let n = (buf.filled().len() - before) as u64;
             self.bytes.down.fetch_add(n, Ordering::Relaxed);
-            if n == 0 {
+            if n == 0 && matches!(r, Poll::Ready(Ok(()))) {
                 self.ended.store(true, Ordering::Relaxed);
             }
         }
