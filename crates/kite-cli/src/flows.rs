@@ -242,6 +242,36 @@ mod tests {
         assert!(soon(flow.gone).await.unwrap(), "it had sent everything");
     }
 
+    /// The target finishes first and the program's upload is still on its way when the stack has
+    /// forgotten the connection.
+    #[tokio::test]
+    async fn an_orderly_end_delivers_a_held_up_upload() {
+        let (mut client, mut flow, _stop) = connected().await;
+        flow.stream.shutdown().await.unwrap();
+        let fin = loop {
+            let packet = soon(client.from_stack.recv()).await.unwrap();
+            let packet = SlicedPacket::from_ip(&packet).unwrap();
+            match packet.transport {
+                Some(TransportSlice::Tcp(t)) if t.fin() => break t.sequence_number(),
+                _ => {}
+            }
+        };
+        client.ack = fin + 1;
+        client.send(|t| t.ack = true, &[]);
+        // More than the 16 KiB a flow holds, within the stack's window, and nothing reads it yet.
+        const SIZE: usize = 13 * 1400;
+        for _ in 0..13 {
+            client.send(|t| (t.ack, t.psh) = (true, true), &[7; 1400]);
+        }
+        client.send(|t| (t.fin, t.ack) = (true, true), &[]);
+        // Past the stack's TIME_WAIT of 2 s.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let mut got = Vec::new();
+        soon(flow.stream.read_to_end(&mut got)).await.unwrap();
+        assert_eq!(got.len(), SIZE);
+        assert!(soon(flow.gone).await.unwrap(), "cut short");
+    }
+
     #[tokio::test]
     async fn a_stopped_tunnel_drops_its_flows() {
         let (_client, flow, stop) = connected().await;

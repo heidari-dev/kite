@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinSet;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
@@ -35,7 +35,7 @@ const KEEPALIVE: Duration = Duration::from_secs(120);
 
 type OpenRequest = oneshot::Sender<yamux::Stream>;
 
-/// Bytes carried since the session began, as seen at the local connections; clients turn the
+/// Bytes carried since the session began, as seen at the streams to the relay; clients turn the
 /// difference between two readings into a speed.
 #[derive(Default)]
 pub struct Bytes {
@@ -150,10 +150,12 @@ impl AsyncWrite for FlowStream {
     }
 }
 
-/// A local connection that adds what passes through it to [`Bytes`].
+/// A stream to the relay that adds what passes through it to [`Bytes`].
 struct Counted<T> {
     inner: T,
     bytes: Arc<Bytes>,
+    /// Told when everything the program sent is on its way.
+    sent: Arc<Notify>,
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
@@ -166,7 +168,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         let r = Pin::new(&mut self.inner).poll_read(cx, buf);
         if r.is_ready() {
             let n = (buf.filled().len() - before) as u64;
-            self.bytes.up.fetch_add(n, Ordering::Relaxed);
+            self.bytes.down.fetch_add(n, Ordering::Relaxed);
         }
         r
     }
@@ -180,7 +182,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
     ) -> Poll<io::Result<usize>> {
         let r = Pin::new(&mut self.inner).poll_write(cx, data);
         if let Poll::Ready(Ok(n)) = r {
-            self.bytes.down.fetch_add(n as u64, Ordering::Relaxed);
+            self.bytes.up.fetch_add(n as u64, Ordering::Relaxed);
         }
         r
     }
@@ -190,7 +192,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        let r = Pin::new(&mut self.inner).poll_shutdown(cx);
+        if r.is_ready() {
+            self.sent.notify_one();
+        }
+        r
     }
 }
 
@@ -245,17 +251,13 @@ where
 /// Pipes one local connection into a new stream until both sides are done, or until `gone` says that
 /// the program is.
 async fn pipe<L>(
-    local: L,
+    mut local: L,
     gone: Option<oneshot::Receiver<bool>>,
     opener: mpsc::Sender<OpenRequest>,
     bytes: Arc<Bytes>,
 ) where
     L: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut local = Counted {
-        inner: local,
-        bytes,
-    };
     // No stream is opened before the client speaks, so idle connections cannot hold slots forever.
     let mut first = [0u8; 512];
     let n = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, local.read(&mut first)).await {
@@ -267,7 +269,12 @@ async fn pipe<L>(
         return;
     }
     let Ok(stream) = rx.await else { return };
-    let mut stream = stream.compat();
+    let sent = Arc::new(Notify::new());
+    let mut stream = Counted {
+        inner: stream.compat(),
+        bytes,
+        sent: sent.clone(),
+    };
     let copy = async {
         stream.write_all(&first[..n]).await?;
         stream.flush().await?;
@@ -287,7 +294,14 @@ async fn pipe<L>(
         finished = gone => finished,
     };
     if finished {
-        let _ = tokio::time::timeout(LINGER, copy).await;
+        // Nobody reads an answer any more.
+        let rest = async {
+            tokio::select! {
+                _ = copy => {}
+                () = sent.notified() => {}
+            }
+        };
+        let _ = tokio::time::timeout(LINGER, rest).await;
     }
 }
 
@@ -634,10 +648,7 @@ mod tests {
         drop(s);
         until_idle(&p, Duration::from_secs(1)).await;
         let end = tokio::time::timeout(Duration::from_secs(1), remote.read(&mut buf)).await;
-        assert!(
-            matches!(end, Ok(Ok(0) | Err(_))),
-            "the target still has a connection"
-        );
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "the target was not told");
     }
 
     /// The same while the target reads nothing, so data is stuck on the way to it.
@@ -660,20 +671,49 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_flow_delivers_everything() {
+        const SIZE: usize = 1 << 20;
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let to = target.local_addr().unwrap();
         let (tunnel, _relay) = relay();
         let (p, flows) = flow_proxy(tunnel);
         let mut s = open_flow(&flows, to).await;
         let (mut remote, _) = target.accept().await.unwrap();
-        s.write_all(&[7; 16 * 1024]).await.unwrap();
-        s.shutdown().await.unwrap();
-        drop(s);
-        let mut got = Vec::new();
-        remote.read_to_end(&mut got).await.unwrap();
-        assert_eq!(got.len(), 16 * 1024);
+        let program = tokio::spawn(async move {
+            s.write_all(&vec![7; SIZE]).await.unwrap();
+            s.shutdown().await.unwrap();
+        });
+        // A slow target: all the buffers on the way are full when the program goes.
+        let mut got = 0;
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match remote.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => got += n,
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        program.await.unwrap();
+        assert_eq!(got, SIZE);
         drop(remote);
         until_idle(&p, Duration::from_secs(1)).await;
+    }
+
+    /// The program sent everything and is gone; the target says nothing.
+    #[tokio::test]
+    async fn a_finished_and_dropped_flow_does_not_wait_for_an_answer() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, to).await;
+        let (mut remote, _) = target.accept().await.unwrap();
+        s.write_all(b"bye").await.unwrap();
+        s.shutdown().await.unwrap();
+        drop(s);
+        until_idle(&p, Duration::from_secs(1)).await;
+        let mut got = Vec::new();
+        remote.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"bye");
     }
 
     #[tokio::test]

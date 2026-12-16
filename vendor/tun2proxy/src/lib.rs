@@ -659,6 +659,9 @@ where
     Ok(total)
 }
 
+/// How long the rest of an orderly session may take to reach the server.
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Ends as soon as the application's connection is gone. A reset reads like an orderly end of stream,
 /// after which the proxy's side would stay open for as long as the destination is silent.
 async fn handle_tcp_session(
@@ -667,17 +670,26 @@ async fn handle_tcp_session(
     socket_queue: Dial,
 ) -> crate::Result<()> {
     let stack_session = tcp_stack.stream_sender();
+    let server_done = std::sync::atomic::AtomicBool::new(false);
+    let session = relay_tcp_session(tcp_stack, proxy_handler, socket_queue, &server_done);
+    tokio::pin!(session);
     tokio::select! {
         biased;
-        r = relay_tcp_session(tcp_stack, proxy_handler, socket_queue) => r,
-        () = stack_session.closed() => Ok(()),
+        r = &mut session => return r,
+        () = stack_session.closed() => {}
     }
+    // Only after the server's end of stream can this be an orderly end, with data for it still held here.
+    if server_done.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = tokio::time::timeout(DRAIN_TIMEOUT, session).await;
+    }
+    Ok(())
 }
 
 async fn relay_tcp_session(
     mut tcp_stack: IpStackTcpStream,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
     socket_queue: Dial,
+    server_done: &std::sync::atomic::AtomicBool,
 ) -> crate::Result<()> {
     let (session_info, server_addr) = {
         let handler = proxy_handler.lock().await;
@@ -707,6 +719,7 @@ async fn relay_tcp_session(
         },
         async move {
             let r = copy_and_record_traffic(&mut s_rx, &mut t_tx, false).await;
+            server_done.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Err(err) = t_tx.shutdown().await {
                 log::trace!("{session_info} t_tx shutdown error {err}");
             }
