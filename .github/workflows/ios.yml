@@ -1,24 +1,21 @@
 name: iOS
 
-# The iPhone app: kite-ffi as an XCFramework and the app built against it, without signing.
+# The iPhone app: kite-ffi as an XCFramework and the app built against it, without signing. Work on it
+# is paused: shared code is checked weekly, and at once only when the app itself changes.
 on:
   push:
     branches: [main]
     paths:
       - apps/ios/**
-      - crates/kite-ffi/**
-      - crates/kite-relay/**
-      - Cargo.lock
       - scripts/ios-screens.sh
       - .github/workflows/ios.yml
   pull_request:
     paths:
       - apps/ios/**
-      - crates/kite-ffi/**
-      - crates/kite-relay/**
-      - Cargo.lock
       - scripts/ios-screens.sh
       - .github/workflows/ios.yml
+  schedule:
+    - cron: "47 3 * * 1"
   workflow_dispatch:
 
 permissions:

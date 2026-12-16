@@ -16,7 +16,8 @@ env:
 
 jobs:
   # Pull requests that change only documentation skip the slow build, test and package jobs. Pushes
-  # to main, the weekly run and manual runs always run everything.
+  # to main, the weekly run and manual runs always run everything, except macOS: work on it is
+  # paused and its runners are slow to get, so only the weekly and manual runs use them.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -81,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     steps:
       - if: needs.changes.outputs.code == 'true'
@@ -192,14 +193,15 @@ jobs:
   # can change. The macOS-only code is linted here, since the Linux and Windows jobs do not build it.
   macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: plutil -lint packaging/macos/*.plist
       - run: cargo build --release --locked -p kite-cli
       - run: cargo build --release --locked -p kite-relay --example relay-dev
@@ -210,7 +212,7 @@ jobs:
   # the daemon), used by an administrator, then taken off again with its own uninstall script.
   pkg-macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
