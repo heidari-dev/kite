@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, GetUpdateRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -63,6 +63,16 @@ fn hwnd(handle: &WindowHandle<'_>) -> Option<HWND> {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
         _ => None,
     }
+}
+
+/// Whether Windows lost what the window showed and asks for it again. A redraw the program asked for
+/// itself leaves no such area.
+pub fn lost_content(window: &impl HasWindowHandle) -> bool {
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    // SAFETY: the handle stays borrowed; no rectangle is asked for, and nothing is erased.
+    hwnd(&handle).is_some_and(|hwnd| unsafe { GetUpdateRect(hwnd, std::ptr::null_mut(), 0) != 0 })
 }
 
 /// Removes the resize frame and maximize action from a fixed-size window.
