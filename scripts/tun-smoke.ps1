@@ -127,13 +127,11 @@ function Assert-Identity {
     $file = Get-Content (Join-Path $env:ProgramData 'Kite\adapter.luid') -Raw
     if ($file -ne [string]$found[0].NetLuid) { Fail 'kite0 is not remembered' }
 }
-# How often Windows set up one of Kite's adapters since $Since, from its plug and play log.
-function Adapter-Starts([datetime]$Since) {
-    Start-Sleep -Seconds 2
-    $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'; StartTime = $Since } -ErrorAction SilentlyContinue |
-        Where-Object { $_.Message -match 'SWD\\Wintun\\\{6B697465-' })
-    $events | Sort-Object TimeCreated | ForEach-Object { Write-Host "pnp $($_.Id): $(($_.Message -split "`n")[0].Trim())" }
-    @($events | Where-Object Id -eq 410).Count
+# How often Windows deleted one of Kite's adapters since $Since, from its plug and play log. Kite has to
+# delete an adapter to create it again with another GUID. (A start is only logged for a new GUID.)
+function Adapter-Deletes([datetime]$Since) {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Kernel-PnP/Configuration'; Id = 420; StartTime = $Since } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'SWD\\Wintun\\\{6B697465-' }).Count
 }
 function Assert-Up([bool]$KillSwitch) {
     Wait-For 'the tunnel routes' { (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
@@ -327,8 +325,7 @@ try {
     Kite @('connect', '--tcp', $relay, '--tun')
     Assert-Up $false
     # The first time Windows has to say which LUID it gives.
-    $starts = Adapter-Starts $since
-    if ($fresh -and $starts -ne 2) { Fail "the first start set up the adapter $starts times, not 2" }
+    if ($fresh) { Wait-For 'the adapter to have been created twice' { (Adapter-Deletes $since) -eq 1 } 10 }
     Write-Host 'tunnel is up: routes, DNS server, filters, address and the route to 1.1.1.1 are as expected'
     Kite @('status')
     Write-Rss 'tunnel up'
@@ -463,7 +460,7 @@ try {
     }
     if ((Kite-Filters).Count -ne 0) { Fail 'filters are left after restore' }
 
-    # A new process remembers the adapter: it is there once, and Windows set it up once.
+    # A new process remembers the adapter and creates it once.
     if ($Service) { Restart-Service Kite }
     else {
         $daemon = Start-Logged $Kite @('daemon', '--socket', $pipe, '--state-dir', (Join-Path $work 'state')) 'daemon'
@@ -472,12 +469,14 @@ try {
     $since = Get-Date
     Kite @('connect', '--tcp', $relay, '--tun')
     Assert-Up $false
-    $starts = Adapter-Starts $since
-    if ($starts -ne 1) { Fail "the start after a restart set up the adapter $starts times" }
+    Start-Sleep -Seconds 5
+    if ((Adapter-Deletes $since) -ne 0) { Fail 'the start after a restart created the adapter more than once' }
     Kite @('disconnect')
     Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
     Assert-Clean 'after the second start'
-    Write-Host 'after a restart: one kite0, set up once, with the GUID of its LUID; gone after disconnect'
+    # The log does show the one deletion there is.
+    Wait-For 'the deletion in the log' { (Adapter-Deletes $since) -eq 1 } 10
+    Write-Host 'after a restart: one kite0, created once, with the GUID of its LUID; gone after disconnect'
 
     # What 0.1.0-rc.2 left when it was killed: its state file and its catch-all DNS rule. The next
     # start or restore takes the rule away.
