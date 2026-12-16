@@ -468,7 +468,7 @@ try {
     else {
         $daemon = Start-Logged $Kite @('daemon', '--socket', $pipe, '--state-dir', (Join-Path $work 'state')) 'daemon'
     }
-    Wait-For 'the new process' { & $Kite status --socket $pipe 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
+    Wait-For 'the new process' { & $Kite peers --socket $pipe 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
     $since = Get-Date
     Kite @('connect', '--tcp', $relay, '--tun')
     Assert-Up $false
