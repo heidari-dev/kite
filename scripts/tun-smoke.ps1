@@ -272,6 +272,27 @@ function Test-SocketCut([int]$KitePid) {
     }
 }
 # The daemon's memory, for the pull request; the service is not measured.
+# Windows must see the Internet behind kite0 from the traffic on it, without waiting for its own probe
+# (which cannot succeed here): VPN clients refuse to start on an adapter without Internet.
+function Test-InternetSeen([datetime]$Since) {
+    $guid = (Adapter).InterfaceGuid
+    $seen = { Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-NCSI/Operational'; Id = 4042; StartTime = $Since } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -like "*$guid*" } | Sort-Object TimeCreated }
+    $tcp = [Net.Sockets.TcpClient]::new('203.0.113.5', 80)
+    try {
+        $end = (Get-Date).AddSeconds(60)
+        do {
+            Echo-Tcp $tcp 4000
+            Start-Sleep -Milliseconds 500
+            $events = @(& $seen)
+            $ok = @($events | Where-Object { $_.Message -match 'Capability: Internet.*PassivePacketHops' })
+        } while (-not $ok -and (Get-Date) -lt $end)
+    } finally { $tcp.Dispose() }
+    $events | ForEach-Object { Write-Host ('ncsi {0:HH:mm:ss.fff} {1}' -f $_.TimeCreated, ($_.Message -replace '\s+', ' ')) }
+    if (-not $ok) { Fail 'Windows does not see the Internet behind kite0' }
+    Write-Host 'Windows sees the Internet behind kite0 from its traffic'
+}
+
 function Write-Rss([string]$When) {
     if ($Service) { return }
     $p = Get-Process -Id $daemon.Id
@@ -329,6 +350,7 @@ try {
     Write-Host 'tunnel is up: routes, DNS server, filters, address and the route to 1.1.1.1 are as expected'
     Kite @('status')
     Write-Rss 'tunnel up'
+    Test-InternetSeen $since
     if (-not $Service) { Test-SocketCut $daemon.Id }
 
     if ($FakeVpn) {
