@@ -18,16 +18,14 @@ authors = [
     "B. Blechschmidt",
     "ssrlive",
 ]
-build = "build.rs"
+build = false
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-default-run = "tun2proxy-bin"
 description = "Tunnel interface to proxy"
 homepage = "https://github.com/tun2proxy/tun2proxy"
-readme = "README.md"
 license = "MIT"
 repository = "https://github.com/tun2proxy/tun2proxy"
 
@@ -44,21 +42,7 @@ unshare = [
 
 [lib]
 name = "tun2proxy"
-crate-type = [
-    "staticlib",
-    "cdylib",
-    "lib",
-]
 path = "src/lib.rs"
-
-[[bin]]
-name = "tun2proxy-bin"
-path = "src/bin/main.rs"
-
-[[bin]]
-name = "udpgw-server"
-path = "src/bin/udpgw_server.rs"
-required-features = ["udpgw"]
 
 [dependencies.async-trait]
 version = "0.1.92"
@@ -184,17 +168,6 @@ version = "2.10.0"
 
 [dependencies.url]
 version = "2.5.8"
-
-[build-dependencies.chrono]
-version = "0.4.45"
-features = [
-    "clock",
-    "std",
-]
-default-features = false
-
-[build-dependencies.serde_json]
-version = "1.0.154"
 
 [target.'cfg(target_os="android")'.dependencies.android_logger]
 version = "0.15.1"

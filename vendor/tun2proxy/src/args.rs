@@ -7,7 +7,7 @@ use tproxy_config::IpCidr;
 #[macro_export]
 macro_rules! version_info {
     () => {
-        concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_HASH"), " ", env!("BUILD_TIME"), ")")
+        env!("CARGO_PKG_VERSION")
     };
 }
 

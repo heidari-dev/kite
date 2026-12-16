@@ -1,15 +1,14 @@
-use crate::error::Result;
+use crate::{ProxyStream, error::Result};
 use socks5_impl::{Address, AsyncStreamOperation, StreamOperation, protocol::BufMut};
 use std::{collections::VecDeque, hash::Hash, net::SocketAddr, sync::atomic::Ordering::Relaxed};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
     sync::Mutex,
     time::{Duration, sleep},
 };
+
+type OwnedReadHalf = ReadHalf<ProxyStream>;
+type OwnedWriteHalf = WriteHalf<ProxyStream>;
 
 pub(crate) const UDPGW_LENGTH_FIELD_SIZE: usize = std::mem::size_of::<u16>();
 pub(crate) const UDPGW_MAX_CONNECTIONS: usize = 5;
@@ -412,10 +411,10 @@ impl UdpGwClientStream {
         self.serial_number
     }
 
-    pub fn new(tcp_server_stream: TcpStream) -> Self {
-        let default = "0.0.0.0:0".parse::<SocketAddr>().unwrap();
-        let local_addr = tcp_server_stream.local_addr().unwrap_or(default);
-        let (reader, writer) = tcp_server_stream.into_split();
+    pub fn new(tcp_server_stream: ProxyStream) -> Self {
+        // Only logged; a stream may not have one.
+        let local_addr = SocketAddr::from(([0, 0, 0, 0], 0));
+        let (reader, writer) = tokio::io::split(tcp_server_stream);
         let serial_number = SERIAL_NUMBER.fetch_add(1, Relaxed);
         UdpGwClientStream {
             local_addr,
@@ -515,7 +514,7 @@ impl UdpGwClient {
                 let Some(mut stream_writer) = stream.get_writer() else {
                     continue;
                 };
-                let local_addr = stream_writer.local_addr()?;
+                let local_addr = stream.local_addr();
                 let sn = stream.serial_number();
                 let keepalive_packet: Vec<u8> = Packet::build_keepalive_packet(sn).into();
                 tx += keepalive_packet.len();
@@ -726,7 +725,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let (mut server_side, _) = listener.accept().await.unwrap();
-        let (mut reader, _writer) = client.into_split();
+        let (mut reader, _writer) = tokio::io::split(Box::new(client) as ProxyStream);
 
         match split_at {
             Some(n) => {

@@ -97,6 +97,23 @@ impl From<IpAddr> for SocketDomain {
     }
 }
 
+/// A stream to the proxy server.
+pub trait ProxyIo: AsyncRead + AsyncWrite + std::fmt::Debug + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + std::fmt::Debug + Send + Unpin> ProxyIo for T {}
+pub type ProxyStream = Box<dyn ProxyIo>;
+
+/// Opens streams to the proxy server in place of TCP connections to its address.
+pub type Connector = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<ProxyStream>> + Send>> + Send + Sync>;
+
+/// How the proxy server is reached.
+#[derive(Clone)]
+enum Dial {
+    Direct,
+    #[cfg_attr(not(all(target_os = "linux", feature = "unshare")), allow(dead_code))]
+    Queue(Arc<SocketQueue>),
+    Connector(Connector),
+}
+
 struct SocketQueue {
     tcp_v4: Mutex<Receiver<TcpSocket>>,
     tcp_v6: Option<Mutex<Receiver<TcpSocket>>>,
@@ -281,16 +298,19 @@ mod socket_request_retry_tests {
     }
 }
 
-async fn create_tcp_stream(socket_queue: &Option<Arc<SocketQueue>>, peer: SocketAddr) -> std::io::Result<TcpStream> {
-    match &socket_queue {
-        None => TcpStream::connect(peer).await,
-        Some(queue) => queue.recv_tcp(peer.ip().into()).await?.connect(peer).await,
-    }
+async fn create_tcp_stream(dial: &Dial, peer: SocketAddr) -> std::io::Result<ProxyStream> {
+    Ok(match dial {
+        Dial::Direct => Box::new(TcpStream::connect(peer).await?),
+        Dial::Queue(queue) => Box::new(queue.recv_tcp(peer.ip().into()).await?.connect(peer).await?),
+        Dial::Connector(connect) => connect().await?,
+    })
 }
 
-async fn create_udp_stream(socket_queue: &Option<Arc<SocketQueue>>, peer: SocketAddr) -> std::io::Result<UdpStream> {
-    match &socket_queue {
-        None => {
+async fn create_udp_stream(dial: &Dial, peer: SocketAddr) -> std::io::Result<UdpStream> {
+    match dial {
+        // A connector replaces every socket to the proxy; UDP then needs udpgw.
+        Dial::Connector(_) => Err(ErrorKind::Unsupported.into()),
+        Dial::Direct => {
             let bind_addr = match peer {
                 SocketAddr::V4(_) => SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0)),
                 SocketAddr::V6(_) => SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
@@ -299,7 +319,7 @@ async fn create_udp_stream(socket_queue: &Option<Arc<SocketQueue>>, peer: Socket
             socket.connect(peer).await?;
             UdpStream::from_tokio(socket, peer).await
         }
-        Some(queue) => {
+        Dial::Queue(queue) => {
             let socket = queue.recv_udp(peer.ip().into()).await?;
             socket.connect(peer).await?;
             UdpStream::from_tokio(socket, peer).await
@@ -316,6 +336,20 @@ async fn create_udp_stream(socket_queue: &Option<Arc<SocketQueue>>, peer: Socket
 /// # Returns
 /// * The number of sessions while exiting
 pub async fn run<D>(device: D, mtu: u16, args: Args, shutdown_token: CancellationToken) -> crate::Result<usize>
+where
+    D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    run_with(device, mtu, args, None, shutdown_token).await
+}
+
+/// Like [`run`]; with a `connector` no socket to the proxy server is ever opened.
+pub async fn run_with<D>(
+    device: D,
+    mtu: u16,
+    args: Args,
+    connector: Option<Connector>,
+    shutdown_token: CancellationToken,
+) -> crate::Result<usize>
 where
     D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -342,19 +376,21 @@ where
 
     #[cfg(all(target_os = "linux", feature = "unshare"))]
     let socket_queue = match args.socket_transfer_fd {
-        None => None,
+        None => Dial::Direct,
         Some(fd) => {
             use crate::socket_transfer::{reconstruct_socket, reconstruct_transfer_socket};
 
             let fd = reconstruct_socket(fd)?;
             let socket = reconstruct_transfer_socket(fd)?;
             let socket = Arc::new(Mutex::new(socket));
-            Some(Arc::new(create_socket_queue(socket, ipv6_enabled)))
+            Dial::Queue(Arc::new(create_socket_queue(socket, ipv6_enabled)))
         }
     };
 
     #[cfg(not(all(target_os = "linux", feature = "unshare")))]
-    let socket_queue = None;
+    let socket_queue = Dial::Direct;
+
+    let socket_queue = connector.map_or(socket_queue, Dial::Connector);
 
     use socks5_impl::protocol::Version::{V4, V5};
     let mgr: Arc<dyn ProxyHandlerManager> = match args.proxy.proxy_type {
@@ -623,10 +659,25 @@ where
     Ok(total)
 }
 
+/// Ends as soon as the application's connection is gone. A reset reads like an orderly end of stream,
+/// after which the proxy's side would stay open for as long as the destination is silent.
 async fn handle_tcp_session(
+    tcp_stack: IpStackTcpStream,
+    proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
+    socket_queue: Dial,
+) -> crate::Result<()> {
+    let stack_session = tcp_stack.stream_sender();
+    tokio::select! {
+        biased;
+        r = relay_tcp_session(tcp_stack, proxy_handler, socket_queue) => r,
+        () = stack_session.closed() => Ok(()),
+    }
+}
+
+async fn relay_tcp_session(
     mut tcp_stack: IpStackTcpStream,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
-    socket_queue: Option<Arc<SocketQueue>>,
+    socket_queue: Dial,
 ) -> crate::Result<()> {
     let (session_info, server_addr) = {
         let handler = proxy_handler.lock().await;
@@ -673,7 +724,7 @@ async fn handle_udp_gateway_session(
     udpgw_client: Arc<UdpGwClient>,
     udp_dst: &socks5_impl::Address,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
-    socket_queue: Option<Arc<SocketQueue>>,
+    socket_queue: Dial,
     ipv6_enabled: bool,
 ) -> crate::Result<()> {
     let proxy_server_addr = { proxy_handler.lock().await.get_server_addr() };
@@ -828,7 +879,7 @@ async fn handle_udp_associate_session(
     mut udp_stack: IpStackUdpStream,
     proxy_type: ProxyType,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
-    socket_queue: Option<Arc<SocketQueue>>,
+    socket_queue: Dial,
     ipv6_enabled: bool,
 ) -> crate::Result<()> {
     use socks5_impl::{Address, StreamOperation, protocol::UdpHeader};
@@ -928,7 +979,7 @@ async fn handle_udp_associate_session(
 async fn handle_dns_over_tcp_session(
     mut udp_stack: IpStackUdpStream,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
-    socket_queue: Option<Arc<SocketQueue>>,
+    socket_queue: Dial,
     ipv6_enabled: bool,
 ) -> crate::Result<()> {
     let (session_info, server_addr) = {
@@ -1019,7 +1070,7 @@ fn decode_dns_tcp_responses(buffer: &mut Vec<u8>, received: &[u8], ipv6_enabled:
 /// This function is used to handle the business logic of tun2proxy and SOCKS5 server.
 /// When handling UDP proxy, the return value UDP associate IP address is the result of this business logic.
 /// However, when handling TCP business logic, the return value Ok(None) is meaningless, just indicating that the operation was successful.
-async fn handle_proxy_session(server: &mut TcpStream, proxy_handler: Arc<Mutex<dyn ProxyHandler>>) -> crate::Result<Option<SocketAddr>> {
+async fn handle_proxy_session(server: &mut ProxyStream, proxy_handler: Arc<Mutex<dyn ProxyHandler>>) -> crate::Result<Option<SocketAddr>> {
     let mut launched = false;
     let mut proxy_handler = proxy_handler.lock().await;
     let dir = OutgoingDirection::ToServer;
