@@ -3,8 +3,10 @@
 use kite_relay::{noise, serve, Config};
 use std::future::poll_fn;
 use std::net::SocketAddr;
+use std::task::Poll;
 use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 type Stream = Compat<yamux::Stream>;
@@ -23,8 +25,8 @@ async fn echo_server() -> SocketAddr {
     addr
 }
 
-/// Starts a relay on one end of an in-memory tunnel and opens `n` streams from the other.
-async fn open_streams(n: usize) -> Vec<Stream> {
+/// Starts a relay on one end of an in-memory tunnel; each request gets a new stream from the other.
+async fn opener() -> mpsc::Sender<oneshot::Sender<Stream>> {
     let (client, server) = duplex(64 * 1024);
     let cfg = Config {
         allow_loopback: true,
@@ -42,13 +44,37 @@ async fn open_streams(n: usize) -> Vec<Stream> {
         yamux::Config::default(),
         yamux::Mode::Client,
     );
+    let (tx, mut requests) = mpsc::channel::<oneshot::Sender<Stream>>(1);
+    // The connection only moves bytes while it is polled.
+    tokio::spawn(poll_fn(move |cx| {
+        while let Poll::Ready(Some(reply)) = requests.poll_recv(cx) {
+            let Poll::Ready(stream) = conn.poll_new_outbound(cx) else {
+                panic!("too many streams at once");
+            };
+            let _ = reply.send(stream.unwrap().compat());
+        }
+        while let Poll::Ready(next) = conn.poll_next_inbound(cx) {
+            if next.is_none() {
+                return Poll::Ready(());
+            }
+        }
+        Poll::Pending
+    }));
+    tx
+}
+
+async fn open(opener: &mpsc::Sender<oneshot::Sender<Stream>>) -> Stream {
+    let (tx, rx) = oneshot::channel();
+    opener.send(tx).await.unwrap();
+    rx.await.unwrap()
+}
+
+async fn open_streams(n: usize) -> Vec<Stream> {
+    let opener = opener().await;
     let mut streams = Vec::new();
     for _ in 0..n {
-        let stream = poll_fn(|cx| conn.poll_new_outbound(cx)).await.unwrap();
-        streams.push(stream.compat());
+        streams.push(open(&opener).await);
     }
-    // The connection only moves bytes while it is polled.
-    tokio::spawn(async move { while poll_fn(|cx| conn.poll_next_inbound(cx)).await.is_some() {} });
     streams
 }
 
@@ -96,6 +122,31 @@ async fn serves_100_concurrent_connections() {
     }
     for t in tasks {
         t.await.unwrap();
+    }
+}
+
+/// The computer cannot know how many dropped streams the phone still holds, so one too many may only
+/// cost that one.
+#[tokio::test]
+async fn a_stream_past_the_limit_is_refused_and_the_tunnel_stays() {
+    let echo = echo_server().await;
+    let opener = opener().await;
+    let mut streams = Vec::new();
+    for _ in 0..kite_relay::MAX_STREAMS {
+        let mut s = open(&opener).await;
+        assert_eq!(socks_connect(&mut s, echo).await, 0);
+        streams.push(s);
+    }
+    for _ in 0..20 {
+        let mut s = open(&opener).await;
+        let _ = s.write_all(&[5, 1, 0]).await;
+        assert!(matches!(s.read(&mut [0; 1]).await, Ok(0) | Err(_)));
+    }
+    for s in &mut streams {
+        s.write_all(b"still here").await.unwrap();
+        let mut back = [0; 10];
+        s.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"still here");
     }
 }
 
