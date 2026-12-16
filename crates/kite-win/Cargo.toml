@@ -14,7 +14,7 @@ tokio = { version = "1.53", features = ["io-util", "net", "sync", "time"] }
 # tun2proxy already depends on it, for its own service.
 windows-service = "0.8"
 # The version tun and tun2proxy already use.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",
   "Win32_Devices_Usb",
