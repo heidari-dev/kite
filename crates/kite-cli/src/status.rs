@@ -154,7 +154,7 @@ mod tests {
         let mut text = String::new();
         let mut s = UnixStream::connect(&sock).await.unwrap();
         s.read_to_string(&mut text).await.unwrap();
-        assert!(text.contains("streams: 3 of 224"), "{text}");
+        assert!(text.contains("streams: 3 of 992"), "{text}");
         assert!(
             text.contains("mode: SOCKS5 proxy on 127.0.0.1:1080"),
             "{text}"
