@@ -37,7 +37,7 @@ impl log::Log for Watch {
             && r.args().to_string().starts_with("Too many sessions")
             && REFUSED.fetch_add(1, Ordering::Relaxed) == 0
         {
-            eprintln!("kite: flow limit reached ({MAX_SESSIONS}); new connections wait for old ones to close");
+            eprintln!("kite: {} flow limit reached ({MAX_SESSIONS}); new connections wait for old ones to close", crate::session::stamp());
         }
     }
 
@@ -95,8 +95,8 @@ mod tests {
     fn refused_flows_are_counted() {
         let mut args = Args::default();
         limit(&mut args).unwrap();
-        assert_eq!((args.udp_timeout, args.max_sessions), (60, 218));
-        log::warn!(target: "tun2proxy", "Too many sessions that over 218, dropping new session");
+        assert_eq!((args.udp_timeout, args.max_sessions), (60, 986));
+        log::warn!(target: "tun2proxy", "Too many sessions that over 986, dropping new session");
         log::warn!(target: "tun2proxy", "something else");
         log::warn!(target: "other", "Too many sessions");
         assert_eq!(refused(), 1);

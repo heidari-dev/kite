@@ -220,7 +220,7 @@ fn log(req: &Request) {
         Request::RemovePeer { .. } => "remove_peer".into(),
         _ => return,
     };
-    eprintln!("kite: {what}");
+    eprintln!("kite: {} {what}", crate::session::stamp());
 }
 
 struct Daemon {

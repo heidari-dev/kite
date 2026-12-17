@@ -44,6 +44,16 @@ where
 {
     let deadline = Instant::now() + cfg.connect_timeout;
     let target = timeout_at(deadline, handshake(&mut client)).await??;
+    if target == Target::Ip(crate::LIMIT_ADDR) {
+        let limit = u16::try_from(cfg.max_streams).unwrap_or(u16::MAX);
+        let answer = SocketAddr::new(crate::LIMIT_ADDR.ip(), limit);
+        timeout(
+            cfg.connect_timeout,
+            reply(&mut client, REP_OK, Some(answer)),
+        )
+        .await??;
+        return Ok(());
+    }
     if target == Target::Ip(udpgw::ADDR) {
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return udpgw::serve(client, cfg).await;

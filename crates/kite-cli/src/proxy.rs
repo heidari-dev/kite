@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -16,9 +17,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
-/// Most concurrent streams. The relay closes the whole tunnel past 256 and may keep a stream for
-/// up to its connect timeout after this side dropped it, hence the headroom.
-pub const MAX_STREAMS: usize = 224;
+/// Most concurrent streams, with a phone that takes as many. The relay may keep a stream for a moment
+/// after this side dropped it, hence the headroom.
+pub const MAX_STREAMS: usize = kite_relay::MAX_STREAMS - HEADROOM;
+const HEADROOM: usize = 32;
+
+/// The cap until the phone says what it takes: older ones close the whole tunnel past 256.
+const OLD_PHONE: usize = 256 - HEADROOM;
 
 /// Copy buffer per direction per connection, and what an in-memory flow holds per direction.
 const BUF: usize = 16 * 1024;
@@ -202,13 +207,21 @@ where
     let driver = drive(tunnel, requests);
     tokio::pin!(driver, shutdown);
     let mut conns = JoinSet::new();
+    let cap = Arc::new(AtomicUsize::new(OLD_PHONE));
+    let (asker, answer) = (opener.clone(), cap.clone());
+    conns.spawn(async move {
+        if let Some(limit) = ask_limit(asker).await {
+            let limit = limit.saturating_sub(HEADROOM);
+            answer.store(limit.clamp(1, MAX_STREAMS), Ordering::Relaxed);
+        }
+    });
     loop {
         active.store(conns.len(), Ordering::Relaxed);
         tokio::select! {
             r = &mut driver => return r,
             Some(_) = conns.join_next() => {}
             // At the cap new connections wait: in the kernel's accept queue, or in tun2proxy.
-            accepted = source.accept(), if conns.len() < MAX_STREAMS => match accepted {
+            accepted = source.accept(), if conns.len() < cap.load(Ordering::Relaxed) => match accepted {
                 Ok(local) => {
                     let (opener, bytes) = (opener.clone(), bytes.clone());
                     match local {
@@ -230,6 +243,29 @@ where
             }
         }
     }
+}
+
+/// Asks the phone how many streams it takes; `None` from one that does not know the question.
+async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
+    let ask = async {
+        let (tx, rx) = oneshot::channel();
+        opener.send(tx).await.ok()?;
+        let mut s = rx.await.ok()?.compat();
+        let SocketAddr::V4(to) = kite_relay::LIMIT_ADDR else {
+            return None;
+        };
+        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+        request.extend_from_slice(&to.ip().octets());
+        request.extend_from_slice(&to.port().to_be_bytes());
+        s.write_all(&request).await.ok()?;
+        let mut reply = [0; 12];
+        s.read_exact(&mut reply).await.ok()?;
+        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
+            .then(|| usize::from(u16::from_be_bytes([reply[10], reply[11]])))
+    };
+    tokio::time::timeout(Duration::from_secs(15), ask)
+        .await
+        .ok()?
 }
 
 /// Pipes one local connection into a new stream until both sides are done, or the program is `gone`.
@@ -364,7 +400,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
+
+    /// What a phone that takes 256 leaves.
+    const CAP: usize = 224;
     use tokio::io::duplex;
     use tokio::task::JoinHandle;
 
@@ -387,6 +425,7 @@ mod tests {
         let (client, server) = duplex(64 * 1024);
         let cfg = kite_relay::Config {
             allow_loopback: true,
+            max_streams: CAP + HEADROOM,
             ..kite_relay::Config::default()
         };
         (client, tokio::spawn(kite_relay::serve(server, cfg)))
@@ -494,12 +533,12 @@ mod tests {
         let (tunnel, relay) = relay();
         let p = proxy(tunnel).await;
         let mut open = Vec::new();
-        for _ in 0..MAX_STREAMS {
+        for _ in 0..CAP {
             let mut s = TcpStream::connect(p.addr).await.unwrap();
             assert_eq!(socks_connect(&mut s, echo).await, 0);
             open.push(s);
         }
-        assert_eq!(p.active.load(Ordering::Relaxed), MAX_STREAMS);
+        assert_eq!(p.active.load(Ordering::Relaxed), CAP);
 
         // One more connects in the kernel but gets no stream yet.
         let mut extra = TcpStream::connect(p.addr).await.unwrap();
@@ -754,16 +793,35 @@ mod tests {
         assert!(other.await.is_ok(), "a stuck flow blocked another one");
     }
 
+    /// A browser and a VPN client together open more than the 224 that older phones allow.
+    #[tokio::test]
+    async fn a_phone_that_takes_more_gets_more() {
+        let echo = echo_server().await;
+        let (client, server) = duplex(64 * 1024);
+        let cfg = kite_relay::Config {
+            allow_loopback: true,
+            max_streams: 300 + HEADROOM,
+            ..kite_relay::Config::default()
+        };
+        tokio::spawn(kite_relay::serve(server, cfg));
+        let (_p, flows) = flow_proxy(client);
+        let mut open = Vec::new();
+        for i in 0..300 {
+            let s = tokio::time::timeout(Duration::from_secs(5), open_flow(&flows, echo)).await;
+            open.push(s.unwrap_or_else(|_| panic!("connection {i} was not taken")));
+        }
+    }
+
     #[tokio::test]
     async fn flows_past_the_cap_wait_outside() {
         let echo = echo_server().await;
         let (tunnel, _relay) = relay();
         let (p, flows) = flow_proxy(tunnel);
         let mut open = Vec::new();
-        for _ in 0..MAX_STREAMS {
+        for _ in 0..CAP {
             open.push(open_flow(&flows, echo).await);
         }
-        assert_eq!(p.active.load(Ordering::Relaxed), MAX_STREAMS);
+        assert_eq!(p.active.load(Ordering::Relaxed), CAP);
         let extra = tokio::spawn(async move { open_flow(&flows, echo).await });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!extra.is_finished(), "served past the cap");

@@ -27,6 +27,22 @@ use tokio::sync::{mpsc, watch};
 
 /// First wait before dialling again after a lost link, doubled up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
+/// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
+/// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// The time for the log (UTC); the Windows service's file has no other.
+pub fn stamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    format!(
+        "{:02}:{:02}:{:02}Z",
+        now / 3600 % 24,
+        now / 60 % 60,
+        now % 60
+    )
+}
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 pub struct Params {
@@ -183,7 +199,7 @@ impl Link {
     /// at another address (a new hotspot subnet, a new DHCP lease), so when the old one fails it is
     /// looked up again, and the kill switch is told to let the new address through.
     async fn redial(&self, phones: &Phones) -> io::Result<(Tunnel, Option<SocketAddr>)> {
-        // Runs only with the kill switch on (`keep` redials only then), which is what `permit` serves.
+        // With the kill switch on, `permit` keeps the way to the phone open; without it there is no block.
         let lost = match self.establish(phones).await {
             Ok(tunnel) => return Ok(tunnel),
             Err(e) => e,
@@ -375,19 +391,31 @@ async fn keep(
         let Err(lost) = ended else {
             return Ok(());
         };
-        if !reconnect {
+        eprintln!("kite: {} link lost: {lost}", stamp());
+        let unpaired = lost.kind() == io::ErrorKind::PermissionDenied;
+        if !reconnect && unpaired {
             return Err(lost);
         }
+        let give_up = (!reconnect).then(|| tokio::time::Instant::now() + GRACE);
+        let expired = async {
+            match give_up {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expired);
         shared.set(State::Reconnecting, Some(lost.to_string()));
         let mut delay = MIN_BACKOFF;
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
+                () = &mut expired => return Err(lost),
                 never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
+                () = &mut expired => return Err(lost),
                 never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,
@@ -396,6 +424,7 @@ async fn keep(
             }
             delay = (delay * 2).min(MAX_BACKOFF);
         };
+        eprintln!("kite: {} link back", stamp());
         shared.live().reconnects += 1;
     }
 }
