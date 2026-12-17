@@ -30,6 +30,7 @@ async fn opener() -> mpsc::Sender<oneshot::Sender<Stream>> {
     let (client, server) = duplex(64 * 1024);
     let cfg = Config {
         allow_loopback: true,
+        max_streams: 256,
         ..Config::default()
     };
     let phone = noise::StaticKey::generate().unwrap();
@@ -132,7 +133,7 @@ async fn a_stream_past_the_limit_is_refused_and_the_tunnel_stays() {
     let echo = echo_server().await;
     let opener = opener().await;
     let mut streams = Vec::new();
-    for _ in 0..kite_relay::MAX_STREAMS {
+    for _ in 0..256 {
         let mut s = open(&opener).await;
         assert_eq!(socks_connect(&mut s, echo).await, 0);
         streams.push(s);
