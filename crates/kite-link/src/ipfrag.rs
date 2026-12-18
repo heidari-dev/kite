@@ -13,7 +13,7 @@ use etherparse::{
 };
 use std::collections::VecDeque;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 use std::time::{Duration, Instant};
@@ -278,6 +278,54 @@ fn add_hops(packet: &mut [u8]) -> Option<()> {
     Some(())
 }
 
+/// The part of `packet` that a program on this computer sent from `source` for the tunnel to carry, or
+/// None. `packet` is what a raw socket read on an adapter: anything the computer sends or receives
+/// there, whole, as fragments or as a large send that the adapter would have cut up.
+///
+/// Only TCP and UDP over IPv4 pass, to an address that is not on the adapter's own link (`source` with
+/// its /30), the computer itself or a group. Checksums are left as they are: the adapter may have been
+/// meant to fill them in, and the stack does not look at them.
+pub fn sent_from(packet: &mut [u8], source: Ipv4Addr) -> Option<&[u8]> {
+    let header = usize::from(*packet.first()? & 0xf) * 4;
+    if packet[0] >> 4 != 4 || header < 20 || packet.len() < header {
+        return None;
+    }
+    let address = |at: usize| Some(Ipv4Addr::from(*packet.get(at..at + 4)?.first_chunk::<4>()?));
+    let (from, to) = (address(12)?, address(16)?);
+    let link = |ip: Ipv4Addr| u32::from(ip) >> 2;
+    if from != source
+        || link(to) == link(source)
+        || to.is_loopback()
+        || to.is_unspecified()
+        || to.octets()[0] >= 224
+        || !matches!(packet[9], 6 | 17)
+    {
+        return None;
+    }
+    let mut total = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+    // A large send has no length yet.
+    if total == 0 {
+        let length = u16::try_from(packet.len()).ok()?;
+        packet[2..4].copy_from_slice(&length.to_be_bytes());
+        total = packet.len();
+    }
+    if total < header {
+        return None;
+    }
+    packet.get(..total)
+}
+
+/// Whether `packet` is for one of `addresses`, or is not IPv4.
+pub fn is_for(packet: &[u8], addresses: &[Ipv4Addr]) -> bool {
+    match packet.first() {
+        Some(first) if first >> 4 == 4 => packet
+            .get(16..20)
+            .and_then(|to| to.first_chunk::<4>())
+            .is_some_and(|to| addresses.contains(&Ipv4Addr::from(*to))),
+        _ => true,
+    }
+}
+
 /// A TUN device whose reads come out reassembled and whose writes go in no bigger than `mtu`.
 /// It expects one IP packet per read and write, as a TUN device and the stack use it.
 pub struct Device<D> {
@@ -506,6 +554,78 @@ mod tests {
     fn largest_ipv4_datagram_fits_one_packet_again() {
         let packet = udp4(usize::from(u16::MAX) - 28);
         assert_eq!(roundtrip(&packet, |_| {}).len(), packet.len());
+    }
+
+    #[test]
+    fn only_what_a_program_sent_is_taken_from_the_adapter() {
+        const SOURCE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+        let udp = |from: [u8; 4], to: [u8; 4]| {
+            let mut p = Vec::new();
+            PacketBuilder::ipv4(from, to, 64)
+                .udp(500, 4500)
+                .write(&mut p, &[7; 100])
+                .unwrap();
+            p
+        };
+        let own = SOURCE.octets();
+        let good = udp(own, [203, 0, 113, 9]);
+        assert_eq!(sent_from(&mut good.clone(), SOURCE), Some(&good[..]));
+        for (from, to) in [
+            // An answer, the link itself, the computer, groups and broadcasts.
+            ([203, 0, 113, 9], own),
+            (own, [198, 51, 100, 2]),
+            (own, [198, 51, 100, 3]),
+            (own, [127, 0, 0, 1]),
+            (own, [0, 0, 0, 0]),
+            (own, [224, 0, 0, 251]),
+            (own, [255, 255, 255, 255]),
+            ([198, 18, 0, 1], [203, 0, 113, 9]),
+        ] {
+            assert_eq!(
+                sent_from(&mut udp(from, to), SOURCE),
+                None,
+                "{from:?} {to:?}"
+            );
+        }
+        let mut icmp = good.clone();
+        icmp[9] = 1;
+        assert_eq!(sent_from(&mut icmp, SOURCE), None);
+        assert_eq!(sent_from(&mut udp6(100), SOURCE), None);
+        // Cut short anywhere, it is dropped, never read past its end.
+        for n in 0..good.len() {
+            assert_eq!(sent_from(&mut good[..n].to_vec(), SOURCE), None, "{n}");
+        }
+        // Padding is cut off, and a header that lies about its length is refused.
+        let mut padded = [&good[..], &[0; 9]].concat();
+        assert_eq!(sent_from(&mut padded, SOURCE), Some(&good[..]));
+        let mut lying = good.clone();
+        lying[3] = 19;
+        assert_eq!(sent_from(&mut lying, SOURCE), None);
+        // A large send: no length in the header, more than the MTU.
+        let mut large = udp(own, [203, 0, 113, 9]);
+        large.resize(9000, 1);
+        large[2..4].fill(0);
+        let taken = sent_from(&mut large, SOURCE).unwrap();
+        assert_eq!(
+            (taken.len(), &taken[2..4]),
+            (9000, &9000u16.to_be_bytes()[..])
+        );
+        let mut too_large = udp(own, [203, 0, 113, 9]);
+        too_large.resize(70_000, 1);
+        too_large[2..4].fill(0);
+        assert_eq!(sent_from(&mut too_large, SOURCE), None);
+    }
+
+    #[test]
+    fn only_the_tunnels_own_addresses_get_an_answer() {
+        let ours = [
+            Ipv4Addr::new(203, 0, 113, 9),
+            Ipv4Addr::new(198, 51, 100, 1),
+        ];
+        assert!(is_for(&udp4(10), &ours));
+        assert!(!is_for(&udp4(10), &ours[1..]));
+        assert!(is_for(&udp6(10), &ours));
+        assert!(!is_for(&udp4(10)[..19], &ours));
     }
 
     #[test]

@@ -10,6 +10,8 @@ rust-version.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+# The raw socket that reads the Ethernet adapter.
+socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1.53", features = ["io-util", "net", "sync", "time"] }
 # tun2proxy already depends on it, for its own service.
 windows-service = "0.8"
