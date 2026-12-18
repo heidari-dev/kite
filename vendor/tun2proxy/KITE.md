@@ -15,6 +15,8 @@ What Kite changed:
 - Data that the server sends in the same read as the proxy's reply is kept (upstream's fix in 0.8.8).
 - `run_with` also takes an `OnConnect`, told for every TCP session whether the proxy reached the target. A
   session whose connect failed is then dropped instead of shut down, since its handshake is not finished.
+- The SOCKS5 greeting and the request go out together when there is no password, which saves a trip to the
+  proxy for each connection.
 - The version text no longer needs the build script.
 
 To update: replace the sources with the new crate's and apply the same change again

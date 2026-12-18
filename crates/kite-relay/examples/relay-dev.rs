@@ -64,7 +64,10 @@ fn main() -> std::io::Result<()> {
         });
         loop {
             let (tunnel, peer) = match listener.accept().await {
-                Ok(accepted) => accepted,
+                Ok(accepted) => {
+                    let _ = accepted.0.set_nodelay(true);
+                    accepted
+                }
                 Err(e) => {
                     eprintln!("accept: {e}");
                     continue;
