@@ -160,7 +160,11 @@ async fn connect(target: &Target, cfg: &Config) -> io::Result<TcpStream> {
             ))
         };
         match attempt {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                // Small packets go on at once, as the program sent them, not after the answer to the last.
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
             Err(e) => last = Some(e),
         }
     }
@@ -378,6 +382,16 @@ mod tests {
         let (mut client, _task) = start(loopback_cfg());
         assert_eq!(request(&mut client, &ip_request(echo)).await, REP_OK);
         assert_echo(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn small_writes_do_not_wait_for_the_target() {
+        let target = Target::Ip(echo_server("127.0.0.1:0").await);
+        assert!(connect(&target, &loopback_cfg())
+            .await
+            .unwrap()
+            .nodelay()
+            .unwrap());
     }
 
     #[tokio::test]
