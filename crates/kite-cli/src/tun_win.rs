@@ -281,15 +281,20 @@ async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: Cance
         let tap = ethernet::Tap::open(ETHERNET)?;
         firewall::permit_ethernet(Some(luid))?;
         route::set_weak_receive(kite0, true)?;
-        let mut buf = vec![0; usize::from(STACK_MTU)];
-        loop {
-            let n = tap.recv(&mut buf).await?;
-            if let Some(packet) = sent_from(&mut buf[..n], ETHERNET) {
-                if packets.send(packet.to_vec()).await.is_err() {
-                    return Ok(());
+        tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0; usize::from(STACK_MTU)];
+            while !packets.is_closed() {
+                let Some(n) = tap.recv(&mut buf)? else {
+                    continue;
+                };
+                if let Some(packet) = sent_from(&mut buf[..n], ETHERNET) {
+                    // An error is the end of the tunnel.
+                    let _ = packets.blocking_send(packet.to_vec());
                 }
             }
-        }
+            Ok(())
+        })
+        .await?
     };
     let ended: io::Result<()> = tokio::select! {
         biased;

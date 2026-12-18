@@ -47,6 +47,9 @@ const READY: Duration = Duration::from_secs(20);
 /// Read but not yet taken packets the system keeps.
 const BACKLOG: usize = 2 << 20;
 
+/// How long a read waits before its thread may look whether to stop.
+const TURN: Duration = Duration::from_secs(1);
+
 /// One change to the device at a time: a removal waits for a creation that was told to stop.
 static CHANGING: Mutex<()> = Mutex::new(());
 
@@ -383,8 +386,9 @@ fn guid(interface: &str) -> Option<u128> {
     u128::from_str_radix(&hex, 16).ok()
 }
 
-/// Reads every IPv4 packet on the adapter with a given address, sent and received.
-pub struct Tap(tokio::net::UdpSocket);
+/// Reads every IPv4 packet on the adapter with a given address, sent and received. It blocks, for a
+/// thread of its own: through the runtime's poller every window of a TCP connection waits its turn.
+pub struct Tap(UdpSocket);
 
 impl Tap {
     /// Needs an administrator, as every raw socket.
@@ -412,14 +416,24 @@ impl Tap {
         if done != 0 {
             return Err(io::Error::last_os_error());
         }
-        socket.set_nonblocking(true)?;
-        Ok(Self(tokio::net::UdpSocket::from_std(UdpSocket::from(
-            socket,
-        ))?))
+        socket.set_read_timeout(Some(TURN))?;
+        Ok(Self(socket.into()))
     }
 
-    pub async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.recv(buf).await
+    /// The next packet's length in `buf`, or None after [`TURN`] without one.
+    pub fn recv(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        match self.0.recv(buf) {
+            Ok(n) => Ok(Some(n)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
