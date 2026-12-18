@@ -174,8 +174,8 @@ struct Link {
     reached: Mutex<Option<SocketAddr>>,
     tun: bool,
     key: StaticKey,
-    /// Where the ADB key is, for a phone reached directly over USB.
-    adb_key: std::path::PathBuf,
+    /// For the ADB key and the phone's last address.
+    store: Store,
 }
 
 impl Link {
@@ -187,7 +187,7 @@ impl Link {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let stream = dial(&transport, self.tun, &self.adb_key).await?;
+        let stream = dial(&transport, self.tun, &self.store).await?;
         let relay = stream.peer_addr().ok();
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = relay;
         let known = phones.list().clone();
@@ -213,7 +213,7 @@ impl Link {
         if self.permit(old, true).await.is_err() {
             return Err(lost);
         }
-        let found = crate::find_phone(self.mark()).await;
+        let found = crate::find_phone(self.mark(), &self.store).await;
         let new = found.as_ref().ok().copied().or(old);
         // Failing to close the lookup again is not worth losing the new address for.
         let _ = self.permit(new, false).await;
@@ -290,14 +290,18 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
     };
     let link = Link {
         // Once, before the tunnel exists, so the first dial does not wait on a lookup twice.
-        transport: Mutex::new(crate::resolve(&p.transport).await?),
+        transport: Mutex::new(crate::resolve(&p.transport, store).await?),
         lookup: matches!(p.transport, Transport::Wifi(None)),
         reached: Mutex::new(None),
         tun: p.tun,
         key: store.key()?,
-        adb_key: store.adb_key_path(),
+        store: store.clone(),
     };
     let (first, relay) = link.establish(&shared.phones).await?;
+    if let (Transport::Wifi(_), Some(at)) = (&p.transport, relay) {
+        // Only a help for the next lookup; the connection is up without it.
+        let _ = store.save_last_wifi(at);
+    }
     Ok(Started {
         link,
         first,

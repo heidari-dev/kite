@@ -54,6 +54,8 @@ Windows asks for administrator permission.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
 the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.
+If the phone has a VPN on, its app usually has to allow the local network (often called
+**Allow LAN**); without that, use the cable.
 
 If Connect shows **Pair again**, keep Kite open and sharing on the phone. Click **Pair again**
 on the computer, enter the new code on the phone and click **Done** once it says Code accepted.

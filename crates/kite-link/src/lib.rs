@@ -7,6 +7,7 @@ pub mod adb;
 mod bundled;
 pub mod connects;
 pub mod ipfrag;
+pub mod knock;
 pub mod mdns;
 pub mod usb;
 pub mod usbmux;

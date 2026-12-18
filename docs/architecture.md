@@ -233,7 +233,14 @@ opens it:
 - **WiFi**: a TCP connection to the phone's port 47810, on the phone's WiFi, hotspot or ethernet
   address. It is off until the user turns on "Share over WiFi". `kite connect --wifi` finds the
   phone with one mDNS question (`_kite._tcp`); the answer only gives a port, and the Noise
-  handshake decides whether it is the right phone.
+  handshake decides whether it is the right phone. If nobody answers, it tries the gateways' addresses
+  and the phone's last one (`kite-link::knock`): with a VPN on, older Android routes its unicast
+  mDNS answer into the VPN.
+- **WiFi with a VPN on the phone**: replies are not the problem, Android keeps an accepted connection
+  on the interface it came in on. But from Android 10 (with Linux 4.9 or newer) an eBPF filter drops
+  everything that reaches an app covered by a VPN from any interface but the VPN's and the loopback, if
+  the VPN has the default route and does not call `allowBypass`. The app cannot turn it off. It detects
+  the case (`WifiShare.vpnBlocks`) and says what to switch on. USB arrives on the loopback and passes.
 - **iPhone over USB** (usbmux): the computer asks usbmuxd, the system service that owns the USB link
   to Apple devices, for a connection to TCP port 47810 of the iPhone, where the app listens on its
   loopback address while it shares (`kite-link::usbmux`). After the reply the socket is the byte

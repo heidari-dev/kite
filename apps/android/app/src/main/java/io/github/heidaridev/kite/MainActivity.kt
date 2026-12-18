@@ -494,6 +494,7 @@ class MainActivity : Activity() {
         val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
         val noWifi = wifi.isChecked && serving && WifiShare.synced && wifiError == null && WifiShare.listening.isEmpty()
+        val vpnBlocks = wifi.isChecked && serving && WifiShare.blockedByVpn && WifiShare.listening.isNotEmpty()
 
         // Which step: the first run until a computer is paired, or "Add another computer".
         if (step == 0 && (relay != null || RelayService.loaded) && peers.isEmpty()) {
@@ -608,6 +609,7 @@ class MainActivity : Activity() {
                 error != null -> getString(R.string.error_plain)
                 step == 1 || stopping || !serving -> ""
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
+                vpnBlocks -> getString(R.string.wifi_blocked)
                 notice != 0 -> getString(notice)
                 relay != null -> getString(R.string.status_waiting)
                 else -> ""
@@ -628,6 +630,7 @@ class MainActivity : Activity() {
             when {
                 needOpensDeveloperOptions -> getString(R.string.need_usb_debugging)
                 pairing && way == Way.WIFI && noWifi -> getString(R.string.need_wifi)
+                pairing && way == Way.WIFI && vpnBlocks -> getString(R.string.wifi_blocked)
                 else -> ""
             },
         )
@@ -666,6 +669,9 @@ class MainActivity : Activity() {
                 when {
                     wifiError != null -> getString(R.string.wifi_error)
                     noWifi -> getString(R.string.need_wifi)
+                    vpnBlocks -> getString(R.string.wifi_blocked)
+                    wifi.isChecked && serving && WifiShare.synced ->
+                        getString(R.string.wifi_address, WifiShare.listening.joinToString { it.substringBeforeLast(':') })
                     else -> ""
                 },
             )

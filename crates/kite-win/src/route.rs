@@ -110,13 +110,18 @@ pub fn delete(r: &Route) -> io::Result<()> {
 
 /// The route `dest` takes right now.
 pub fn best_to(dest: IpAddr) -> io::Result<Best> {
+    best_on(0, dest)
+}
+
+/// The route `dest` would take on the interface with this index; 0 is any interface.
+pub fn best_on(index: u32, dest: IpAddr) -> io::Result<Best> {
     let dest = inet(dest);
     // SAFETY: plain data, filled by the call below.
     let mut best: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
     // SAFETY: a zeroed SOCKADDR_INET for the source address is allowed (the system picks).
     let mut source: SOCKADDR_INET = unsafe { std::mem::zeroed() };
-    // SAFETY: no interface or source is given; `dest` is valid; the outputs are writable.
-    check(unsafe { GetBestRoute2(null(), 0, null(), &dest, 0, &mut best, &mut source) })?;
+    // SAFETY: no LUID or source is given; `dest` is valid; the outputs are writable.
+    check(unsafe { GetBestRoute2(null(), index, null(), &dest, 0, &mut best, &mut source) })?;
     Ok(Best {
         // SAFETY: a union of a u64 and a struct of the same size, filled either way.
         luid: unsafe { best.InterfaceLuid.Value },
