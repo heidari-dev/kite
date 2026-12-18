@@ -196,7 +196,8 @@ Besides the abstract socket, the relay's only listener is the optional WiFi one 
 
 ## Keys and secrets
 
-- Computer: `key` and `phones` in the user's config directory, mode 0600 in a 0700 directory;
+- Computer: `key` and `phones`, and `last-wifi` with the private address a phone was last reached
+  at, in the user's config directory, mode 0600 in a 0700 directory;
   kite refuses files other users can read or write. On Windows the directory (`%APPDATA%\kite`, or
   `%ProgramData%\Kite` for the service) gets a protected access list for the user, SYSTEM and the
   administrators each time kite opens it, and kite refuses a directory that somebody else owns.
@@ -253,10 +254,14 @@ Besides the abstract socket, the relay's only listener is the optional WiFi one 
 - IPv6-only networks are not served by the WiFi listener or by `kite connect --wifi`.
 - A device on the link that sees the mDNS question's source port can answer from a spoofed private
   address, such as a routed 10/8 host, and make the computer open one TCP connection to it and
-  send an ephemeral Noise key, outside the tunnel in TUN mode. It reads nothing back. Give the
+  send an ephemeral Noise key, outside the tunnel in TUN mode. It reads nothing back. When nobody
+  answers, the computer opens the same kind of connection to port 47810 of its gateways and of the
+  address a phone last had, so a router or another device there sees that it looks for Kite. Give the
   address with `--wifi ADDRESS` on networks you do not trust.
 - With `--wifi` and the kill switch the address is looked up once: if the phone's address changes
-  while connected, the redial never succeeds and the block stays until `kite disconnect`.
+  while connected, the redial never succeeds and the block stays until `kite disconnect`. Without an
+  address the phone is looked up again, but on Windows the block lets only mDNS out, so a phone that
+  cannot answer it because of its VPN is not found at a new address.
 - The Windows kill switch's filters are volatile, not persistent: restarting the filtering engine
   (the Base Filtering Engine service, or a reboot) removes them, so a block left by a crash ends
   there, and the computer then uses its own connection until the next connect. They decide on the

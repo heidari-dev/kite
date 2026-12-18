@@ -49,6 +49,13 @@ encrypted, and the computer cannot reach the phone's own files or apps.
 Kite is early software. The [threat model](../threat-model.md) lists what is done and a section of
 known gaps, including the ones that matter on a shared network.
 
+## USB or WiFi?
+
+Use the cable when you can. It works with every VPN on the phone, and nobody else on the network sees
+it. WiFi and the hotspot are for when a cable is not practical, and the phone's VPN app then usually
+has to allow the local network (see
+[Troubleshooting](troubleshooting.md#the-computer-does-not-find-the-phone)).
+
 ## Why is the installer not signed?
 
 A Windows code signing certificate and an Apple developer account cost money, and Kite is a free

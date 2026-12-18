@@ -55,7 +55,9 @@ impl Link {
             Self::UsbOffline => "Unplug the phone and plug it in again.",
             Self::UsbRelay => "Open Kite and start sharing on the phone.",
             Self::WifiAddress => "Use Auto or enter the phone's IP address.",
-            Self::WifiRelay => "Turn on Share over WiFi on the phone.",
+            Self::WifiRelay => {
+                "Turn on Share over WiFi on the phone. If it has a VPN on, allow LAN access in it."
+            }
         }
     }
 }
@@ -167,6 +169,9 @@ pub fn explain(raw: &str) -> (String, String) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["not paired", "no paired"]) {
         "This computer is not paired with the phone yet."
+    } else if has(&["no phone answered"]) {
+        "The phone was not found on this network. Turn on Share over WiFi on it. If it has a VPN on, \
+         allow LAN access in it, or use USB."
     } else if has(&["not found", "no device", "no phone"]) {
         "The phone was not found. Check the cable and that USB debugging is on."
     } else if has(&["did not answer", "not listening"]) {
