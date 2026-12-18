@@ -301,6 +301,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_connect_is_one_trip_to_the_phone() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.syn();
+        let mut flow = soon(flows.recv()).await.unwrap();
+        // The greeting and the request, with no answer to the first yet.
+        let mut both = [0; 15];
+        soon(flow.stream.read_exact(&mut both)).await.unwrap();
+        assert_eq!(both[5..], [5, 1, 0, 1, 203, 0, 113, 5, 0, 80]);
+        // Both answers may come at once too, and in pieces.
+        let answer = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for byte in answer {
+            flow.stream.write_all(&[byte]).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        client.established().await;
+    }
+
+    #[tokio::test]
     async fn a_connect_is_answered_when_the_phone_is_through() {
         let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
         client.syn();

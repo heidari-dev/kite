@@ -104,6 +104,10 @@ impl SocksProxyImpl {
             methods.push(AuthMethod::UserPass);
         }
         handshake::Request::new(methods).write_to_stream(&mut self.server_outbuf)?;
+        if credentials.is_none() {
+            // There is one answer to go on with, so the request need not wait for it.
+            self.send_request_socks5()?;
+        }
         Ok(())
     }
 
@@ -157,6 +161,8 @@ impl SocksProxyImpl {
 
         self.state = if auth_method == AuthMethod::UserPass {
             SocksState::SendAuthData
+        } else if self.credentials.is_none() {
+            SocksState::ReceiveResponse
         } else {
             SocksState::SendRequest
         };
