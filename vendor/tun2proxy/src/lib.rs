@@ -781,7 +781,7 @@ async fn handle_udp_gateway_session(
     let mut stream = loop {
         match udpgw_client.pop_server_connection_from_queue().await {
             Some(mut stream) => {
-                if stream.is_closed() {
+                if stream.is_closed() || !stream.is_quiet().await {
                     continue;
                 } else {
                     stream.rotate_serial_number();

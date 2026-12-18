@@ -89,7 +89,19 @@ namespace Kite {
 
 # Also devices that Windows still knows but that are not there.
 function Ethernet-Devices { @(Get-PnpDevice -Class Net -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'ROOT\KITE\*') }
-function Ethernet { Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object PnPDeviceID -like 'ROOT\KITE\*' | Select-Object -First 1 }
+function Ethernet { All-Adapters | Where-Object PnPDeviceID -like 'ROOT\KITE\*' | Select-Object -First 1 }
+# Both adapters as Windows has them now, for the log of a failed test.
+function Write-State {
+    Write-Host '--- the adapters'
+    foreach ($a in Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'kite0' -or $_.PnPDeviceID -like 'ROOT\KITE\*' }) {
+        $by = @{ InterfaceIndex = $a.ifIndex; ErrorAction = 'SilentlyContinue' }
+        $if = Get-NetIPInterface @by -AddressFamily IPv4
+        $routes = Get-NetRoute @by -AddressFamily IPv4 | Where-Object DestinationPrefix -eq '0.0.0.0/0' | ForEach-Object { "$($_.NextHop) metric $($_.RouteMetric)" }
+        $near = Get-NetNeighbor @by -AddressFamily IPv4 | Where-Object IPAddress -in '198.18.0.2', '198.51.100.2' | ForEach-Object { "$($_.IPAddress) $($_.LinkLayerAddress) $($_.State)" }
+        $network = Get-NetConnectionProfile @by | ForEach-Object { "$($_.Name), $($_.NetworkCategory), $($_.IPv4Connectivity)" }
+        Write-Host "$($a.Name): $($a.Status), $((Get-NetIPAddress @by -AddressFamily IPv4).IPAddress), weak receive $($if.WeakHostReceive), weak send $($if.WeakHostSend), metric $($if.InterfaceMetric), default route $routes, gateway $near, network $network"
+    }
+}
 function Default-Routes {
     @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | ForEach-Object {
         [pscustomobject]@{ Index = $_.ifIndex; Alias = $_.InterfaceAlias; NextHop = $_.NextHop; Metric = $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4).InterfaceMetric }

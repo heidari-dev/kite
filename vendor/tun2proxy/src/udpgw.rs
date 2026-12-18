@@ -402,6 +402,21 @@ impl UdpGwClientStream {
         self.closed
     }
 
+    /// Whether a stream from the pool can carry another session. A live one has nothing to read: an end of
+    /// stream or a late frame would end the session and lose the datagrams sent until then.
+    pub async fn is_quiet(&mut self) -> bool {
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let mut byte = [0; 1];
+        std::future::poll_fn(|cx| {
+            let mut buf = tokio::io::ReadBuf::new(&mut byte);
+            let read = tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut *reader), cx, &mut buf);
+            std::task::Poll::Ready(read.is_pending())
+        })
+        .await
+    }
+
     pub fn serial_number(&self) -> u16 {
         self.serial_number
     }

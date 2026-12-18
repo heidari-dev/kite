@@ -558,6 +558,86 @@ mod tests {
         assert!(end.is_ok(), "an answered lookup still holds its flow");
     }
 
+    /// The stream of a UDP flow is kept for the next one. If the phone ended it meanwhile, as it does when
+    /// the link was lost, or left something in it, the next flow must not lose its first datagram to it.
+    #[tokio::test]
+    async fn a_udp_flow_does_not_start_on_a_stale_stream() {
+        for ended in [true, false] {
+            let (to_stack, from_computer) = mpsc::unbounded_channel();
+            let (to_computer, mut from_stack) = mpsc::unbounded_channel();
+            let adapter = Adapter {
+                from_computer,
+                to_computer,
+            };
+            let mut args = Args::default();
+            args.udpgw_server(kite_relay::udpgw::ADDR);
+            limit(&mut args).unwrap();
+            args.udp_timeout = 1;
+            let (tx, mut flows) = mpsc::channel(1);
+            let stop = CancellationToken::new();
+            tokio::spawn(tun2proxy::run_with(
+                adapter,
+                1500,
+                args,
+                Some(connector(tx)),
+                None,
+                stop.clone(),
+            ));
+            let ask = |port: u16| {
+                let mut p = Vec::new();
+                PacketBuilder::ipv4([198, 18, 0, 1], [203, 0, 113, 5], 64)
+                    .udp(port, 7)
+                    .write(&mut p, b"hello")
+                    .unwrap();
+                to_stack.send(p).unwrap();
+            };
+            ask(50000);
+            let mut first = gateway(&mut flows).await;
+            let sent = frame(&mut first).await;
+            first.stream.write_all(&sent).await.unwrap();
+            assert!(soon(from_stack.recv()).await.is_some());
+            // The flow is over: a frame that says so, and the stream waits for the next one.
+            let close = frame(&mut first).await;
+            assert_eq!(close[2], 4);
+            if ended {
+                first.stream.shutdown().await.unwrap();
+            } else {
+                first.stream.write_all(&close).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ask(50001);
+            let mut second = gateway(&mut flows).await;
+            let sent = frame(&mut second).await;
+            assert!(sent.ends_with(b"hello"));
+            second.stream.write_all(&sent).await.unwrap();
+            assert!(soon(from_stack.recv()).await.is_some());
+        }
+    }
+
+    /// The next flow, which has to be one to the UDP gateway, granted.
+    async fn gateway(flows: &mut mpsc::Receiver<Flow>) -> Flow {
+        let mut flow = soon(flows.recv()).await.unwrap();
+        soon(flow.stream.read_exact(&mut [0; 15])).await.unwrap();
+        let granted = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        flow.stream.write_all(&granted).await.unwrap();
+        flow
+    }
+
+    /// The next gateway frame, with its length in front.
+    async fn frame(flow: &mut Flow) -> Vec<u8> {
+        let mut frame = vec![0; 2];
+        let wait = Duration::from_secs(5);
+        let read = flow.stream.read_exact(&mut frame);
+        tokio::time::timeout(wait, read)
+            .await
+            .expect("no frame")
+            .unwrap();
+        let len = usize::from(u16::from_be_bytes([frame[0], frame[1]]));
+        frame.resize(2 + len, 0);
+        soon(flow.stream.read_exact(&mut frame[2..])).await.unwrap();
+        frame
+    }
+
     #[tokio::test]
     async fn a_stopped_tunnel_drops_its_flows() {
         let (_client, flow, stop) = connected().await;
