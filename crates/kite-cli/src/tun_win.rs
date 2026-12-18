@@ -153,11 +153,6 @@ where
     // A dual-stack connection reports the relay as ::ffff:a.b.c.d; it is a.b.c.d to routes and filters.
     let relay = relay.map(|a| a.ip().to_canonical());
     let _lock = lock()?;
-    // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
-    // atomically; without the kill switch it goes.
-    undo(!kill_switch).await?;
-    // An Ethernet adapter that was left goes when the new one is made, so that a slow driver does not
-    // hold up the tunnel.
     // tun opens and sets up whatever adapter has the name, before its identity can be checked.
     if let Some(luid) = route::luid_of_alias(NAME)? {
         if !is_kites(route::guid_of_luid(luid)?) {
@@ -166,6 +161,11 @@ where
             )));
         }
     }
+    // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
+    // atomically; without the kill switch it goes.
+    undo(!kill_switch).await?;
+    // An Ethernet adapter that was left goes when the new one is made, so that a slow driver does not
+    // hold up the tunnel.
     let dir = dir()?;
     let last = last_luid(&dir);
     let device = create(last, open_device)?;
@@ -194,9 +194,14 @@ pub async fn restore_keeping_block() -> io::Result<()> {
 }
 
 /// Takes the Ethernet adapter away, whoever left it. It has no wire, so nothing leaks while it is
-/// there, and it goes last.
+/// there, and it goes last. Another adapter may get its LUID, so it stays if the permit for it cannot
+/// be taken back.
 async fn remove_ethernet() -> io::Result<()> {
-    tokio::task::spawn_blocking(ethernet::remove).await?
+    tokio::task::spawn_blocking(|| {
+        firewall::permit_ethernet(None)?;
+        ethernet::remove()
+    })
+    .await?
 }
 
 /// `kite0`, with what programs send on the Ethernet adapter. Answers go to `kite0` alone.
@@ -307,7 +312,6 @@ async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: Cance
     }
     // Nobody reads it any more.
     let _ = route::set_weak_receive(kite0, false);
-    let _ = firewall::permit_ethernet(None);
     let _ = remove_ethernet().await;
 }
 
@@ -765,7 +769,6 @@ async fn undo(lift: bool) -> io::Result<()> {
             .await,
         );
     }
-    // Before the adapter goes: another one may get its LUID.
     note(firewall::permit_ethernet(None));
     note(firewall::unguard_dns());
     if lift {

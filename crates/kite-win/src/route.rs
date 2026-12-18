@@ -349,15 +349,22 @@ pub fn is_up(luid: u64) -> io::Result<bool> {
 /// Keeps an interface to itself: nothing is forwarded from or to it, it takes and sends only its own
 /// addresses, and `metric` puts its routes behind all others.
 pub fn isolate(luid: u64, metric: u32) -> io::Result<()> {
-    let mut row = tunnel_interface_row(luid, AF_INET);
-    row.UseAutomaticMetric = false;
-    row.Metric = metric;
-    row.ForwardingEnabled = false;
-    row.AdvertisingEnabled = false;
-    row.WeakHostSend = false;
-    row.WeakHostReceive = false;
-    // SAFETY: `row` was initialized with `InitializeIpInterfaceEntry` and valid keys.
-    check(unsafe { SetIpInterfaceEntry(&mut row) })
+    for family in [AF_INET, AF_INET6] {
+        let mut row = tunnel_interface_row(luid, family);
+        row.UseAutomaticMetric = false;
+        row.Metric = metric;
+        row.ForwardingEnabled = false;
+        row.AdvertisingEnabled = false;
+        row.WeakHostSend = false;
+        row.WeakHostReceive = false;
+        // SAFETY: `row` was initialized with `InitializeIpInterfaceEntry` and valid keys.
+        match unsafe { SetIpInterfaceEntry(&mut row) } {
+            // IPv6 can be turned off.
+            ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND if family == AF_INET6 => {}
+            code => check(code)?,
+        }
+    }
+    Ok(())
 }
 
 /// Whether the interface takes IPv4 packets for addresses of the computer's other interfaces.
@@ -382,8 +389,8 @@ pub fn add_address(luid: u64, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
     check(unsafe { CreateUnicastIpAddressEntry(&row) })
 }
 
-/// Where Windows keeps the IPv4 settings of the interface with `guid`.
-pub fn settings(guid: u128) -> String {
+/// `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`
+fn braced(guid: u128) -> String {
     let hex = format!("{guid:032X}");
     let (a, b, c, d, e) = (
         &hex[..8],
@@ -392,15 +399,26 @@ pub fn settings(guid: u128) -> String {
         &hex[16..20],
         &hex[20..],
     );
-    format!(
-        r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{{{a}-{b}-{c}-{d}-{e}}}"
-    )
+    format!("{{{a}-{b}-{c}-{d}-{e}}}")
+}
+
+/// Where Windows keeps the IPv4 settings of the interface with `guid`.
+pub fn settings(guid: u128) -> String {
+    let guid = braced(guid);
+    format!(r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{guid}")
 }
 
 /// Deletes the settings Windows keeps for an interface that is gone for good.
 pub fn forget(guid: u128) {
-    // SAFETY: the path lives through the call. A key that is not there is fine.
-    unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, crate::wide(settings(guid)).as_ptr()) };
+    let id = braced(guid);
+    for key in [
+        settings(guid),
+        format!(r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{id}"),
+        format!(r"SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_{id}"),
+    ] {
+        // SAFETY: the path lives through the call. A key that is not there is fine.
+        unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, crate::wide(key).as_ptr()) };
+    }
 }
 
 #[cfg(test)]

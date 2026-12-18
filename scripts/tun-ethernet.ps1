@@ -110,6 +110,8 @@ function Assert-Ethernet {
     $ip = @(Get-NetIPAddress -InterfaceIndex $e.ifIndex -AddressFamily IPv4)
     if ($ip.Count -ne 1 -or $ip[0].IPAddress -ne '198.51.100.1' -or $ip[0].PrefixLength -ne 30) { Fail "the Ethernet adapter has the addresses $($ip.IPAddress)" }
     if (Dns-Of $e.Name) { Fail 'the Ethernet adapter has DNS servers' }
+    $v6 = Get-NetIPInterface -InterfaceIndex $e.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue
+    if ($v6 -and ($v6.Forwarding -ne 'Disabled' -or $v6.WeakHostReceive -ne 'Disabled')) { Fail 'the Ethernet adapter forwards IPv6' }
     $if = Get-NetIPInterface -InterfaceIndex $e.ifIndex -AddressFamily IPv4
     if ($if.Forwarding -ne 'Disabled' -or $if.Dhcp -ne 'Disabled' -or $if.WeakHostReceive -ne 'Disabled' -or $if.WeakHostSend -ne 'Disabled') { Fail "the Ethernet adapter forwards ($($if.Forwarding)), asks DHCP ($($if.Dhcp)) or takes foreign addresses" }
     $weak = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.WeakHostReceive -eq 'Enabled' -and $_.InterfaceAlias -ne 'kite0' })
@@ -122,7 +124,9 @@ function Assert-NoEthernet([string]$When) {
     Wait-For "the Ethernet adapter to go ($When)" { (Ethernet-Devices).Count -eq 0 } 30
     if (Get-NetIPAddress -IPAddress 198.51.100.1 -ErrorAction SilentlyContinue) { Fail "${When}: 198.51.100.1 is still there" }
     foreach ($guid in $script:ethernetGuids) {
-        if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid") { Fail "${When}: the settings of $guid are still there" }
+        foreach ($key in "Services\Tcpip\Parameters\Interfaces\$guid", "Services\Tcpip6\Parameters\Interfaces\$guid", "Services\NetBT\Parameters\Interfaces\Tcpip_$guid", "Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\$guid") {
+            if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\$key") { Fail "${When}: $key is still there" }
+        }
     }
 }
 
