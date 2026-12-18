@@ -5,7 +5,8 @@
 //! `--refuse-external` refuses every other target, for a test whose computer is also the relay's.
 //! `--echo` is for such a test too, when it needs an answer: no target is ever connected to, data for
 //! 203.0.113.0/24 and UDP come straight back, every DNS query is answered "refused", and other
-//! targets are refused.
+//! targets are refused. Of the echoing addresses .201 refuses, .202 never answers, as after the phone's
+//! 10 s, and .203 takes 300 ms.
 //! The relay key and the paired computers live only as long as the process: pairing stays open
 //! until the first computer runs `kite pair`, and the code is printed where a phone would show it.
 
@@ -122,7 +123,19 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) -> io::Result<()> {
         IpAddr::V4(v4) => v4.octets()[..3] == [203, 0, 113] || target == udpgw::ADDR,
         IpAddr::V6(_) => false,
     };
-    let code = if dns || echoed { 0 } else { 2 };
+    let code = match ip {
+        IpAddr::V4(v4) if echoed && v4.octets()[3] == 201 => 5,
+        IpAddr::V4(v4) if echoed && v4.octets()[3] == 202 => {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            4
+        }
+        IpAddr::V4(v4) if echoed && v4.octets()[3] == 203 => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            0
+        }
+        _ if dns || echoed => 0,
+        _ => 2,
+    };
     s.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     if dns {
         loop {
@@ -139,7 +152,7 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) -> io::Result<()> {
             s.write_all(&msg).await?;
         }
     }
-    if echoed {
+    if echoed && code == 0 {
         let (mut r, mut w) = tokio::io::split(s);
         tokio::io::copy(&mut r, &mut w).await?;
         w.shutdown().await?;

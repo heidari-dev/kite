@@ -46,6 +46,7 @@ cleanup() {
   iptables -t nat -D POSTROUTING -s 10.201.0.0/24 -j MASQUERADE 2>/dev/null
   iptables -D FORWARD -s 10.201.0.0/24 -j ACCEPT 2>/dev/null
   iptables -D FORWARD -d 10.201.0.0/24 -j ACCEPT 2>/dev/null
+  iptables -D INPUT -d "$HOST_IP" -p tcp --dport 8004 -j DROP 2>/dev/null
   sysctl -qw net.ipv4.ip_forward="$forward"
   rm -rf "/etc/netns/$PC" "$BIN"
   true
@@ -220,6 +221,61 @@ for size in 3000 9000; do
   udp_echo "$size" || fail "a $size-byte UDP datagram through the tunnel"
 done
 check_leaks UDP
+
+echo "== a connect ends the way the phone's does"
+# connect PORT SECONDS: how it ended, and the milliseconds it took.
+connect() {
+  pc python3 - "$HOST_IP" "$1" "$2" <<'PY'
+import socket, sys, time
+s = socket.socket()
+s.settimeout(float(sys.argv[3]))
+start = time.monotonic()
+try:
+    s.connect((sys.argv[1], int(sys.argv[2])))
+    how = "connected"
+except ConnectionRefusedError:
+    how = "refused"
+except TimeoutError:
+    how = "silent"
+except OSError as e:
+    how = f"error {e.errno}"
+print(how, round((time.monotonic() - start) * 1000))
+PY
+}
+python3 -m http.server 8002 --bind "$HOST_IP" --directory "$(mktemp -d)" > /dev/null 2>&1 &
+pids+=($!)
+# 8004 exists and never answers.
+iptables -I INPUT -d "$HOST_IP" -p tcp --dport 8004 -j DROP
+sleep 1
+read -r how ms <<<"$(connect 8003 5)"
+echo "closed port: $how after $ms ms"
+{ [ "$how" = refused ] && [ "$ms" -lt 500 ]; } || fail "a connect to a closed port: $how after $ms ms"
+read -r how ms <<<"$(connect 8004 4)"
+echo "silent port: $how after $ms ms"
+[ "$how" = silent ] || fail "a connect that nothing answers: $how after $ms ms"
+read -r how ms <<<"$(connect 8002 5)"
+echo "open port: $how after $ms ms"
+[ "$how" = connected ] || fail "a connect to an open port: $how after $ms ms"
+phone tc qdisc add dev veth-up root netem delay 300ms
+for _ in 1 2 3; do
+  read -r how ms <<<"$(connect 8002 5)"
+  echo "open port, 300 ms away: $how after $ms ms"
+  { [ "$how" = connected ] && [ "$ms" -ge 300 ] && [ "$ms" -lt 600 ]; } || fail "a connect to a target 300 ms away: $how after $ms ms"
+done
+phone tc qdisc del dev veth-up root
+# Many at once, none of them answered: they must not stop the others, and free their flows.
+pc python3 - "$HOST_IP" <<'PY' || fail "open ports beside many unanswered connects"
+import socket, sys, time
+half = []
+for _ in range(300):
+    s = socket.socket(); s.setblocking(False); s.connect_ex((sys.argv[1], 8004)); half.append(s)
+time.sleep(0.5)
+start = time.monotonic()
+for _ in range(50):
+    socket.create_connection((sys.argv[1], 8002), 3).close()
+print(f"50 connects beside 300 unanswered ones: {(time.monotonic() - start) * 1000:.0f} ms")
+PY
+iptables -D INPUT -d "$HOST_IP" -p tcp --dport 8004 -j DROP
 
 echo "== no local port, and no TCP but the link to the phone"
 sockets=$(pc ss -Htanp | grep "pid=$kite_pid," | grep -v " $RELAY " || true)
