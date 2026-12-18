@@ -159,6 +159,14 @@ where
     if let Err(e) = remove_ethernet().await {
         eprintln!("kite: {e}");
     }
+    // tun opens and sets up whatever adapter has the name, before its identity can be checked.
+    if let Some(luid) = route::luid_of_alias(NAME)? {
+        if !is_kites(route::guid_of_luid(luid)?) {
+            return Err(io::Error::other(format!(
+                "another program has an adapter named {NAME}; rename or remove it"
+            )));
+        }
+    }
     let dir = dir()?;
     let last = last_luid(&dir);
     let device = create(last, open_device)?;
@@ -345,6 +353,11 @@ fn dll() -> io::Result<PathBuf> {
 // Internet probe. NET_LUID stores the type and index above 24 reserved bits.
 fn adapter_guid(luid: u64) -> u128 {
     0x6b69_7465_0000_4000_8000_0000_0000_0000 | u128::from(luid >> 24)
+}
+
+/// Whether an adapter with this GUID was made by Kite, this version or an earlier one.
+fn is_kites(guid: u128) -> bool {
+    guid >> 48 == adapter_guid(0) >> 48
 }
 
 #[derive(Clone, Copy)]
@@ -974,6 +987,16 @@ mod tests {
         // DNS goes to the adapter that is open.
         assert_eq!(interface.guid, device);
         (asked, interface)
+    }
+
+    #[test]
+    fn a_foreign_adapter_is_not_taken_for_kites() {
+        assert!(is_kites(adapter_guid(A)) && is_kites(adapter_guid(u64::MAX)));
+        // The one GUID of versions up to 0.1.0-rc.2.
+        assert!(is_kites(0x6b69_7465_0000_4000_8000_0a11_2233_4455));
+        for other in [0, 0x6b69_7465_0000_4000_8001_0000_3500_8004, u128::MAX] {
+            assert!(!is_kites(other), "{other:x}");
+        }
     }
 
     #[test]

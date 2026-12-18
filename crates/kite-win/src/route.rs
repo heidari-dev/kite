@@ -13,14 +13,14 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
-    CreateIpForwardEntry2, CreateIpNetEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2,
-    DeleteIpNetEntry2, GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry,
-    InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
-    SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
-    DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST,
-    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
-    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
-    MIB_UNICASTIPADDRESS_ROW,
+    ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateIpNetEntry2,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
+    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpForwardEntry,
+    InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, SetInterfaceDnsSettings,
+    SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
+    DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
+    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
@@ -227,6 +227,18 @@ pub fn luid_of_guid(guid: u128) -> io::Result<u64> {
     Ok(unsafe { luid.Value })
 }
 
+pub fn guid_of_luid(luid: u64) -> io::Result<u128> {
+    let mut guid = windows_sys::core::GUID::from_u128(0);
+    // SAFETY: both values live through the call, which writes the GUID on success.
+    check(unsafe { ConvertInterfaceLuidToGuid(&NET_LUID_LH { Value: luid }, &mut guid) })?;
+    let head = [
+        u128::from(guid.data1) << 96,
+        u128::from(guid.data2) << 80,
+        u128::from(guid.data3) << 64,
+    ];
+    Ok(head.into_iter().sum::<u128>() | u128::from(u64::from_be_bytes(guid.data4)))
+}
+
 /// The LUID of the interface with index `index`.
 pub fn luid_of_index(index: u32) -> io::Result<u64> {
     let mut luid = NET_LUID_LH { Value: 0 };
@@ -402,6 +414,8 @@ mod tests {
         assert!(best.prefix >= 8, "{best:?}");
         // The interface the route names is a real one.
         assert!(best.luid != 0);
+        let guid = guid_of_luid(best.luid).unwrap();
+        assert_eq!(luid_of_guid(guid).unwrap(), best.luid);
         // And it is no network card.
         assert!(!CARDS.contains(&if_type(best.luid).unwrap().unwrap()));
         assert_eq!(if_type(u64::MAX).unwrap(), None);
