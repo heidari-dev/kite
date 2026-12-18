@@ -156,9 +156,8 @@ where
     // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
-    if let Err(e) = remove_ethernet().await {
-        eprintln!("kite: {e}");
-    }
+    // An Ethernet adapter that was left goes when the new one is made, so that a slow driver does not
+    // hold up the tunnel.
     // tun opens and sets up whatever adapter has the name, before its identity can be checked.
     if let Some(luid) = route::luid_of_alias(NAME)? {
         if !is_kites(route::guid_of_luid(luid)?) {
@@ -539,8 +538,9 @@ where
         async {
             token.cancelled().await;
             let undone = undo(stopped.get() || !kill_switch).await;
-            // The network is back by now. A leftover goes at the next start, so it is no error here.
-            if let Err(e) = remove_ethernet().await {
+            // The network is back by now, so a slow driver is not waited for: the removal goes on by
+            // itself, and whatever it leaves goes at the next start.
+            if let Ok(Err(e)) = tokio::time::timeout(TEARDOWN, remove_ethernet()).await {
                 eprintln!("kite: {e}");
             }
             undone

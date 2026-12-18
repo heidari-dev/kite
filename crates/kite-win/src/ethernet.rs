@@ -229,8 +229,18 @@ pub fn remove() -> io::Result<()> {
 }
 
 fn remove_all() -> io::Result<()> {
+    // One at a time from a fresh list. There is never more than one, but for a bug.
+    for _ in 0..16 {
+        if !remove_one()? {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other("the Ethernet adapter keeps coming back"))
+}
+
+/// Whether there was one to remove.
+fn remove_one() -> io::Result<bool> {
     let devices = Devices::network()?;
-    let mut result = Ok(());
     let mut index = 0;
     while let Some(dev) = devices.at(index)? {
         index += 1;
@@ -247,21 +257,18 @@ fn remove_all() -> io::Result<()> {
         let mut reboot = 0;
         // SAFETY: a device of this list; no window is given.
         let done = unsafe { DiUninstallDevice(null_mut(), devices.0, &dev, 0, &mut reboot) };
-        let removed = ok(done, "removing the Ethernet adapter").and_then(|()| {
-            if reboot == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::other(
-                    "the Ethernet adapter goes away at the next restart of Windows",
-                ))
-            }
-        });
-        if let (Ok(()), Some(interface)) = (&removed, interface) {
+        ok(done, "removing the Ethernet adapter")?;
+        if reboot != 0 {
+            return Err(io::Error::other(
+                "the Ethernet adapter goes away at the next restart of Windows",
+            ));
+        }
+        if let Some(interface) = interface {
             route::forget(interface);
         }
-        result = result.and(removed);
+        return Ok(true);
     }
-    result
+    Ok(false)
 }
 
 /// Creates the adapter with `address` in a /30 whose other address is its gateway, and a default route
