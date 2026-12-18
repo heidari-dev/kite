@@ -50,6 +50,22 @@ so replies come back as DATA frames with the same CONN_ID. A frame body is at mo
 fits the largest IPv4 datagram (65507 bytes).
 - A proxy-only mode stops at the local SOCKS5 listener and needs no administrator rights.
 
+## A program's connect
+
+tun2proxy's TCP stack completes every handshake at once, before anything was dialled. A program that
+connects to find out whether a server is there, or which of many is the fastest, would hear from Kite
+alone. So the packet layer between the adapter and the stack (`kite-link::connects`) keeps the stack's
+SYN-ACK back until the phone has answered the SOCKS request, which it does after its own connect:
+
+- reached: the SYN-ACK goes out, so the connect takes as long as the phone's;
+- refused, not allowed, or the flow ended for any other reason (the flow limit, a lost link): the
+  program gets a reset;
+- no answer within the phone's 10 s: nothing is sent, and the program times out by its own clock.
+
+Until then a repeated SYN stays the same flow, and the flow counts against the limit. Phones have always
+answered this way, so it works with every version of the app. A VPN or proxy on the phone that
+completes handshakes itself still answers for its servers.
+
 ## TUN mode on Linux
 
 `kite connect --tun` creates the TUN device `kite0` and runs tun2proxy on it as a library. tun2proxy
@@ -58,9 +74,8 @@ other UDP through the relay's gateway. The streams are in memory, with no port a
 own on every OS: some VPN clients close the TCP connections of all other programs when they connect,
 the loopback included, and flows over it would be cut too. When such a client closes a program's own
 connection, its flow ends at once, whatever the target does. This takes a small change to tun2proxy,
-whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: its TCP stack accepts
-every handshake before the relay connects, so an IPv6 target the phone cannot reach would look
-connected and then fail instead of falling back to IPv4. Routing follows wg-quick:
+whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: many
+phones have no IPv6, and every program would try such a target first and lose time. Routing follows wg-quick:
 
 ```
 pref 32760  ipproto udp dport 53 -> table 5300   every DNS query, even to a LAN resolver

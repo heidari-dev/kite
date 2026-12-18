@@ -42,3 +42,10 @@ path = "fuzz_targets/ip_fragments.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tcp_connects"
+path = "fuzz_targets/tcp_connects.rs"
+test = false
+doc = false
+bench = false

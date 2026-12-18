@@ -473,12 +473,13 @@ where
     args.dns(ArgDns::OverTcp)
         .dns_addr(DNS)
         .udpgw_server(UDPGW)
-        // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
+        // As on Linux: many phones have no IPv6, and programs try such a target first.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
     // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
     args.tcp_mss = Some(MTU - 40);
     crate::flows::limit(&mut args)?;
+    let connects = std::sync::Arc::<kite_link::connects::Connects>::default();
 
     let (packets, ethernet) = mpsc::channel(ETHERNET_QUEUE);
     let device = Adapters {
@@ -496,10 +497,11 @@ where
             },
             async {
                 let r = tun2proxy::run_with(
-                    Device::new(device, MTU),
+                    Device::new(device, MTU, connects.clone()),
                     STACK_MTU,
                     args,
                     Some(flows),
+                    Some(crate::flows::answers(connects)),
                     token.clone(),
                 )
                 .await;
