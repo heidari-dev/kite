@@ -66,6 +66,12 @@ function Fail([string]$Message) {
         Write-Host "--- $($log.Name)"
         Get-Content $log.FullName
     }
+    $log = Join-Path $env:ProgramData 'Kite\kite.log'
+    if ($Service -and (Test-Path $log)) {
+        Write-Host '--- kite.log of the service'
+        Get-Content $log -Tail 60
+    }
+    Write-State
     throw "FAIL: $Message"
 }
 
@@ -87,6 +93,13 @@ function Wait-For([string]$What, [scriptblock]$Condition, [int]$Seconds = 60) {
 
 . (Join-Path $PSScriptRoot 'tun-ethernet.ps1')
 
+# Windows fails the whole list when an adapter comes or goes while it is read.
+function All-Adapters {
+    foreach ($i in 1..10) {
+        try { return Get-NetAdapter -IncludeHidden -ErrorAction Stop } catch { $why = $_; Start-Sleep -Milliseconds 200 }
+    }
+    Fail "Windows does not list its adapters: $why"
+}
 # What TUN mode changes, as the system reports it.
 function Adapter { Get-NetAdapter -Name kite0 -ErrorAction SilentlyContinue }
 function Defaults { @(Get-NetRoute -InterfaceAlias kite0 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0', '::/0' }) }
@@ -126,7 +139,7 @@ function Assert-Clean([string]$When) {
 # One adapter, whose GUID was made for the LUID that Windows gave it, with the DNS server on it: Windows
 # may show an adapter without Internet when a GUID comes back with another LUID.
 function Assert-Identity {
-    $found = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -eq 'kite0' -or $_.InterfaceGuid -like '{6B697465-*' })
+    $found = @(All-Adapters | Where-Object { $_.Name -eq 'kite0' -or $_.InterfaceGuid -like '{6B697465-*' })
     if ($found.Count -ne 1) { Fail "there are $($found.Count) kite0 adapters" }
     $wanted = '{6B697465-0000-4000-8000-%012X}'.Replace('%012X', ('{0:X12}' -f ([uint64]$found[0].NetLuid -shr 24)))
     if ($found[0].InterfaceGuid -ne $wanted) { Fail "the GUID of kite0 is $($found[0].InterfaceGuid), its LUID makes $wanted" }
@@ -367,8 +380,8 @@ try {
     Assert-Clean 'before the test'
     # Somebody else's loopback adapter, with the same driver. Kite must not touch it.
     [Kite.Foreign]::Add()
-    Wait-For 'the other loopback adapter' { Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' -and $_.Status -eq 'Up' } }
-    $foreign = Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' } | Select-Object -First 1
+    Wait-For 'the other loopback adapter' { All-Adapters | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' -and $_.Status -eq 'Up' } }
+    $foreign = All-Adapters | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' } | Select-Object -First 1
     Set-NetIPInterface -InterfaceIndex $foreign.ifIndex -Dhcp Disabled
     New-NetIPAddress -InterfaceIndex $foreign.ifIndex -IPAddress 10.77.0.1 -PrefixLength 24 | Out-Null
     $cardsBefore += $foreign.ifIndex
