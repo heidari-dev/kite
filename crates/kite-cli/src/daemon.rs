@@ -48,7 +48,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Dialling the phone and its side of the pairing handshake.
 const PAIR_START_TIMEOUT: Duration = Duration::from_secs(25);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Up to 4 s of it goes to finding a phone on WiFi. The desktop app gives up after 7 s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
@@ -750,9 +751,13 @@ impl Daemon {
             slot
         };
         let deadline = Instant::now() + PROBE_TIMEOUT;
-        let adb_key = self.store.adb_key_path();
-        let transport = &transport;
-        let adb_key = &adb_key;
+        // Once for both attempts below: finding a phone on WiFi takes seconds.
+        let resolved =
+            tokio::time::timeout_at(deadline, crate::resolve(&transport, &self.store)).await;
+        let transport = &match resolved.map_err(io::Error::from).and_then(|found| found) {
+            Ok(transport) => transport,
+            Err(e) => return Response::err(e.to_string()),
+        };
         let phones = match self.store.phones() {
             Ok(phones) => phones,
             Err(error) => return Response::err(error.to_string()),
@@ -760,7 +765,8 @@ impl Daemon {
         let phones = phones.as_slice();
         let attempt = |authenticated| async move {
             let mut stream =
-                tokio::time::timeout_at(deadline, crate::dial(transport, false, adb_key)).await??;
+                tokio::time::timeout_at(deadline, crate::dial(transport, false, &self.store))
+                    .await??;
             let reply = if authenticated {
                 let key = self.store.key()?;
                 tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
@@ -827,8 +833,7 @@ impl Daemon {
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
-            let stream =
-                crate::dial(&transport.clone().into(), false, &self.store.adb_key_path()).await?;
+            let stream = crate::dial(&transport.clone().into(), false, &self.store).await?;
             let attempt = if display {
                 pair::start_usb_display(stream, &key).await?
             } else {

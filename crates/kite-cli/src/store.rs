@@ -6,6 +6,7 @@ use crate::auto::Last;
 use kite_relay::noise::{StaticKey, KEY_LEN};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 /// Far more than any real list of phones; the file is read whole.
@@ -222,6 +223,23 @@ impl Store {
         write_private(&self.dir.join("last-usb"), last.encode().as_bytes())
     }
 
+    /// Where a phone was last reached over WiFi or its hotspot. A file that cannot be read is none.
+    pub fn last_wifi(&self) -> Option<SocketAddr> {
+        let mut text = String::new();
+        open_private(&self.dir.join("last-wifi"))
+            .ok()?
+            .take(MAX_LAST_FILE)
+            .read_to_string(&mut text)
+            .ok()?;
+        let at: SocketAddr = text.trim().parse().ok()?;
+        // The phone listens on private addresses only, see `kite_relay::wifi::shareable`.
+        kite_relay::wifi::shareable(at.ip()).then_some(at)
+    }
+
+    pub fn save_last_wifi(&self, at: SocketAddr) -> io::Result<()> {
+        write_private(&self.dir.join("last-wifi"), format!("{at}\n").as_bytes())
+    }
+
     fn save(&self, phones: &[[u8; KEY_LEN]]) -> io::Result<()> {
         let text: String = phones.iter().map(|k| hex(&k[..]) + "\n").collect();
         write_private(&self.dir.join("phones"), text.as_bytes())
@@ -376,6 +394,20 @@ mod tests {
             store.last_usb().unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_last_wifi_address_is_kept_and_a_bad_file_is_none() {
+        let (store, root) = temp_store();
+        assert_eq!(store.last_wifi(), None);
+        let at = "192.168.43.1:47810".parse().unwrap();
+        store.save_last_wifi(at).unwrap();
+        assert_eq!(store.last_wifi(), Some(at));
+        for bad in ["phone.local:47810", "203.0.113.5:47810"] {
+            fs::write(store.dir.join("last-wifi"), bad).unwrap();
+            assert_eq!(store.last_wifi(), None, "{bad}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
