@@ -155,6 +155,10 @@ function Test-EthernetClient {
     # Nothing of it on a network card.
     $left = [Kite.Ethernet]::Leaves((Cards), { [Kite.Ethernet]::Shout($i) | Out-Null })
     if ($left -ne 0) { Fail "$left packets sent on the Ethernet adapter left by a network card" }
+    # The same on a network card is seen, so the check would notice.
+    $card = (Get-NetIPAddress -IPAddress (Cards)[0]).InterfaceIndex
+    $seen = [Kite.Ethernet]::Leaves((Cards), { [Kite.Ethernet]::Shout($card) | Out-Null })
+    if ($seen -lt 50) { Fail "the leak check saw $seen of 51 packets on a network card" }
     # Windows neither sees the Internet on it, nor loses it on kite0.
     $profiles = Get-NetConnectionProfile
     $profiles | ForEach-Object { Write-Host "network '$($_.Name)' on $($_.InterfaceAlias): IPv4 $($_.IPv4Connectivity), IPv6 $($_.IPv6Connectivity)" }
@@ -184,14 +188,15 @@ function Test-SingBox([string]$Exe) {
         Start-Sleep -Seconds 2
         $tcp = [Kite.Ethernet]::Tcp(0, 5MB)
         $udp = [Kite.Ethernet]::Udp(0, 200, 1200)
-        $through = (Get-NetAdapterStatistics -Name (Ethernet).Name -ErrorAction SilentlyContinue).SentUnicastPackets
     }
     finally {
         if ($box -and -not $box.HasExited) { Stop-Process -Id $box.Id -Force }
         $cards | ForEach-Object { New-NetRoute -InterfaceIndex $_.ifIndex -DestinationPrefix 0.0.0.0/0 -NextHop $_.NextHop -RouteMetric $_.RouteMetric -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null }
     }
-    Get-ChildItem $work -Filter 'sing-box*.log' | Get-Content | Select-String 'default interface|FATAL|ERROR' | Select-Object -First 6 | ForEach-Object { Write-Host "sing-box: $($_ -replace '\x1b\[[0-9;]*m', '')" }
-    Write-Host ("sing-box over Kite: TCP {0:N0} Mbit/s, UDP {1}, {2} packets on the Ethernet adapter" -f $tcp, $udp, $through)
+    $said = Get-ChildItem $work -Filter 'sing-box*.log' | Get-Content | ForEach-Object { $_ -replace '\x1b\[[0-9;]*m', '' }
+    $chosen = @($said | Select-String 'updated default interface (.+), index')
+    Write-Host ("sing-box over Kite: {0}; TCP {1:N0} Mbit/s, UDP {2}" -f ($chosen | Select-Object -Last 1), $tcp, $udp)
     if ($tcp -lt 0 -or $udp -notmatch '^200 of 200 back, 0 twice, 0 wrong') { Fail 'sing-box does not work over Kite' }
+    if (-not $chosen -or $chosen[-1].Matches[0].Groups[1].Value -ne (Ethernet).Name) { Fail 'sing-box did not choose the Ethernet adapter' }
     Wait-For 'traffic to come back to the tunnel' { (Route-To 1.1.1.1) -eq 'kite0' } 15
 }

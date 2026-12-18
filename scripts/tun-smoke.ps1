@@ -456,6 +456,8 @@ try {
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
     Assert-Up $true
     if (-not ((& $Kite status --socket $pipe) -match 'kill switch: on')) { Fail 'status does not show the kill switch' }
+    $r = [Kite.Ethernet]::Udp((Ethernet).ifIndex, 200, 1200)
+    if ($r -notmatch '^200 of 200 back') { Fail "the kill switch blocks the Ethernet adapter: $r" }
     Stop-Process -Id $relayProc.Id -Force
     Wait-For 'the tunnel to notice the lost relay' { (& $Kite status --socket $pipe) -match 'state: reconnecting' }
     Drop-TunnelRoutes

@@ -251,8 +251,10 @@ jobs:
         run: |
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq kite-cli | ForEach-Object version
           scripts\build-msi.ps1 -Version $version -Bin target\release -Wintun target\wintun -Adb target\adb -Out dist
-      - name: Install, test the service, uninstall
-        run: scripts\msi-test.ps1 (Get-ChildItem dist\*.msi).FullName target\release\examples\relay-dev.exe
+          # The same files as a later version, to test an upgrade.
+          scripts\build-msi.ps1 -Version 99.0.0 -Bin target\release -Wintun target\wintun -Adb target\adb -Out target\newer
+      - name: Install, test the service, upgrade, uninstall
+        run: scripts\msi-test.ps1 (Get-ChildItem dist\*.msi).FullName target\release\examples\relay-dev.exe -Newer (Get-ChildItem target\newer\*.msi).FullName
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kite-windows-installer
