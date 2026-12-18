@@ -4,9 +4,13 @@
 # routes and DNS settings for a moment), then puts it all back:
 #
 #   scripts\msi-test.ps1 dist\kite-0.1.0-x86_64.msi target\release\examples\relay-dev.exe
+#
+# With -Newer, an installer of a later version, it upgrades while Full mode runs, and then uninstalls
+# while it runs again.
 param(
     [Parameter(Mandatory = $true)][string]$Msi,
-    [Parameter(Mandatory = $true)][string]$RelayDev
+    [Parameter(Mandatory = $true)][string]$RelayDev,
+    [string]$Newer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,8 +88,46 @@ Check ($LASTEXITCODE -eq 0) "kite peers through the service failed: $out"
 & (Join-Path $here 'tun-smoke.ps1') "$app\kite.exe" $RelayDev -Service
 if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { Fail 'the smoke test against the service failed' }
 
+# An upgrade and the uninstall in the middle of a connection. Nothing of the tunnel may stay behind.
+function Connect-Full {
+    $relay = Start-Process -FilePath $RelayDev -ArgumentList '127.0.0.1:7000', '--echo' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$log\relay.out"
+    $pair = [Diagnostics.Process]::new()
+    $pair.StartInfo.FileName = "$app\kite.exe"
+    $pair.StartInfo.Arguments = 'pair --tcp 127.0.0.1:7000'
+    $pair.StartInfo.RedirectStandardInput = $pair.StartInfo.RedirectStandardOutput = $true
+    $pair.StartInfo.UseShellExecute = $false
+    $null = $pair.Start()
+    # The code shows once the computer asks.
+    foreach ($i in 1..100) { Start-Sleep -Milliseconds 200; if ((Get-Content "$log\relay.out" -Raw) -match 'pairing code (\d{6})') { break } }
+    $pair.StandardInput.WriteLine($Matches[1])
+    Check ($pair.WaitForExit(30000) -and $pair.ExitCode -eq 0) 'pairing failed'
+    & "$app\kite.exe" connect --tcp 127.0.0.1:7000 --tun | Out-Null
+    Check ($LASTEXITCODE -eq 0) 'kite connect failed'
+    foreach ($i in 1..60) { if (@(Ethernet-Devices).Count -and (Get-NetIPInterface -InterfaceAlias kite0 -AddressFamily IPv4 -ErrorAction SilentlyContinue).WeakHostReceive -eq 'Enabled') { break }; Start-Sleep 1 }
+    Check (@(Ethernet-Devices).Count -eq 1) 'no Ethernet adapter'
+    $relay
+}
+function Ethernet-Devices { Get-PnpDevice -Class Net -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'ROOT\KITE\*' }
+function Check-TunnelGone([string]$When) {
+    Check (-not (Get-NetAdapter -Name kite0 -ErrorAction SilentlyContinue)) "${When}: the adapter is still there"
+    Check (@(Ethernet-Devices).Count -eq 0) "${When}: the Ethernet adapter is still there"
+    Check (-not (Get-NetIPAddress -IPAddress 198.51.100.1, 198.18.0.1 -ErrorAction SilentlyContinue)) "${When}: an address is still there"
+}
+if ($Newer) {
+    $relay = Connect-Full
+    $Msi = (Resolve-Path $Newer).Path
+    Msiexec '/i' 'upgrade'
+    Check-TunnelGone 'after an upgrade while connected'
+    Check ((Get-Service Kite).Status -eq 'Running') 'the service does not run after the upgrade'
+    Stop-Process -Id $relay.Id -Force
+    Write-Host 'upgraded while connected: the tunnel and its adapters are gone, the service runs'
+}
+$relay = Connect-Full
+
 # Uninstall.
 Msiexec '/x' 'uninstall'
+Stop-Process -Id $relay.Id -Force
+Check-TunnelGone 'after the uninstall'
 Check (-not (Get-Service Kite -ErrorAction SilentlyContinue)) 'the service is still there'
 Check (-not (Test-Path $app)) 'Program Files\Kite is still there'
 Check (-not (Test-Path $data)) '%ProgramData%\Kite is still there'

@@ -13,18 +13,22 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
-    CreateIpForwardEntry2, CreateIpNetEntry2, DeleteIpForwardEntry2, DeleteIpNetEntry2,
-    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry,
-    InitializeIpForwardEntry, InitializeIpInterfaceEntry, SetInterfaceDnsSettings,
+    ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateIpNetEntry2,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
+    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpForwardEntry,
+    InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, SetInterfaceDnsSettings,
     SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
     DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
     GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
-    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
+    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_UNICASTIPADDRESS_ROW,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    NlnsPermanent, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6, SOCKADDR_INET, SOCKET_ADDRESS,
+    IpDadStatePreferred, NlnsPermanent, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6, SOCKADDR_INET,
+    SOCKET_ADDRESS,
 };
+
+use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_LOCAL_MACHINE};
 
 /// `MIB_IPPROTO_NETMGMT`: a route set by a program, as `route add` does.
 const NETMGMT: i32 = 3;
@@ -223,6 +227,18 @@ pub fn luid_of_guid(guid: u128) -> io::Result<u64> {
     Ok(unsafe { luid.Value })
 }
 
+pub fn guid_of_luid(luid: u64) -> io::Result<u128> {
+    let mut guid = windows_sys::core::GUID::from_u128(0);
+    // SAFETY: both values live through the call, which writes the GUID on success.
+    check(unsafe { ConvertInterfaceLuidToGuid(&NET_LUID_LH { Value: luid }, &mut guid) })?;
+    let head = [
+        u128::from(guid.data1) << 96,
+        u128::from(guid.data2) << 80,
+        u128::from(guid.data3) << 64,
+    ];
+    Ok(head.into_iter().sum::<u128>() | u128::from(u64::from_be_bytes(guid.data4)))
+}
+
 /// The LUID of the interface with index `index`.
 pub fn luid_of_index(index: u32) -> io::Result<u64> {
     let mut luid = NET_LUID_LH { Value: 0 };
@@ -275,19 +291,21 @@ fn disable_dad(luid: u64, family: u16, optional: bool) -> io::Result<()> {
     check(unsafe { SetIpInterfaceEntry(&mut row) })
 }
 
-fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
+/// `hardware` is the gateway's hardware address, empty on an adapter that has none.
+pub fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr, hardware: &[u8]) -> io::Result<()> {
     // SAFETY: `MIB_IPNET_ROW2` is plain data and all zeroes is valid before filling fields.
     let mut net: MIB_IPNET_ROW2 = unsafe { std::mem::zeroed() };
     net.Address = inet(gateway.into());
     net.InterfaceLuid = NET_LUID_LH { Value: luid };
-    net.PhysicalAddressLength = 0;
+    net.PhysicalAddress[..hardware.len()].copy_from_slice(hardware);
+    net.PhysicalAddressLength = hardware.len() as u32;
     net.State = NlnsPermanent;
     // SAFETY: `net` identifies the neighbor entry by address and interface LUID.
     match unsafe { DeleteIpNetEntry2(&net) } {
         0 | ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => {}
         code => check(code)?,
     }
-    // SAFETY: `net` is fully initialized with a permanent empty-MAC entry for the L3 gateway.
+    // SAFETY: `net` is fully initialized with a permanent entry for the gateway.
     check(unsafe { CreateIpNetEntry2(&net) })
 }
 
@@ -302,8 +320,105 @@ pub fn tune_tunnel_interface(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
     };
     note(disable_dad(luid, AF_INET, false));
     note(disable_dad(luid, AF_INET6, true));
-    note(set_permanent_neighbor(luid, gateway));
+    note(set_permanent_neighbor(luid, gateway, &[]));
     first
+}
+
+/// Whether the interface is up and has IPv4.
+pub fn is_up(luid: u64) -> io::Result<bool> {
+    // SAFETY: plain data; the call fills it for the LUID set here.
+    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+    row.InterfaceLuid = NET_LUID_LH { Value: luid };
+    // SAFETY: `row` is writable and names the interface.
+    match unsafe { GetIfEntry2(&mut row) } {
+        ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => return Ok(false),
+        code => check(code)?,
+    }
+    let mut ip = MIB_IPINTERFACE_ROW {
+        InterfaceLuid: NET_LUID_LH { Value: luid },
+        Family: AF_INET,
+        ..Default::default()
+    };
+    // SAFETY: `ip` names the interface family and LUID to query.
+    match unsafe { GetIpInterfaceEntry(&mut ip) } {
+        ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => Ok(false),
+        code => check(code).map(|()| row.OperStatus == IfOperStatusUp),
+    }
+}
+
+/// Keeps an interface to itself: nothing is forwarded from or to it, it takes and sends only its own
+/// addresses, and `metric` puts its routes behind all others.
+pub fn isolate(luid: u64, metric: u32) -> io::Result<()> {
+    for family in [AF_INET, AF_INET6] {
+        let mut row = tunnel_interface_row(luid, family);
+        row.UseAutomaticMetric = false;
+        row.Metric = metric;
+        row.ForwardingEnabled = false;
+        row.AdvertisingEnabled = false;
+        row.WeakHostSend = false;
+        row.WeakHostReceive = false;
+        // SAFETY: `row` was initialized with `InitializeIpInterfaceEntry` and valid keys.
+        match unsafe { SetIpInterfaceEntry(&mut row) } {
+            // IPv6 can be turned off.
+            ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND if family == AF_INET6 => {}
+            code => check(code)?,
+        }
+    }
+    Ok(())
+}
+
+/// Whether the interface takes IPv4 packets for addresses of the computer's other interfaces.
+pub fn set_weak_receive(luid: u64, on: bool) -> io::Result<()> {
+    let mut row = tunnel_interface_row(luid, AF_INET);
+    row.WeakHostReceive = on;
+    // SAFETY: as in `isolate`.
+    check(unsafe { SetIpInterfaceEntry(&mut row) })
+}
+
+/// Gives the interface an address until Windows restarts.
+pub fn add_address(luid: u64, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+    // SAFETY: plain data; the call below fills it with defaults.
+    let mut row: MIB_UNICASTIPADDRESS_ROW = unsafe { std::mem::zeroed() };
+    // SAFETY: `row` is a valid, writable row.
+    unsafe { InitializeUnicastIpAddressEntry(&mut row) };
+    row.InterfaceLuid = NET_LUID_LH { Value: luid };
+    row.Address = inet(ip.into());
+    row.OnLinkPrefixLength = prefix;
+    row.DadState = IpDadStatePreferred;
+    // SAFETY: `row` is a fully initialised row.
+    check(unsafe { CreateUnicastIpAddressEntry(&row) })
+}
+
+/// `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`
+fn braced(guid: u128) -> String {
+    let hex = format!("{guid:032X}");
+    let (a, b, c, d, e) = (
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    );
+    format!("{{{a}-{b}-{c}-{d}-{e}}}")
+}
+
+/// Where Windows keeps the IPv4 settings of the interface with `guid`.
+pub fn settings(guid: u128) -> String {
+    let guid = braced(guid);
+    format!(r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{guid}")
+}
+
+/// Deletes the settings Windows keeps for an interface that is gone for good.
+pub fn forget(guid: u128) {
+    let id = braced(guid);
+    for key in [
+        settings(guid),
+        format!(r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{id}"),
+        format!(r"SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_{id}"),
+    ] {
+        // SAFETY: the path lives through the call. A key that is not there is fine.
+        unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, crate::wide(key).as_ptr()) };
+    }
 }
 
 #[cfg(test)]
@@ -317,9 +432,18 @@ mod tests {
         assert!(best.prefix >= 8, "{best:?}");
         // The interface the route names is a real one.
         assert!(best.luid != 0);
+        let guid = guid_of_luid(best.luid).unwrap();
+        assert_eq!(luid_of_guid(guid).unwrap(), best.luid);
         // And it is no network card.
         assert!(!CARDS.contains(&if_type(best.luid).unwrap().unwrap()));
         assert_eq!(if_type(u64::MAX).unwrap(), None);
+    }
+
+    #[test]
+    fn an_interfaces_settings_are_one_key_below_the_list() {
+        let path = settings(0x6b69_7465_0000_4000_8000_0000_3500_8004);
+        assert!(path.ends_with(r"\Interfaces\{6B697465-0000-4000-8000-000035008004}"));
+        assert!(settings(0).ends_with("{00000000-0000-0000-0000-000000000000}"));
     }
 
     #[test]

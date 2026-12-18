@@ -27,6 +27,9 @@
 # wins the default route, that what a VPN client takes for its own way out is the tunnel, and that
 # the tunnel's DNS server steps aside while the VPN is up and comes back when it goes.
 #
+# Kite's Ethernet adapter is tested by scripts\tun-ethernet.ps1, and with -SingBox by running that program
+# on top of the tunnel.
+#
 # With -Service it tests the installed service Kite instead of a daemon of its own (the installer
 # test does this): the service is killed once and must clean up after itself when it comes back.
 #
@@ -36,6 +39,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Kite,
     [Parameter(Mandatory = $true)][string]$RelayDev,
     [string]$FakeVpn,
+    [string]$SingBox,
     [switch]$Service
 )
 
@@ -81,6 +85,8 @@ function Wait-For([string]$What, [scriptblock]$Condition, [int]$Seconds = 60) {
     Fail "timed out waiting for $What"
 }
 
+. (Join-Path $PSScriptRoot 'tun-ethernet.ps1')
+
 # What TUN mode changes, as the system reports it.
 function Adapter { Get-NetAdapter -Name kite0 -ErrorAction SilentlyContinue }
 function Defaults { @(Get-NetRoute -InterfaceAlias kite0 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0', '::/0' }) }
@@ -103,9 +109,10 @@ function Assert-Filters([bool]$KillSwitch) {
     if ($hard.Count -ne 0) { Fail "Kite added $($hard.Count) hard permits, which override other programs' blocks" }
     $named = { param($Name) @($filters | Where-Object { $_.SelectSingleNode('displayData/name').InnerText -eq $Name }) }
     $guard = @(& $named 'Kite DNS guard')
-    # Per IP version: one block for DNS, and permits for the loopback, kite0 and virtual adapters.
+    # Per IP version: one block for DNS, and permits for the loopback, kite0, virtual adapters and the
+    # Ethernet adapter.
     $blocks = @($guard | Where-Object { $_.SelectSingleNode('action/type').InnerText -eq 'FWP_ACTION_BLOCK' })
-    if ($guard.Count -ne 8 -or $blocks.Count -ne 2) { Fail "the DNS guard has $($guard.Count) filters and $($blocks.Count) blocks, not 8 and 2" }
+    if ($guard.Count -ne 10 -or $blocks.Count -ne 2) { Fail "the DNS guard has $($guard.Count) filters and $($blocks.Count) blocks, not 10 and 2" }
     $kill = @(& $named 'Kite kill switch')
     if ($KillSwitch -ne ($kill.Count -gt 0)) { Fail "kill switch filters: $($kill.Count)" }
 }
@@ -114,6 +121,7 @@ function Assert-Clean([string]$When) {
     if ((Defaults).Count -ne 0) { Fail "${When}: routes of the tunnel are still there" }
     if ((Rules).Count -ne 0) { Fail "${When}: a DNS rule is still there" }
     if ((Route-To 1.1.1.1) -eq 'kite0') { Fail "${When}: traffic still goes to the tunnel" }
+    Assert-NoEthernet $When
 }
 # One adapter, whose GUID was made for the LUID that Windows gave it, with the DNS server on it: Windows
 # may show an adapter without Internet when a GUID comes back with another LUID.
@@ -150,6 +158,7 @@ function Assert-Up([bool]$KillSwitch) {
         Get-Content $errLog | Select-String 'NUD|neighbor|tune' | ForEach-Object { Write-Host "daemon.err: $_" }
     }
     Assert-Identity
+    Assert-Ethernet
     Assert-Filters $KillSwitch
 }
 
@@ -329,8 +338,23 @@ function Kite([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { Fail "kite $($Arguments -join ' ') exited with $LASTEXITCODE" }
 }
 
+# A typed list: with a single card it would be a number, and += below would add to it.
+[int[]]$cardsBefore = @(Get-NetAdapter -Physical).ifIndex
+$unknown = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object ifIndex -notin $cardsBefore)
+if ($unknown) { throw "the default route is on $($unknown.InterfaceAlias), which is not in the list of network cards" }
+Write-Host "network cards of this computer: $($cardsBefore.Count)"
+$weakBefore = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object WeakHostReceive -eq 'Enabled').Count
+$foreign = $null
 try {
     Assert-Clean 'before the test'
+    # Somebody else's loopback adapter, with the same driver. Kite must not touch it.
+    [Kite.Foreign]::Add()
+    Wait-For 'the other loopback adapter' { Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' -and $_.Status -eq 'Up' } }
+    $foreign = Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -match 'loopback' -and $_.PnPDeviceID -like 'ROOT\NET\*' } | Select-Object -First 1
+    Set-NetIPInterface -InterfaceIndex $foreign.ifIndex -Dhcp Disabled
+    New-NetIPAddress -InterfaceIndex $foreign.ifIndex -IPAddress 10.77.0.1 -PrefixLength 24 | Out-Null
+    $cardsBefore += $foreign.ifIndex
+    $foreignSince = (Get-PnpDeviceProperty -InstanceId $foreign.PnPDeviceID -KeyName DEVPKEY_Device_LastArrivalDate).Data
 
     $relayProc = Start-Relay 'relay'
     if (-not $Service) {
@@ -351,6 +375,9 @@ try {
     Kite @('status')
     Write-Rss 'tunnel up'
     Test-InternetSeen $since
+    Test-EthernetClient
+    Write-Rss 'after the Ethernet adapter carried traffic'
+    if ($SingBox) { Test-SingBox (Resolve-Path $SingBox).Path }
     if (-not $Service) { Test-SocketCut $daemon.Id }
 
     if ($FakeVpn) {
@@ -372,6 +399,7 @@ try {
         Stop-Process -Id $vpn.Id -Force
         Wait-For 'kite0 to take DNS back' { (Dns-Of kite0) -contains '1.1.1.1' } 15
         Wait-For 'traffic to come back to the tunnel' { (Route-To 1.1.1.1) -eq 'kite0' } 15
+        Assert-Ethernet
         Write-Host 'second VPN: it carries the traffic, its way out is the tunnel, and DNS follows it'
     }
 
@@ -432,10 +460,13 @@ try {
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
     Assert-Up $true
     if (-not ((& $Kite status --socket $pipe) -match 'kill switch: on')) { Fail 'status does not show the kill switch' }
+    $r = [Kite.Ethernet]::Udp((Ethernet).ifIndex, 200, 1200)
+    if ($r -notmatch '^200 of 200 back') { Fail "the kill switch blocks the Ethernet adapter: $r" }
     Stop-Process -Id $relayProc.Id -Force
     Wait-For 'the tunnel to notice the lost relay' { (& $Kite status --socket $pipe) -match 'state: reconnecting' }
     Drop-TunnelRoutes
     Assert-Blocked 'kill switch on, relay gone'
+    Test-EthernetOrphan 'kill switch on, relay gone'
     Write-Host 'kill switch: nothing gets out while the relay is gone'
     Kite @('disconnect')
     Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
@@ -473,6 +504,8 @@ try {
         Start-Sleep -Seconds 2
         Write-Host ("after the kill: adapter={0} routes={1}" -f [bool](Adapter), (Defaults).Count)
         Assert-Blocked 'after the daemon was killed with the kill switch on'
+        if (-not (Ethernet)) { Fail 'the killed daemon took the Ethernet adapter along, so nothing is tested' }
+        Test-EthernetOrphan 'after the daemon was killed'
         & $Kite restore
         if ($LASTEXITCODE -ne 0) { Fail "kite restore exited with $LASTEXITCODE" }
         Wait-For 'the adapter to go' { -not (Adapter) } 30
@@ -509,10 +542,19 @@ try {
     if ((Rules).Count -ne 0) { Fail 'restore left the DNS rule of an earlier version' }
     if (Test-Path (Join-Path $env:ProgramData 'Kite\tun.state')) { Fail 'restore left the state of an earlier version' }
     Write-Host 'clean after what an earlier version left'
+
+    $now = Get-NetAdapter -IncludeHidden -InterfaceIndex $foreign.ifIndex
+    $arrived = (Get-PnpDeviceProperty -InstanceId $foreign.PnPDeviceID -KeyName DEVPKEY_Device_LastArrivalDate).Data
+    $address = (Get-NetIPAddress -InterfaceIndex $foreign.ifIndex -AddressFamily IPv4).IPAddress
+    if ($now.InterfaceGuid -ne $foreign.InterfaceGuid -or $now.Status -ne 'Up' -or $address -ne '10.77.0.1' -or $arrived -ne $foreignSince) {
+        Fail "Kite touched another program's loopback adapter: $($now.Status), $address, arrived $arrived, before $foreignSince"
+    }
+    Write-Host "another program's loopback adapter was left alone"
 }
 finally {
     foreach ($p in $procs) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
     & $Kite restore 2>$null
+    if ($foreign) { pnputil /remove-device $foreign.PnPDeviceID | Out-Null }
     Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'kite' } | Remove-DnsClientNrptRule -Force
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

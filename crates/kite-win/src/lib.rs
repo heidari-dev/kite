@@ -34,6 +34,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub mod elevate;
+pub mod ethernet;
 pub mod firewall;
 pub mod pipe;
 pub mod prefs;

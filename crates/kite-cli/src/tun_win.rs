@@ -10,7 +10,13 @@
 //! - The adapter `kite0` (198.18.0.1/30, interface metric 3, DNS 1.1.1.1). It goes away with the
 //!   process, or stays without routes until `restore`. Its LUID is kept in `adapter.luid`, for the
 //!   GUID of the next one.
-//! - Default routes on that adapter, `0.0.0.0/0` through 198.18.0.2 (an address in its /30, so a
+//! - A second adapter, of Ethernet type, for VPN clients that leave out virtual ones when they look for
+//!   the computer's way out: `kite_win::ethernet`. It has 198.51.100.1/30 and a default route that
+//!   loses to every other, so only a program that binds to it sends anything on it. That enters the
+//!   tunnel beside the packets of `kite0`, which brings the answers, and for that takes packets for
+//!   the second address. The adapter is made in the background once the tunnel is up, and goes when
+//!   it ends. Without it the tunnel works the same for everybody else.
+//! - Default routes on `kite0`, `0.0.0.0/0` through 198.18.0.2 (an address in its /30, so a
 //!   VPN that copies the default gateway gets one) and `::/0`, metric 0. With the interface metric of
 //!   3 they win over every network card (automatic metrics start at 5) and lose to a second VPN that
 //!   sets less, as WireGuard (0) and Windows' IKEv2 (1) do; LAN and other specific routes stay as they
@@ -39,15 +45,19 @@
 //! Every filter Kite adds only blocks or softly permits, so a second VPN's kill switch keeps
 //! blocking whatever it blocks, whether Kite runs or not.
 
-use kite_link::ipfrag::{Device, STACK_MTU};
-use kite_win::firewall;
+use kite_link::ipfrag::{is_for, sent_from, Device, STACK_MTU};
 use kite_win::route::{self, Route};
+use kite_win::{ethernet, firewall};
 use std::future::Future;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc;
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
@@ -55,6 +65,12 @@ pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
 const ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
+/// The Ethernet adapter's address and its gateway, in TEST-NET-2 (RFC 5737): programs that make up
+/// addresses take them from 198.18.0.0/15, where `kite0` is.
+const ETHERNET: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+const ETHERNET_GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
+/// Packets from the Ethernet adapter that wait for the stack; past it they wait in the socket.
+const ETHERNET_QUEUE: usize = 64;
 /// The relay serves udpgw on this reserved address (see docs/architecture.md).
 const UDPGW: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7300);
 /// The adapter's interface metric: below every network card's automatic metric (5 and up), above
@@ -137,9 +153,19 @@ where
     // A dual-stack connection reports the relay as ::ffff:a.b.c.d; it is a.b.c.d to routes and filters.
     let relay = relay.map(|a| a.ip().to_canonical());
     let _lock = lock()?;
+    // tun opens and sets up whatever adapter has the name, before its identity can be checked.
+    if let Some(luid) = route::luid_of_alias(NAME)? {
+        if !is_kites(route::guid_of_luid(luid)?) {
+            return Err(io::Error::other(format!(
+                "another program has an adapter named {NAME}; rename or remove it"
+            )));
+        }
+    }
     // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
+    // An Ethernet adapter that was left goes when the new one is made, so that a slow driver does not
+    // hold up the tunnel.
     let dir = dir()?;
     let last = last_luid(&dir);
     let device = create(last, open_device)?;
@@ -157,14 +183,136 @@ where
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
 pub async fn restore() -> io::Result<()> {
     let _lock = lock()?;
-    undo(true).await
+    undo(true).await.and(remove_ethernet().await)
 }
 
 /// As `restore`, but a kill switch's block stays: for the service that starts again after a crash,
 /// which must not lift what the crashed run put up for the user.
 pub async fn restore_keeping_block() -> io::Result<()> {
     let _lock = lock()?;
-    undo(false).await
+    undo(false).await.and(remove_ethernet().await)
+}
+
+/// Takes the Ethernet adapter away, whoever left it. It has no wire, so nothing leaks while it is
+/// there, and it goes last. Another adapter may get its LUID, so it stays if the permit for it cannot
+/// be taken back.
+async fn remove_ethernet() -> io::Result<()> {
+    tokio::task::spawn_blocking(|| {
+        firewall::permit_ethernet(None)?;
+        ethernet::remove()
+    })
+    .await?
+}
+
+/// `kite0`, with what programs send on the Ethernet adapter. Answers go to `kite0` alone.
+struct Adapters<D> {
+    kite0: D,
+    ethernet: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Whose turn it is when both have packets.
+    ethernet_first: bool,
+}
+
+impl<D> Adapters<D> {
+    fn poll_ethernet(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<()> {
+        while let Some(packets) = &mut self.ethernet {
+            match ready!(packets.poll_recv(cx)) {
+                Some(p) if p.len() <= buf.remaining() => {
+                    buf.put_slice(&p);
+                    return Poll::Ready(());
+                }
+                Some(_) => {}
+                None => self.ethernet = None,
+            }
+        }
+        Poll::Pending
+    }
+}
+
+impl<D: AsyncRead + Unpin> AsyncRead for Adapters<D> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        this.ethernet_first = !this.ethernet_first;
+        if this.ethernet_first && this.poll_ethernet(cx, buf).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        if let Poll::Ready(r) = Pin::new(&mut this.kite0).poll_read(cx, buf) {
+            return Poll::Ready(r);
+        }
+        if !this.ethernet_first && this.poll_ethernet(cx, buf).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    }
+}
+
+impl<D: AsyncWrite + Unpin> AsyncWrite for Adapters<D> {
+    /// `kite0` may take packets for other addresses of the computer, so nothing but answers to the
+    /// two adapters is written to it.
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if !is_for(buf, &[ADDR, ETHERNET]) {
+            return Poll::Ready(Ok(buf.len()));
+        }
+        Pin::new(&mut self.kite0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.kite0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.kite0).poll_shutdown(cx)
+    }
+}
+
+/// Makes the Ethernet adapter and hands what programs send on it to `packets`, until `token` is
+/// cancelled. Whoever cancels it removes the adapter after. A failure is said once, and the tunnel
+/// goes on without.
+async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: CancellationToken) {
+    let stop = token.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        ethernet::create(ETHERNET, ETHERNET_GATEWAY, || stop.is_cancelled())
+    });
+    let served = async {
+        let luid = made.await??;
+        let tap = ethernet::Tap::open(ETHERNET)?;
+        firewall::permit_ethernet(Some(luid))?;
+        route::set_weak_receive(kite0, true)?;
+        tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0; usize::from(STACK_MTU)];
+            while !packets.is_closed() {
+                let Some(n) = tap.recv(&mut buf)? else {
+                    continue;
+                };
+                if let Some(packet) = sent_from(&mut buf[..n], ETHERNET) {
+                    // An error is the end of the tunnel.
+                    let _ = packets.blocking_send(packet.to_vec());
+                }
+            }
+            Ok(())
+        })
+        .await?
+    };
+    let ended: io::Result<()> = tokio::select! {
+        biased;
+        () = token.cancelled() => return,
+        r = served => r,
+    };
+    if let Err(e) = ended {
+        eprintln!(
+            "kite: no Ethernet adapter, so VPN clients that need one do not see the tunnel: {e}"
+        );
+    }
+    // Nobody reads it any more.
+    let _ = route::set_weak_receive(kite0, false);
+    let _ = remove_ethernet().await;
 }
 
 /// Where the lock and the state live: the daemon's private directory.
@@ -213,6 +361,11 @@ fn dll() -> io::Result<PathBuf> {
 // Internet probe. NET_LUID stores the type and index above 24 reserved bits.
 fn adapter_guid(luid: u64) -> u128 {
     0x6b69_7465_0000_4000_8000_0000_0000_0000 | u128::from(luid >> 24)
+}
+
+/// Whether an adapter with this GUID was made by Kite, this version or an earlier one.
+fn is_kites(guid: u128) -> bool {
+    guid >> 48 == adapter_guid(0) >> 48
 }
 
 #[derive(Clone, Copy)]
@@ -327,9 +480,15 @@ where
     args.tcp_mss = Some(MTU - 40);
     crate::flows::limit(&mut args)?;
 
+    let (packets, ethernet) = mpsc::channel(ETHERNET_QUEUE);
+    let device = Adapters {
+        kite0: device,
+        ethernet: Some(ethernet),
+        ethernet_first: false,
+    };
     let token = CancellationToken::new();
     let work = async {
-        let (proxied, tunneled, (), ()) = tokio::join!(
+        let (proxied, tunneled, (), (), ()) = tokio::join!(
             async {
                 let r = serve_link(token.clone()).await;
                 token.cancel();
@@ -362,6 +521,7 @@ where
                     () = token.cancelled() => {}
                 }
             },
+            serve_ethernet(interface.luid, packets, token.clone()),
         );
         proxied.and(tunneled.map(drop).map_err(io::Error::from))
     };
@@ -381,7 +541,13 @@ where
         },
         async {
             token.cancelled().await;
-            undo(stopped.get() || !kill_switch).await
+            let undone = undo(stopped.get() || !kill_switch).await;
+            // The network is back by now, so a slow driver is not waited for: the removal goes on by
+            // itself, and whatever it leaves goes at the next start.
+            if let Ok(Err(e)) = tokio::time::timeout(TEARDOWN, remove_ethernet()).await {
+                eprintln!("kite: {e}");
+            }
+            undone
         },
     );
     if kill_switch && !stopped.get() {
@@ -603,6 +769,7 @@ async fn undo(lift: bool) -> io::Result<()> {
             .await,
         );
     }
+    note(firewall::permit_ethernet(None));
     note(firewall::unguard_dns());
     if lift {
         note(firewall::lift());
@@ -713,6 +880,103 @@ async fn powershell(script: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An adapter that has `left` packets and keeps what is written.
+    struct Fake {
+        left: usize,
+        written: Vec<Vec<u8>>,
+    }
+
+    impl AsyncRead for Fake {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.left == 0 {
+                return Poll::Pending;
+            }
+            self.left -= 1;
+            buf.put_slice(b"kite0");
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Fake {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.written.push(buf.to_vec());
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn both_adapters_are_read_in_turn_and_either_alone() {
+        let (packets, ethernet) = mpsc::channel(8);
+        let mut both = Adapters {
+            kite0: Fake {
+                left: 4,
+                written: Vec::new(),
+            },
+            ethernet: Some(ethernet),
+            ethernet_first: false,
+        };
+        for _ in 0..4 {
+            packets.send(b"ether".to_vec()).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            let mut buf = [0; 5];
+            both.read_exact(&mut buf).await.unwrap();
+            seen.push(buf);
+        }
+        for pair in seen.chunks(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+        // The Ethernet adapter went away: that is not the end of the tunnel.
+        drop(packets);
+        both.kite0.left = 1;
+        let mut buf = [0; 5];
+        both.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"kite0");
+        let more = tokio::time::timeout(Duration::from_millis(50), both.read(&mut buf));
+        assert!(more.await.is_err(), "an end of stream");
+    }
+
+    #[tokio::test]
+    async fn only_answers_to_the_two_adapters_are_written() {
+        let mut both = Adapters {
+            kite0: Fake {
+                left: 0,
+                written: Vec::new(),
+            },
+            ethernet: None,
+            ethernet_first: false,
+        };
+        let to = |ip: [u8; 4]| {
+            let mut p = [0u8; 20];
+            p[0] = 0x45;
+            p[16..].copy_from_slice(&ip);
+            p
+        };
+        for ip in [[192, 168, 1, 5], [127, 0, 0, 1], [198, 51, 100, 2], [0; 4]] {
+            both.write_all(&to(ip)).await.unwrap();
+        }
+        assert!(both.kite0.written.is_empty());
+        both.write_all(&to(ADDR.octets())).await.unwrap();
+        both.write_all(&to(ETHERNET.octets())).await.unwrap();
+        assert_eq!(both.kite0.written.len(), 2);
+    }
 
     const A: u64 = 0x0035_0080_0400_0000;
     const B: u64 = 0x0035_0080_0300_0000;
@@ -731,6 +995,16 @@ mod tests {
         // DNS goes to the adapter that is open.
         assert_eq!(interface.guid, device);
         (asked, interface)
+    }
+
+    #[test]
+    fn a_foreign_adapter_is_not_taken_for_kites() {
+        assert!(is_kites(adapter_guid(A)) && is_kites(adapter_guid(u64::MAX)));
+        // The one GUID of versions up to 0.1.0-rc.2.
+        assert!(is_kites(0x6b69_7465_0000_4000_8000_0a11_2233_4455));
+        for other in [0, 0x6b69_7465_0000_4000_8001_0000_3500_8004, u128::MAX] {
+            assert!(!is_kites(other), "{other:x}");
+        }
     }
 
     #[test]
