@@ -280,6 +280,24 @@ function Test-SocketCut([int]$KitePid) {
         $tcp.Dispose(); $udp.Dispose(); $dns.Dispose()
     }
 }
+# How a program's connect ends, and after how many milliseconds.
+function Connect-Result([string]$Ip) {
+    $s = [Net.Sockets.Socket]::new('InterNetwork', 'Stream', 'Tcp')
+    $time = [Diagnostics.Stopwatch]::StartNew()
+    try { $s.Connect($Ip, 443); $how = 'Connected' } catch { $how = [string]$_.Exception.GetBaseException().SocketErrorCode } finally { $s.Dispose() }
+    [pscustomobject]@{ How = $how; Ms = $time.ElapsedMilliseconds }
+}
+# A connect ends the way the phone's does (relay-dev stands in for the targets).
+function Test-Connects {
+    $refused = Connect-Result '203.0.113.201'
+    $slow = 1..5 | ForEach-Object { Connect-Result '203.0.113.203' }
+    $silent = Connect-Result '203.0.113.202'
+    Write-Host "connect: refused target $($refused.How) after $($refused.Ms) ms, 300 ms target $($slow.How | Select-Object -Unique) after $($slow.Ms -join ', ') ms, silent target $($silent.How) after $($silent.Ms) ms"
+    # Windows sends its SYN three times before it believes a reset, for any server.
+    if ($refused.How -ne 'ConnectionRefused' -or $refused.Ms -gt 5000) { Fail 'a refused connect does not fail as one' }
+    if ($slow | Where-Object { $_.How -ne 'Connected' -or $_.Ms -lt 295 -or $_.Ms -gt 800 }) { Fail 'a connect does not take as long as the target' }
+    if ($silent.How -ne 'TimedOut' -or $silent.Ms -lt 10000) { Fail 'a connect without an answer does not time out' }
+}
 # The daemon's memory, for the pull request; the service is not measured.
 # Windows must see the Internet behind kite0 from the traffic on it, without waiting for its own probe
 # (which cannot succeed here): VPN clients refuse to start on an adapter without Internet.
@@ -375,6 +393,7 @@ try {
     Kite @('status')
     Write-Rss 'tunnel up'
     Test-InternetSeen $since
+    Test-Connects
     Test-EthernetClient
     Write-Rss 'after the Ethernet adapter carried traffic'
     if ($SingBox) { Test-SingBox (Resolve-Path $SingBox).Path }

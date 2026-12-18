@@ -13,6 +13,8 @@ What Kite changed:
   server's own end of stream, data still held for it gets 5 s to arrive.
 - A DNS lookup ends a second after its answer. Before, it held its session for the whole UDP timeout.
 - Data that the server sends in the same read as the proxy's reply is kept (upstream's fix in 0.8.8).
+- `run_with` also takes an `OnConnect`, told for every TCP session whether the proxy reached the target. A
+  session whose connect failed is then dropped instead of shut down, since its handshake is not finished.
 - The version text no longer needs the build script.
 
 To update: replace the sources with the new crate's and apply the same change again

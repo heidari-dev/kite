@@ -105,6 +105,13 @@ pub type ProxyStream = Box<dyn ProxyIo>;
 /// Opens streams to the proxy server in place of TCP connections to its address.
 pub type Connector = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<ProxyStream>> + Send>> + Send + Sync>;
 
+/// Told once how the proxy's connect for a TCP session went: `None` when the target was reached, else
+/// what kind of failure it was. Dropped when the session ends, however it ends.
+pub type Connecting = Box<dyn FnMut(Option<ErrorKind>) + Send>;
+
+/// Asked for one at every new TCP session, with the application's address and the target's.
+pub type OnConnect = Arc<dyn Fn(SocketAddr, SocketAddr) -> Connecting + Send + Sync>;
+
 /// How the proxy server is reached.
 #[derive(Clone)]
 enum Dial {
@@ -339,7 +346,7 @@ pub async fn run<D>(device: D, mtu: u16, args: Args, shutdown_token: Cancellatio
 where
     D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    run_with(device, mtu, args, None, shutdown_token).await
+    run_with(device, mtu, args, None, None, shutdown_token).await
 }
 
 /// Like [`run`]; with a `connector` no socket to the proxy server is ever opened.
@@ -348,6 +355,7 @@ pub async fn run_with<D>(
     mtu: u16,
     args: Args,
     connector: Option<Connector>,
+    on_connect: Option<OnConnect>,
     shutdown_token: CancellationToken,
 ) -> crate::Result<usize>
 where
@@ -459,6 +467,7 @@ where
         let max_sessions = args.max_sessions;
         match ip_stack_stream {
             IpStackStream::Tcp(tcp) => {
+                let connecting = on_connect.as_ref().map(|f| f(tcp.local_addr(), tcp.peer_addr()));
                 if task_count.load(Relaxed) >= max_sessions {
                     if args.exit_on_fatal_error {
                         log::info!("Too many sessions that over {max_sessions}, exiting...");
@@ -483,7 +492,7 @@ where
                 let socket_queue = socket_queue.clone();
                 session_tasks.spawn(async move {
                     let _session_count = session_count;
-                    if let Err(err) = handle_tcp_session(tcp, proxy_handler, socket_queue).await {
+                    if let Err(err) = handle_tcp_session(tcp, proxy_handler, socket_queue, connecting).await {
                         log::error!("{info} error \"{err}\"");
                     }
                 });
@@ -668,10 +677,11 @@ async fn handle_tcp_session(
     tcp_stack: IpStackTcpStream,
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
     socket_queue: Dial,
+    mut connecting: Option<Connecting>,
 ) -> crate::Result<()> {
     let stack_session = tcp_stack.stream_sender();
     let server_done = std::sync::atomic::AtomicBool::new(false);
-    let session = relay_tcp_session(tcp_stack, proxy_handler, socket_queue, &server_done);
+    let session = relay_tcp_session(tcp_stack, proxy_handler, socket_queue, &server_done, &mut connecting);
     tokio::pin!(session);
     tokio::select! {
         biased;
@@ -690,6 +700,7 @@ async fn relay_tcp_session(
     proxy_handler: Arc<Mutex<dyn ProxyHandler>>,
     socket_queue: Dial,
     server_done: &std::sync::atomic::AtomicBool,
+    connecting: &mut Option<Connecting>,
 ) -> crate::Result<()> {
     let (session_info, server_addr) = {
         let handler = proxy_handler.lock().await;
@@ -703,8 +714,18 @@ async fn relay_tcp_session(
 
     let handler = proxy_handler.clone();
     if let Err(e) = handle_proxy_session(&mut server, proxy_handler).await {
-        tcp_stack.shutdown().await?;
+        match connecting {
+            // The application has no connection yet that could be shut down.
+            Some(connecting) => connecting(Some(match &e {
+                crate::Error::Io(e) => e.kind(),
+                _ => ErrorKind::Other,
+            })),
+            None => tcp_stack.shutdown().await?,
+        }
         return Err(e);
+    }
+    if let Some(connecting) = connecting {
+        connecting(None);
     }
 
     // What the server sent in the same read as the proxy's reply (fixed upstream in 0.8.8).

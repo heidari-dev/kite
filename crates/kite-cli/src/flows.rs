@@ -2,11 +2,12 @@
 //! and the way to the proxy.
 
 use crate::proxy::{flow, Flow};
+use kite_link::connects::Connects;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tun2proxy::{Args, Connector, ProxyParameters, ProxyStream};
+use tun2proxy::{Args, Connector, OnConnect, ProxyParameters, ProxyStream};
 
 /// tun2proxy wants an address for its proxy, though [`connector`] is what it uses. TEST-NET-1
 /// (RFC 5737) never routes, so a dial past the connector would fail, not leak.
@@ -62,6 +63,19 @@ pub fn connector(flows: mpsc::Sender<Flow>) -> Connector {
     })
 }
 
+/// Has every program's connect answered the way the phone's went. A flow that ends before that, by the
+/// cap, a lost link or a stop, is a refused one.
+pub fn answers(connects: Arc<Connects>) -> OnConnect {
+    Arc::new(move |program, target| {
+        let mut connect = connects.begin(program, target);
+        Box::new(move |failure| match failure {
+            None => connect.connected(),
+            Some(io::ErrorKind::TimedOut) => connect.unanswered(),
+            Some(_) => connect.refused(),
+        })
+    })
+}
+
 /// Sets the limits on a tunnel about to start and clears the count.
 pub fn limit(args: &mut Args) -> io::Result<()> {
     args.proxy(ProxyParameters::try_from(NO_ADDRESS).map_err(io::Error::other)?);
@@ -84,6 +98,7 @@ pub fn refused() -> u64 {
 mod tests {
     use super::*;
     use etherparse::{PacketBuilder, SlicedPacket, TcpHeader, TransportSlice};
+    use kite_link::ipfrag::{Device, STACK_MTU};
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -146,13 +161,14 @@ mod tests {
     struct Client {
         to_stack: mpsc::UnboundedSender<Vec<u8>>,
         from_stack: mpsc::UnboundedReceiver<Vec<u8>>,
+        port: u16,
         seq: u32,
         ack: u32,
     }
 
     impl Client {
         fn send(&mut self, flags: impl Fn(&mut TcpHeader), data: &[u8]) {
-            let mut tcp = TcpHeader::new(40000, 80, self.seq, 65535);
+            let mut tcp = TcpHeader::new(self.port, 80, self.seq, 65535);
             tcp.acknowledgment_number = self.ack;
             flags(&mut tcp);
             self.seq += data.len() as u32 + u32::from(tcp.syn);
@@ -164,20 +180,35 @@ mod tests {
             self.to_stack.send(p).unwrap();
         }
 
-        async fn connect(&mut self) {
+        fn syn(&mut self) {
+            self.seq = 1000;
             self.send(|t| t.syn = true, &[]);
-            let reply = self.from_stack.recv().await.unwrap();
-            let reply = SlicedPacket::from_ip(&reply).unwrap();
-            let Some(TransportSlice::Tcp(t)) = reply.transport else {
-                panic!("not TCP")
-            };
-            assert!(t.syn() && t.ack());
-            self.ack = t.sequence_number() + 1;
+        }
+
+        async fn next(&mut self) -> TcpHeader {
+            header(&soon(self.from_stack.recv()).await.unwrap())
+        }
+
+        /// That nothing comes for a while.
+        async fn hears_nothing(&mut self) {
+            let next = tokio::time::timeout(Duration::from_millis(300), self.from_stack.recv());
+            assert!(next.await.is_err(), "an answer");
+        }
+
+        /// Takes the SYN-ACK and completes the handshake.
+        async fn established(&mut self) {
+            let t = self.next().await;
+            assert!(t.syn && t.ack && !t.rst);
+            self.ack = t.sequence_number + 1;
             self.send(|t| t.ack = true, &[]);
         }
-    }
 
-    impl Client {
+        async fn refused(&mut self) {
+            let t = self.next().await;
+            assert!(t.rst && t.ack && !t.syn);
+            assert_eq!((t.source_port, t.acknowledgment_number), (80, 1001));
+        }
+
         /// Takes the next data and acknowledges it.
         async fn data(&mut self) -> Vec<u8> {
             loop {
@@ -194,45 +225,213 @@ mod tests {
         }
     }
 
-    /// A program's connection through tun2proxy, and the proxy's end of its flow after the SOCKS
-    /// handshake.
-    async fn connected() -> (Client, Flow, CancellationToken) {
+    fn header(packet: &[u8]) -> TcpHeader {
+        match SlicedPacket::from_ip(packet).unwrap().transport {
+            Some(TransportSlice::Tcp(t)) => t.to_header(),
+            _ => panic!("not TCP"),
+        }
+    }
+
+    /// A tunnel with everything between the adapter and the proxy, and a program on it.
+    fn tunnel(max_sessions: usize) -> (Client, mpsc::Receiver<Flow>, CancellationToken) {
         let (to_stack, from_computer) = mpsc::unbounded_channel();
         let (to_computer, from_stack) = mpsc::unbounded_channel();
+        let connects = Arc::<Connects>::default();
         let adapter = Adapter {
             from_computer,
             to_computer,
         };
         let mut args = Args::default();
         limit(&mut args).unwrap();
-        let (tx, mut flows) = mpsc::channel(1);
+        args.max_sessions = max_sessions;
+        let (tx, flows) = mpsc::channel(1);
         let stop = CancellationToken::new();
-        let run = tun2proxy::run_with(adapter, 1500, args, Some(connector(tx)), stop.clone());
-        tokio::spawn(run);
-        let mut client = Client {
+        tokio::spawn(tun2proxy::run_with(
+            Device::new(adapter, 1500, connects.clone()),
+            STACK_MTU,
+            args,
+            Some(connector(tx)),
+            Some(answers(connects)),
+            stop.clone(),
+        ));
+        let client = Client {
             to_stack,
             from_stack,
+            port: 40000,
             seq: 1000,
             ack: 0,
         };
-        client.connect().await;
-        let mut flow = flows.recv().await.unwrap();
+        (client, flows, stop)
+    }
+
+    /// The next flow, up to its SOCKS request.
+    async fn asked(flows: &mut mpsc::Receiver<Flow>) -> Flow {
+        let mut flow = soon(flows.recv()).await.unwrap();
         let mut greeting = [0; 5];
-        flow.stream.read_exact(&mut greeting).await.unwrap();
+        soon(flow.stream.read_exact(&mut greeting)).await.unwrap();
         assert_eq!(greeting[..3], [5, 3, 0]);
         flow.stream.write_all(&[5, 0]).await.unwrap();
         let mut request = [0; 10];
-        flow.stream.read_exact(&mut request).await.unwrap();
+        soon(flow.stream.read_exact(&mut request)).await.unwrap();
         assert_eq!(request, [5, 1, 0, 1, 203, 0, 113, 5, 0, 80]);
+        flow
+    }
+
+    async fn reply(flow: &mut Flow, code: u8) {
+        let reply = [5, code, 0, 1, 0, 0, 0, 0, 0, 0];
+        flow.stream.write_all(&reply).await.unwrap();
+    }
+
+    /// A program's connection through tun2proxy, and the proxy's end of its flow after the SOCKS
+    /// handshake.
+    async fn connected() -> (Client, Flow, CancellationToken) {
+        let (mut client, mut flows, stop) = tunnel(MAX_SESSIONS);
+        client.syn();
+        let mut flow = asked(&mut flows).await;
         // The reply, and the target's first bytes right behind it.
         let granted = [&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], b"220 ready"].concat();
         flow.stream.write_all(&granted).await.unwrap();
+        client.established().await;
         assert_eq!(client.data().await, b"220 ready");
         client.send(|t| (t.ack, t.psh) = (true, true), b"hello");
         let mut hello = [0; 5];
         flow.stream.read_exact(&mut hello).await.unwrap();
         assert_eq!(&hello, b"hello");
         (client, flow, stop)
+    }
+
+    #[tokio::test]
+    async fn a_connect_is_answered_when_the_phone_is_through() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.syn();
+        let mut flow = asked(&mut flows).await;
+        client.hears_nothing().await;
+        // The program asks again, as its system does. It stays one flow.
+        for _ in 0..3 {
+            client.syn();
+        }
+        client.hears_nothing().await;
+        assert!(flows.try_recv().is_err(), "a second flow");
+        reply(&mut flow, 0).await;
+        client.established().await;
+        client.send(|t| (t.ack, t.psh) = (true, true), b"hi");
+        soon(flow.stream.read_exact(&mut [0; 2])).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unusual_syn_is_not_answered_early() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.send(|t| (t.syn, t.fin) = (true, true), &[]);
+        client.hears_nothing().await;
+        assert!(flows.try_recv().is_err(), "a flow for SYN and FIN");
+        client.seq = 1000;
+        client.send(|t| t.syn = true, b"early");
+        let mut flow = asked(&mut flows).await;
+        client.hears_nothing().await;
+        reply(&mut flow, 0).await;
+        client.established().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_connect_fails_for_the_program_and_frees_its_flow() {
+        // Refused, not allowed, a general failure and the phone gone: reset.
+        for code in [Some(5), Some(2), Some(1), None] {
+            let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+            client.syn();
+            let mut flow = asked(&mut flows).await;
+            match code {
+                Some(code) => reply(&mut flow, code).await,
+                None => drop(flow.stream),
+            }
+            client.refused().await;
+            soon(flow.gone).await.unwrap_err();
+            client.hears_nothing().await;
+            // The same SYN again, as Windows sends it: a new try.
+            client.syn();
+            let mut flow = asked(&mut flows).await;
+            reply(&mut flow, 0).await;
+            client.established().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connect_without_an_answer_stays_without_one() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.syn();
+        let mut flow = asked(&mut flows).await;
+        // Host unreachable, which the phone also says when its time is up.
+        reply(&mut flow, 4).await;
+        soon(flow.gone).await.unwrap_err();
+        client.hears_nothing().await;
+        client.syn();
+        asked(&mut flows).await;
+    }
+
+    #[tokio::test]
+    async fn a_connect_past_the_flow_limit_is_refused() {
+        let (mut client, mut flows, _stop) = tunnel(1);
+        client.syn();
+        let mut first = asked(&mut flows).await;
+        client.port += 1;
+        client.syn();
+        client.refused().await;
+        // The wait of the first one is what counted, and it goes on.
+        reply(&mut first, 0).await;
+        client.port -= 1;
+        client.established().await;
+    }
+
+    #[tokio::test]
+    async fn many_connects_wait_at_once() {
+        const MANY: u16 = 500;
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        let mut waiting = Vec::new();
+        for _ in 0..MANY {
+            client.port += 1;
+            client.syn();
+            waiting.push(asked(&mut flows).await);
+        }
+        client.hears_nothing().await;
+        for (n, flow) in waiting.iter_mut().enumerate() {
+            reply(flow, if n % 2 == 0 { 0 } else { 5 }).await;
+        }
+        let (mut answered, mut reset) = (0, 0);
+        for _ in 0..MANY {
+            let t = client.next().await;
+            answered += u16::from(t.syn);
+            reset += u16::from(t.rst);
+        }
+        assert_eq!((answered, reset), (MANY / 2, MANY / 2));
+    }
+
+    /// The stack's timer runs from its first SYN-ACK and doubles each time it repeats it unheard. What is
+    /// left of that after a slow connect must not slow a lost segment down for long.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_connect_leaves_no_slow_retransmissions() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.syn();
+        let mut flow = asked(&mut flows).await;
+        tokio::time::sleep(Duration::from_millis(7500)).await;
+        reply(&mut flow, 0).await;
+        client.established().await;
+        // One segment that arrives puts the timer right.
+        flow.stream.write_all(b"one").await.unwrap();
+        assert_eq!(client.data().await, b"one");
+        flow.stream.write_all(b"two").await.unwrap();
+        let lost = client.next().await;
+        let start = tokio::time::Instant::now();
+        let again = loop {
+            let packet = client.from_stack.recv().await.unwrap();
+            if header(&packet).psh {
+                break header(&packet);
+            }
+        };
+        assert_eq!(again.sequence_number, lost.sequence_number);
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(1100),
+            "sent again after {took:?}"
+        );
     }
 
     async fn soon<T>(f: impl Future<Output = T>) -> T {
@@ -310,6 +509,7 @@ mod tests {
             1500,
             args,
             Some(connector(tx)),
+            None,
             stop.clone(),
         ));
         // "example.com", type A.

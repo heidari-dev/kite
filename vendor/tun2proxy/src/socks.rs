@@ -239,7 +239,12 @@ impl SocksProxyImpl {
         let response = response?;
         self.server_inbuf.drain(0..response.len());
         if response.reply != protocol::Reply::Succeeded {
-            return Err(crate::Error::from(format!("SOCKS connection failed: {}", response.reply)).into());
+            let kind = match response.reply {
+                protocol::Reply::HostUnreachable | protocol::Reply::TtlExpired => std::io::ErrorKind::TimedOut,
+                protocol::Reply::ConnectionRefused => std::io::ErrorKind::ConnectionRefused,
+                _ => std::io::ErrorKind::Other,
+            };
+            return Err(std::io::Error::new(kind, format!("SOCKS connection failed: {}", response.reply)));
         }
         if self.command == Command::UdpAssociate {
             self.udp_associate = Some(SocketAddr::try_from(&response.address)?);

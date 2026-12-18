@@ -7,6 +7,7 @@
 //! the stack writes to the adapter's MTU, so the stack can run with [`STACK_MTU`] while the adapter
 //! keeps its usual 1500.
 
+use crate::connects::Connects;
 use etherparse::defrag::IpDefragBuf;
 use etherparse::{
     IpFragOffset, IpNumber, IpSlice, Ipv4Header, Ipv6ExtensionSlice, Ipv6FragmentHeader, Ipv6Header,
@@ -15,6 +16,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -328,6 +330,8 @@ pub fn is_for(packet: &[u8], addresses: &[Ipv4Addr]) -> bool {
 
 /// A TUN device whose reads come out reassembled and whose writes go in no bigger than `mtu`.
 /// It expects one IP packet per read and write, as a TUN device and the stack use it.
+///
+/// It also shows [`Connects`] what passes, keeps back what that holds, and writes what it has to say.
 pub struct Device<D> {
     inner: D,
     mtu: usize,
@@ -338,10 +342,11 @@ pub struct Device<D> {
     next_id: u32,
     /// The packet being written, with its hops; only on Windows.
     far: Vec<u8>,
+    connects: Arc<Connects>,
 }
 
 impl<D> Device<D> {
-    pub fn new(inner: D, mtu: u16) -> Self {
+    pub fn new(inner: D, mtu: u16, connects: Arc<Connects>) -> Self {
         Device {
             inner,
             mtu: mtu.into(),
@@ -350,17 +355,28 @@ impl<D> Device<D> {
             queued_len: 0,
             next_id: 0,
             far: Vec::new(),
+            connects,
         }
     }
 }
 
-impl<D: AsyncRead + Unpin> AsyncRead for Device<D> {
+impl<D: AsyncRead + AsyncWrite + Unpin> AsyncRead for Device<D> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        // The stack reads whenever it has nothing else to do, so this is where these go out.
+        while let Poll::Ready(packet) = this.connects.poll_packet(cx) {
+            match Pin::new(&mut this.inner).poll_write(cx, &packet) {
+                Poll::Ready(r) => drop(r?),
+                Poll::Pending => {
+                    this.connects.put_back(packet);
+                    break;
+                }
+            }
+        }
         for _ in 0..MAX_HELD_PER_READ {
             let start = buf.filled().len();
             ready!(Pin::new(&mut this.inner).poll_read(cx, buf))?;
@@ -368,12 +384,14 @@ impl<D: AsyncRead + Unpin> AsyncRead for Device<D> {
             if packet.is_empty() {
                 return Poll::Ready(Ok(()));
             }
-            match this.reassembler.push(packet, Instant::now()) {
-                Reassembly::Whole => return Poll::Ready(Ok(())),
+            let now = Instant::now();
+            match this.reassembler.push(packet, now) {
+                Reassembly::Whole if this.connects.sent(packet, now) => return Poll::Ready(Ok(())),
+                Reassembly::Whole => buf.set_filled(start),
                 Reassembly::Held => buf.set_filled(start),
                 Reassembly::Complete(whole) => {
                     buf.set_filled(start);
-                    if whole.len() <= buf.remaining() {
+                    if whole.len() <= buf.remaining() && this.connects.sent(&whole, now) {
                         buf.put_slice(&whole);
                         return Poll::Ready(Ok(()));
                     }
@@ -395,6 +413,9 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Device<D> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
+        if this.queued.is_empty() && !this.connects.answered(buf) {
+            return Poll::Ready(Ok(buf.len()));
+        }
         let buf = if cfg!(windows) && this.queued.is_empty() {
             this.far.clear();
             this.far.extend_from_slice(buf);
@@ -672,16 +693,71 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let packet = udp4(4000);
         let parts = fragment(&packet, 1500, 3).unwrap();
-        let mut dev = Device::new(Reads(parts.iter().cloned().collect()), 1500);
+        let mut dev = device(parts.iter().cloned());
         let mut buf = vec![0; usize::from(STACK_MTU)];
         let n = dev.read(&mut buf).await.unwrap();
         assert_eq!(udp_payload(&buf[..n]), udp_payload(&packet));
 
-        let mut dev = Device::new(Writes::default(), 1500);
+        let mut dev = device([]);
         dev.write_all(&packet).await.unwrap();
         dev.write_all(&udp4(10)).await.unwrap();
-        assert_eq!(dev.inner.0.len(), parts.len() + 1);
-        assert!(dev.inner.0.iter().all(|p| p.len() <= 1500));
+        assert_eq!(dev.inner.written.len(), parts.len() + 1);
+        assert!(dev.inner.written.iter().all(|p| p.len() <= 1500));
+    }
+
+    #[tokio::test]
+    async fn device_holds_the_answer_to_a_connect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (program, target) = ([198, 18, 0, 1], [203, 0, 113, 5]);
+        let mut syn = Vec::new();
+        PacketBuilder::ipv4(program, target, 64)
+            .tcp(40000, 443, 100, 1000)
+            .syn()
+            .write(&mut syn, &[])
+            .unwrap();
+        let mut syn_ack = Vec::new();
+        PacketBuilder::ipv4(target, program, 64)
+            .tcp(443, 40000, 7, 1000)
+            .syn()
+            .ack(101)
+            .write(&mut syn_ack, &[])
+            .unwrap();
+        let mut dev = device([syn.clone(), udp4(1), udp4(1)]);
+        let mut buf = vec![0; 2000];
+        let n = dev.read(&mut buf).await.unwrap();
+        assert_eq!(buf[..n], syn);
+        // The stack's write succeeds, and nothing goes out until the connect is through.
+        dev.write_all(&syn_ack).await.unwrap();
+        assert_ne!(dev.read(&mut buf).await.unwrap(), 0);
+        assert!(dev.inner.written.is_empty());
+        let ends = ((program, 40000).into(), (target, 443).into());
+        dev.connects.begin(ends.0, ends.1).connected();
+        assert_ne!(dev.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(dev.inner.written, [syn_ack]);
+    }
+
+    #[tokio::test]
+    async fn a_connect_in_fragments_is_held_too() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (program, target) = ([198, 18, 0, 1], [203, 0, 113, 5]);
+        let build = |from, to, ports: (u16, u16), ack: Option<u32>, data: &[u8]| {
+            let b = PacketBuilder::ipv4(from, to, 64)
+                .tcp(ports.0, ports.1, 100, 1000)
+                .syn();
+            let mut p = Vec::new();
+            match ack {
+                Some(ack) => b.ack(ack).write(&mut p, data).unwrap(),
+                None => b.write(&mut p, data).unwrap(),
+            }
+            p
+        };
+        let syn = build(program, target, (40000, 443), None, &[7; 64]);
+        let mut dev = device(fragment(&syn, 60, 9).unwrap());
+        let mut buf = vec![0; 2000];
+        assert_eq!(dev.read(&mut buf).await.unwrap(), syn.len());
+        let answer = build(target, program, (443, 40000), Some(101), &[]);
+        dev.write_all(&answer).await.unwrap();
+        assert!(dev.inner.written.is_empty());
     }
 
     #[test]
@@ -701,41 +777,48 @@ mod tests {
     #[test]
     fn a_run_of_fragments_yields() {
         let held = (0..100).map(|id| fragment(&udp4(3000), 1500, id).unwrap().remove(0));
-        let mut dev = Device::new(Reads(held.collect()), 1500);
+        let mut dev = device(held);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut mem = vec![0; 2000];
         let mut buf = ReadBuf::new(&mut mem);
         assert!(Pin::new(&mut dev).poll_read(&mut cx, &mut buf).is_pending());
-        assert_eq!(dev.inner.0.len(), 100 - MAX_HELD_PER_READ);
+        assert_eq!(dev.inner.reads.len(), 100 - MAX_HELD_PER_READ);
     }
 
-    /// An adapter that yields each packet in its own read.
-    struct Reads(VecDeque<Vec<u8>>);
+    /// An adapter that yields each packet in its own read, and keeps each write as one packet.
+    struct Fake {
+        reads: VecDeque<Vec<u8>>,
+        written: Vec<Vec<u8>>,
+    }
 
-    impl AsyncRead for Reads {
+    fn device(reads: impl IntoIterator<Item = Vec<u8>>) -> Device<Fake> {
+        let fake = Fake {
+            reads: reads.into_iter().collect(),
+            written: Vec::new(),
+        };
+        Device::new(fake, 1500, Arc::default())
+    }
+
+    impl AsyncRead for Fake {
         fn poll_read(
             mut self: Pin<&mut Self>,
             _: &mut Context<'_>,
             buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            if let Some(p) = self.0.pop_front() {
+            if let Some(p) = self.reads.pop_front() {
                 buf.put_slice(&p);
             }
             Poll::Ready(Ok(()))
         }
     }
 
-    /// An adapter that keeps each write as one packet.
-    #[derive(Default)]
-    struct Writes(Vec<Vec<u8>>);
-
-    impl AsyncWrite for Writes {
+    impl AsyncWrite for Fake {
         fn poll_write(
             mut self: Pin<&mut Self>,
             _: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<io::Result<usize>> {
-            self.0.push(buf.to_vec());
+            self.written.push(buf.to_vec());
             Poll::Ready(Ok(buf.len()))
         }
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
