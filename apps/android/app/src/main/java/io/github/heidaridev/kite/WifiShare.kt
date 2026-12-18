@@ -3,10 +3,16 @@ package io.github.heidaridev.kite
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.RouteInfo
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.heidaridev.kite.ffi.Relay
 import io.github.heidaridev.kite.ffi.RelayException
+import java.io.IOException
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -28,6 +34,11 @@ internal object WifiShare {
     /** Why the relay could not listen, or null. */
     @Volatile
     var error: String? = null
+        private set
+
+    /** A VPN on this phone keeps computers on WiFi and the hotspot from reaching the relay. */
+    @Volatile
+    var blockedByVpn = false
         private set
 
     /** False from the switch being turned until the relay has answered, so the screen shows no stale line. */
@@ -58,6 +69,7 @@ internal object WifiShare {
      * null. Cheap when nothing changed, so it can run every few seconds. Worker thread only.
      */
     fun sync(context: Context, relay: Relay?) {
+        blockedByVpn = relay != null && enabled(context) && vpnBlocks(context)
         val want = if (relay != null && enabled(context)) addresses(context) else emptyList()
         if (relay == null) {
             wanted = null
@@ -89,6 +101,46 @@ internal object WifiShare {
             advert = null
         }
         synced = relay != null
+    }
+
+    /**
+     * Android 10 and newer drop every packet that reaches an app from outside a VPN, if the VPN
+     * covers the app, takes all traffic and does not let apps bypass it. The app cannot see those
+     * packets go, but it can see all three conditions. Loopback, so USB, is not affected.
+     */
+    private fun vpnBlocks(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !filtersPackets()) return false
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") // there is no other list of every network
+        val networks = connectivity.allNetworks.mapNotNull { network ->
+            connectivity.getNetworkCapabilities(network)?.let { network to it }
+        }
+        val takesAll = networks.any { (network, caps) ->
+            val routes = connectivity.getLinkProperties(network)?.routes.orEmpty()
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                routes.any { it.isDefaultRoute && it.destination.address is Inet4Address } &&
+                // A VPN that leaves some addresses out is not filtered.
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || routes.none { it.type == RouteInfo.RTN_THROW })
+        }
+        if (!takesAll) return false
+        val other = networks.firstOrNull { (_, caps) ->
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+        }?.first ?: return false
+        return try {
+            // Nothing is sent: choosing a network is what such a VPN forbids.
+            DatagramSocket().use { other.bindSocket(it) }
+            false
+        } catch (e: IOException) {
+            (e.cause as? ErrnoException)?.errno == OsConstants.EPERM
+        }
+    }
+
+    /** The filter needs eBPF, which Android uses from Linux 4.9 on; phones from before 2018 often have an older one. */
+    private fun filtersPackets(): Boolean {
+        val version = System.getProperty("os.version").orEmpty().split('.', '-').mapNotNull { it.toIntOrNull() }
+        val major = version.getOrNull(0) ?: return true
+        return major > 4 || major == 4 && (version.getOrNull(1) ?: 0) >= 9
     }
 
     /**

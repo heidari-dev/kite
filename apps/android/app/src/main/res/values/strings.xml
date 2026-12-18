@@ -38,6 +38,9 @@
     <string name="wifi">WiFi</string>
     <string name="need_usb_debugging">Turn on USB debugging &#8250;</string>
     <string name="need_wifi">Join a WiFi network or turn on the hotspot.</string>
+    <string name="wifi_blocked">The VPN on this phone blocks WiFi and the hotspot. Allow LAN access in the VPN app, or use USB.</string>
+    <!-- For a computer that cannot find the phone by itself. -->
+    <string name="wifi_address">This phone\'s address: %1$s</string>
     <string name="open_kite">Open Kite on your computer</string>
     <!-- %1$s is pair_this_phone, set in semi-bold. -->
     <string name="open_kite_hint">Click %1$s, then type the code it shows.</string>
