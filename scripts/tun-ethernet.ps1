@@ -141,7 +141,10 @@ function Choose-Outer {
 }
 function Test-EthernetClient {
     $outer = Choose-Outer
-    if (-not $outer -or $outer.PnPDeviceID -notlike 'ROOT\KITE\*') { Fail "a client would choose '$($outer.Name)'" }
+    if (-not $outer -or $outer.PnPDeviceID -notlike 'ROOT\KITE\*') {
+        Default-Routes | ForEach-Object { Write-Host "default route: $($_.Alias), index $($_.Index), metric $($_.Metric)" }
+        Fail "a client would choose '$($outer.Name)'; the cards known from before are $($script:cardsBefore -join ', ')"
+    }
     $i = $outer.ifIndex
     # Ordinary traffic at the same time.
     $other = Start-ThreadJob { [Kite.Ethernet]::Tcp(0, 30MB) }

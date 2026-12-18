@@ -338,7 +338,11 @@ function Kite([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { Fail "kite $($Arguments -join ' ') exited with $LASTEXITCODE" }
 }
 
-$cardsBefore = @(Get-NetAdapter -Physical).ifIndex
+# A typed list: with a single card it would be a number, and += below would add to it.
+[int[]]$cardsBefore = @(Get-NetAdapter -Physical).ifIndex
+$unknown = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object ifIndex -notin $cardsBefore)
+if ($unknown) { throw "the default route is on $($unknown.InterfaceAlias), which is not in the list of network cards" }
+Write-Host "network cards of this computer: $($cardsBefore.Count)"
 $weakBefore = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object WeakHostReceive -eq 'Enabled').Count
 $foreign = $null
 try {
