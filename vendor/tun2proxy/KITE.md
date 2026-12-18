@@ -17,6 +17,8 @@ What Kite changed:
   session whose connect failed is then dropped instead of shut down, since its handshake is not finished.
 - The SOCKS5 greeting and the request go out together when there is no password, which saves a trip to the
   proxy for each connection.
+- A pooled udpgw stream is only used again if it is still open and has nothing left to read. Before, a UDP
+  session that got one the server had closed lost its first datagrams.
 - The version text no longer needs the build script.
 
 To update: replace the sources with the new crate's and apply the same change again
