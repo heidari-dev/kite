@@ -13,7 +13,7 @@ base64ct = { version = "1", features = ["alloc"] }
 # Already in the tree through tun2proxy; puts IP fragments together for the TUN stack.
 etherparse = "0.21"
 getrandom = { version = "0.4", features = ["sys_rng"] }
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 socket2 = { version = "0.6", features = ["all"] }
 # Pure Rust USB access (usbfs on Linux, WinUSB on Windows). rsa 0.10 is the first release past RUSTSEC-2023-0071 (Marvin).
 nusb = { version = "0.2.9", features = ["tokio"] }
