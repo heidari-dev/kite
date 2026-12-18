@@ -108,7 +108,7 @@ pin to it:
 |--------|--------------------------|
 | WireGuard for Windows (wireguard-nt) | The routing table, its own adapter left out. Adds the AllowedIPs as routes (`0.0.0.0/0` as one route), interface metric 0. Its kill switch blocks everything outside its adapter, and DNS to any server but its own. |
 | OpenVPN | A host route to its server through the gateway of the route the server is reached by, then `0.0.0.0/1` and `128.0.0.0/1` (or `0.0.0.0/0`) through its adapter. `block-outside-dns` blocks DNS outside its adapter. |
-| sing-box (v2rayN and other v2ray/Xray clients in TUN mode) | The `0.0.0.0/0` route with the lowest metric, but it skips virtual adapters (`IF_TYPE_PROP_VIRTUAL`), and it binds its own sockets to the adapter it found. Kite's Wintun adapter is virtual, so it is never picked: set the outbound interface to `kite0` by hand. |
+| sing-box (v2rayN and other v2ray/Xray clients in TUN mode) | The `0.0.0.0/0` route with the lowest metric, but it skips virtual adapters (`IF_TYPE_PROP_VIRTUAL`), and it binds its own sockets to the adapter it found. Kite's Wintun adapter is virtual, so it never picks that; Kite has an Ethernet adapter for it (see below). Beside a network card with a default route it picks the card: set the outbound interface to `kite0` by hand. |
 | Windows IKEv2, SSTP, L2TP | The routing table; Windows raises the other adapters' metrics while the VPN is up. |
 | System proxy (v2ray/Xray, Psiphon) | No adapter: the proxy's own connections follow the routing table, so they enter Kite like any other. |
 
@@ -141,6 +141,16 @@ whether Kite runs or not.
   every two seconds and gives 1.1.1.1 back when the VPN goes. A dial-up VPN (IKEv2, SSTP, L2TP) is
   a PPP adapter, the same type as PPPoE, so the guard lets its DNS through only while it carries the
   default route.
+- Some clients look for the computer's way out among the default routes and leave out every virtual
+  adapter, so also `kite0`: Proton VPN's current engine, Lantern and what is built on sing-tun
+  (sing-box, v2rayN, Hiddify, mihomo). For them the tunnel has a second adapter of Ethernet type, one of
+  Windows' own loopback adapters (`netloop.inf`), with 198.51.100.1/30 and a default route that loses
+  to `kite0` and every network card. A program that binds to it sends its packets there; the adapter
+  has no wire, and Kite reads them with a raw socket and feeds them to the same stack as `kite0`'s. The
+  answers come out of `kite0`, which for that takes packets for the second address (weak host
+  receive). Kite makes the adapter in the background once the tunnel is up and removes it when the
+  tunnel ends. If that fails, the log says so and everything else works. On a computer that also has a
+  network card with a default route, such a client takes the card.
 - The kill switch also permits virtual adapters (Wintun, WireGuard, TAP-Windows, OpenVPN DCO), so a
   VPN on top of the tunnel works with it on; the VPN's own connection to its server still has to go
   through `kite0` or the relay, since everything else on the network cards stays blocked. Dial-up

@@ -300,8 +300,13 @@ What it changes on the system, and nothing else:
   `--tcp` address on the Internet), with the next hop it had, so the connection to the phone does
   not enter its own tunnel. A phone on the same WiFi or on its hotspot needs none. USB needs none:
   adb is on the loopback address.
+- A second adapter, "Kite Ethernet adapter" (198.51.100.1/30, a default route that loses to all
+  others), for VPN clients that do not accept a virtual adapter as the computer's way out (see
+  [A second VPN](architecture.md#a-second-vpn-on-the-computer)). It appears a few seconds after the
+  tunnel. It is one of Windows' own loopback adapters, without a wire. While it is there `kite0` takes
+  packets for its address too.
 - The DNS guard: Windows Filtering Platform filters (`Kite DNS guard`) that block DNS on every
-  adapter but the loopback, `kite0` and other virtual adapters (a VPN's). Windows asks the DNS
+  adapter but the loopback, `kite0`, the Ethernet adapter and other virtual adapters (a VPN's). Windows asks the DNS
   servers of all its adapters at once; with the guard only `kite0`'s 1.1.1.1 answers, and the
   tunnel carries it to the phone as DNS over TCP. Names that only the local network knows (a
   router's `.lan` name) stop resolving while the tunnel is up. While a second VPN with its own DNS
@@ -313,9 +318,10 @@ What it changes on the system, and nothing else:
   uninstalled.
 
 How it is undone: a normal stop (Ctrl+C, `kite disconnect`, the link lost, an error) removes the
-routes, the DNS guard and the state file. If kite was killed, the adapter goes away with the process
-and takes its routes with it; the DNS guard and the host route stay until the next TUN start or
-`kite restore` (names do not resolve meanwhile). Nothing else is touched. Versions up to 0.1.0-rc.2
+routes, the DNS guard, the state file and the Ethernet adapter. If kite was killed, `kite0` goes away
+with the process and takes its routes with it; the DNS guard, the host route and the Ethernet adapter
+stay until the service starts again, the next TUN start or `kite restore` (names do not resolve
+meanwhile). What is sent on the Ethernet adapter then goes nowhere. Nothing else is touched. Versions up to 0.1.0-rc.2
 added a catch-all DNS rule (NRPT, comment `kite`) instead of the guard; the next start or
 `kite restore` removes one they left.
 

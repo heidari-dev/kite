@@ -115,8 +115,9 @@ sc start Kite
   left when it starts again, or run `kite restore` as an administrator.
 - A VPN on the computer on top of Full mode: start it after Kite is connected. See the
   [architecture](architecture.md#a-second-vpn-on-the-computer) for which VPNs find Kite by
-  themselves; v2ray or Xray clients in TUN mode (sing-box) need their outbound interface set to
-  `kite0`.
+  themselves. Some (Proton VPN, Lantern, sing-box and what is built on it) use the "Kite Ethernet
+  adapter" that shows up while Full mode runs. If the computer also has Internet without the phone,
+  they may take that instead: set their outbound interface to `kite0`, or turn the other one off.
 
 ## Remove
 
