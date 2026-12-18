@@ -391,7 +391,7 @@ impl<D: AsyncRead + AsyncWrite + Unpin> AsyncRead for Device<D> {
                 Reassembly::Held => buf.set_filled(start),
                 Reassembly::Complete(whole) => {
                     buf.set_filled(start);
-                    if whole.len() <= buf.remaining() {
+                    if whole.len() <= buf.remaining() && this.connects.sent(&whole, now) {
                         buf.put_slice(&whole);
                         return Poll::Ready(Ok(()));
                     }
@@ -734,6 +734,30 @@ mod tests {
         dev.connects.begin(ends.0, ends.1).connected();
         assert_ne!(dev.read(&mut buf).await.unwrap(), 0);
         assert_eq!(dev.inner.written, [syn_ack]);
+    }
+
+    #[tokio::test]
+    async fn a_connect_in_fragments_is_held_too() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (program, target) = ([198, 18, 0, 1], [203, 0, 113, 5]);
+        let build = |from, to, ports: (u16, u16), ack: Option<u32>, data: &[u8]| {
+            let b = PacketBuilder::ipv4(from, to, 64)
+                .tcp(ports.0, ports.1, 100, 1000)
+                .syn();
+            let mut p = Vec::new();
+            match ack {
+                Some(ack) => b.ack(ack).write(&mut p, data).unwrap(),
+                None => b.write(&mut p, data).unwrap(),
+            }
+            p
+        };
+        let syn = build(program, target, (40000, 443), None, &[7; 64]);
+        let mut dev = device(fragment(&syn, 60, 9).unwrap());
+        let mut buf = vec![0; 2000];
+        assert_eq!(dev.read(&mut buf).await.unwrap(), syn.len());
+        let answer = build(target, program, (443, 40000), Some(101), &[]);
+        dev.write_all(&answer).await.unwrap();
+        assert!(dev.inner.written.is_empty());
     }
 
     #[test]

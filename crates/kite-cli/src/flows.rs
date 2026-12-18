@@ -319,6 +319,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unusual_syn_is_not_answered_early() {
+        let (mut client, mut flows, _stop) = tunnel(MAX_SESSIONS);
+        client.send(|t| (t.syn, t.fin) = (true, true), &[]);
+        client.hears_nothing().await;
+        assert!(flows.try_recv().is_err(), "a flow for SYN and FIN");
+        client.seq = 1000;
+        client.send(|t| t.syn = true, b"early");
+        let mut flow = asked(&mut flows).await;
+        client.hears_nothing().await;
+        reply(&mut flow, 0).await;
+        client.established().await;
+    }
+
+    #[tokio::test]
     async fn a_failed_connect_fails_for_the_program_and_frees_its_flow() {
         // Refused, not allowed, a general failure and the phone gone: reset.
         for code in [Some(5), Some(2), Some(1), None] {

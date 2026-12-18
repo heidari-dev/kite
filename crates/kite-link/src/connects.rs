@@ -26,8 +26,6 @@ const MAX: usize = 4096;
 /// How long a SYN may wait for its flow to begin, and how long the stack's late answers to a finished
 /// one are dropped.
 const SHORT: Duration = Duration::from_secs(5);
-/// No connect takes longer; the phone gives up after 10 s.
-const LONG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
@@ -57,9 +55,9 @@ impl Entry {
     fn expired(&self, now: Instant) -> bool {
         let age = now.saturating_duration_since(self.since);
         match self.answer {
-            Answer::Waiting(_) if self.owner.is_some() => age > LONG,
+            // Its flow settles it.
+            Answer::Waiting(_) if self.owner.is_some() => false,
             Answer::Waiting(_) | Answer::Gone => age > SHORT,
-            // Its flow takes it away.
             Answer::Open => false,
         }
     }
@@ -90,6 +88,10 @@ impl Connects {
         let Some(syn) = Syn::of(packet).filter(|s| !s.answer) else {
             return true;
         };
+        // No system sends this, but the stack would open a connection for it.
+        if syn.fin {
+            return false;
+        }
         let key = Key {
             program: syn.from,
             target: syn.to,
@@ -195,15 +197,17 @@ impl State {
         }
     }
 
-    /// At most once a second, or when there are too many.
+    /// Once a second, or more often when there are too many, but not at every SYN of a flood.
     fn clean(&mut self, now: Instant) {
-        let due = self
+        let every = Duration::from_millis(if self.entries.len() < MAX { 1000 } else { 100 });
+        if self
             .cleaned
-            .is_none_or(|at| now.saturating_duration_since(at) > Duration::from_secs(1));
-        if due || self.entries.len() >= MAX {
-            self.entries.retain(|_, e| !e.expired(now));
-            self.cleaned = Some(now);
+            .is_some_and(|at| now.saturating_duration_since(at) < every)
+        {
+            return;
         }
+        self.cleaned = Some(now);
+        self.entries.retain(|_, e| !e.expired(now));
         if self.entries.len() >= MAX {
             self.entries
                 .retain(|_, e| !matches!(e.answer, Answer::Gone));
@@ -286,6 +290,7 @@ struct Syn {
     from: SocketAddr,
     to: SocketAddr,
     answer: bool,
+    fin: bool,
     /// The number that acknowledges the opening segment.
     ack: u32,
 }
@@ -299,7 +304,7 @@ impl Syn {
         let Some(TransportSlice::Tcp(tcp)) = &parsed.transport else {
             return None;
         };
-        if !tcp.syn() || tcp.rst() || tcp.fin() {
+        if !tcp.syn() || tcp.rst() {
             return None;
         }
         let (from, to) = match parsed.net.as_ref()? {
@@ -316,14 +321,14 @@ impl Syn {
         let ack = if tcp.ack() {
             tcp.acknowledgment_number()
         } else {
-            // The SYN counts as one, and so does every byte that came with it.
-            let len = u32::try_from(tcp.payload().len()).ok()?;
-            tcp.sequence_number().wrapping_add(1).wrapping_add(len)
+            // The stack leaves data that came with the SYN for the program to send again.
+            tcp.sequence_number().wrapping_add(1)
         };
         Some(Self {
             from: SocketAddr::new(from, tcp.source_port()),
             to: SocketAddr::new(to, tcp.destination_port()),
             answer: tcp.ack(),
+            fin: tcp.fin(),
             ack,
         })
     }
@@ -564,15 +569,35 @@ mod tests {
         );
         // One that was settled makes room.
         drop(begin(&c, (&program(0), V4.1)));
-        assert!(c.sent(&syn((&program(MAX), V4.1), 1), start));
-        // A flow that never began is forgotten; one that did is kept for longer.
-        let kept = begin(&c, (&program(1), V4.1));
-        let later = start + SHORT + Duration::from_secs(1);
-        assert!(c.sent(&syn(V4, 1), later));
+        let soon = start + Duration::from_millis(100);
+        assert!(c.sent(&syn((&program(MAX), V4.1), 1), soon));
+        assert!(next(&c).is_some());
+        // A flow that never began is forgotten. One that did stays until it ends: without its entry
+        // the stack's next SYN-ACK would go out.
+        let flow = (&*program(1), V4.1);
+        let kept = begin(&c, flow);
+        assert!(c.sent(&syn(V4, 1), start + Duration::from_secs(3600)));
         assert_eq!(c.state().entries.len(), 2);
-        assert!(c.sent(&syn(V4, 1), start + LONG + Duration::from_secs(2)));
-        assert_eq!(c.state().entries.len(), 1);
+        assert!(!c.answered(&syn_ack(flow, 1)));
         drop(kept);
+        assert_reset(&next(&c).unwrap(), flow, 1);
+    }
+
+    #[test]
+    fn unusual_syns_are_no_way_around() {
+        let c = Arc::new(Connects::default());
+        let now = Instant::now();
+        let mut h = TcpHeader::new(0, 0, 100, 1000);
+        h.syn = true;
+        // With data, as TCP Fast Open sends it. The stack acknowledges the SYN alone.
+        let data = segment(addr(V4.0), addr(V4.1), h.clone(), b"hello");
+        assert!(c.sent(&data, now));
+        assert!(!c.answered(&syn_ack(V4, 100)));
+        drop(begin(&c, V4));
+        assert_reset(&next(&c).unwrap(), V4, 100);
+        // The stack would open a connection for this one.
+        h.fin = true;
+        assert!(!c.sent(&segment(addr(V6.0), addr(V6.1), h, &[]), now));
     }
 
     #[test]
