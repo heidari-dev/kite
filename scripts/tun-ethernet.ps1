@@ -156,7 +156,7 @@ function Test-EthernetClient {
     $left = [Kite.Ethernet]::Leaves((Cards), { [Kite.Ethernet]::Shout($i) | Out-Null })
     if ($left -ne 0) { Fail "$left packets sent on the Ethernet adapter left by a network card" }
     # The same on a network card is seen, so the check would notice.
-    $card = (Get-NetIPAddress -IPAddress (Cards)[0]).InterfaceIndex
+    $card = (Get-NetIPAddress -IPAddress @(Cards)[0]).InterfaceIndex
     $seen = [Kite.Ethernet]::Leaves((Cards), { [Kite.Ethernet]::Shout($card) | Out-Null })
     if ($seen -lt 50) { Fail "the leak check saw $seen of 51 packets on a network card" }
     # Windows neither sees the Internet on it, nor loses it on kite0.

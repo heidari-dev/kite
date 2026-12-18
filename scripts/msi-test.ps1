@@ -91,8 +91,16 @@ if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { Fail 'the smoke test aga
 # An upgrade and the uninstall in the middle of a connection. Nothing of the tunnel may stay behind.
 function Connect-Full {
     $relay = Start-Process -FilePath $RelayDev -ArgumentList '127.0.0.1:7000', '--echo' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$log\relay.out"
-    foreach ($i in 1..50) { Start-Sleep -Milliseconds 200; if ((Get-Content "$log\relay.out" -Raw) -match 'pairing code (\d{6})') { break } }
-    $Matches[1] | & "$app\kite.exe" pair --tcp 127.0.0.1:7000 | Out-Null
+    $pair = [Diagnostics.Process]::new()
+    $pair.StartInfo.FileName = "$app\kite.exe"
+    $pair.StartInfo.Arguments = 'pair --tcp 127.0.0.1:7000'
+    $pair.StartInfo.RedirectStandardInput = $pair.StartInfo.RedirectStandardOutput = $true
+    $pair.StartInfo.UseShellExecute = $false
+    $null = $pair.Start()
+    # The code shows once the computer asks.
+    foreach ($i in 1..100) { Start-Sleep -Milliseconds 200; if ((Get-Content "$log\relay.out" -Raw) -match 'pairing code (\d{6})') { break } }
+    $pair.StandardInput.WriteLine($Matches[1])
+    Check ($pair.WaitForExit(30000) -and $pair.ExitCode -eq 0) 'pairing failed'
     & "$app\kite.exe" connect --tcp 127.0.0.1:7000 --tun | Out-Null
     Check ($LASTEXITCODE -eq 0) 'kite connect failed'
     foreach ($i in 1..60) { if (@(Ethernet-Devices).Count -and (Get-NetIPInterface -InterfaceAlias kite0 -AddressFamily IPv4 -ErrorAction SilentlyContinue).WeakHostReceive -eq 'Enabled') { break }; Start-Sleep 1 }
