@@ -1164,7 +1164,7 @@ class MainActivity : Activity() {
             "net.mullvad.mullvadvpn" to "Local network sharing",
             "ch.protonvpn.android" to "LAN connections (paid plans)",
             "com.nordvpn.android" to "Local network discovery",
-            "com.surfshark.vpnclient.android" to "Discover on LAN",
+            "io.github.heidaridev.vpntest" to "Test setting", "com.surfshark.vpnclient.android" to "Discover on LAN",
             "com.v2ray.ang" to "Bypass LAN in VPN mode",
         )
     }

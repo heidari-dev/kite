@@ -22,7 +22,7 @@
         <package android:name="ch.protonvpn.android" />
         <package android:name="com.nordvpn.android" />
         <package android:name="com.surfshark.vpnclient.android" />
-        <package android:name="com.v2ray.ang" />
+        <package android:name="com.v2ray.ang" /><package android:name="io.github.heidaridev.vpntest" />
     </queries>
 
     <application
