@@ -89,6 +89,7 @@ allows every pairing request and is for development only.
 | | Threat | Mitigation | Owner | Status |
 |---|--------|------------|-------|--------|
 | E | Another app on the phone opens the abstract socket `kite` to borrow the phone's network access. | The relay checks the caller's uid on every connection: only adbd (shell, root) and the app itself, then the Noise handshake and pairing apply. | `kite-ffi` | done |
+| E | The root option on a rooted phone gives someone on the WiFi, or another app, more than Kite. | Off until the user picks WiFi on the card that says it needs root, or switches it on; the root manager asks too, and a refusal is not asked again. `kite-gate` binds private IPv4 addresses only, then gives up root and all groups for the shell user for good and sets no-new-privileges, before it accepts anything. It keeps the SELinux domain the root manager gave it, which does not confine it. It has one thread until then and parses nothing it receives: it copies bytes, for at most 16 connections, 4 from one address. It runs from the APK, which only Android can write, not from a file the app could change. The app's second socket `kite-gate` takes root, shell and this app only; the computers behind it go through the same admission caps, counted by the address the gate reports, and the same handshake and pairing as on WiFi. | `kite-gate`, `kite-ffi`, `apps/android` | done |
 | E | Another app starts, stops or reads the app's service or screens. | The service is not exported; the launcher activity is the only exported component. | app | done |
 | I | The pairing code or the notification leaks through screenshots, recents or logs. | The screen sets `FLAG_SECURE`. The notification shows counts and speeds only, no names or hosts. The app logs nothing. | app | done |
 | I | Backups carry the keys off the phone. | Backups are off; the private key is encrypted with an AES key that stays in Android Keystore. | app | done |
@@ -192,7 +193,8 @@ or logs.
 | D | A remote server holds connections open or sends data without end. | Idle timeouts, the stream cap above, bounded copy buffers. | `kite-relay` | done |
 | E | The relay is turned into a way to reach the phone's own network (see B1, elevation). | Same deny-list. By design other hosts on the phone's networks, such as other hotspot clients on private addresses, stay reachable, because the user's traffic needs them. The phone's public address as seen by its carrier is not an interface address and cannot be detected. | `kite-relay` | done |
 
-Besides the abstract socket, the relay's only listener is the optional WiFi one in B1.
+Besides the abstract socket, the relay's only listener is the optional WiFi one in B1, which `kite-gate`
+holds for it on a rooted phone while a VPN blocks the app.
 
 ## Keys and secrets
 
