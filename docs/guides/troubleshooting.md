@@ -77,7 +77,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## It connects, but my address did not change
 
-- In the Kite window's Settings, look under Mode: **Proxy only** sends only programs that use Kite's proxy. Choose **Full**.
+- In the Kite window's Settings, look under Mode: **Proxy only** sends only programs that use Kite's
+  proxy. Choose **Full**.
 - Your address is the phone's address. If the phone has no VPN, that is the mobile network's
   address, which is not yours at home. If it does have one, that is the VPN's. Open the VPN app
   on the phone and check that it is on. See [the FAQ](faq.md#why-does-my-vpn-address-show-up).
@@ -86,8 +87,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## The connection drops
 
-- Android: the system stopped Kite. Turn on **Keep sharing in the background** in its Settings, and keep
-  the cable in.
+- Android: the system stopped Kite. Turn on **Keep sharing in the background** in its Settings, and
+  keep the cable in.
 - iPhone: Kite left the screen. Open it again.
 - A phone that changes WiFi networks gets a new address. Connect again.
 - Over WiFi, a weak signal on either side shows up as stalls. Try the cable.

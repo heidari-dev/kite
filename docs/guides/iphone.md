@@ -71,9 +71,9 @@ the pairing window open, so pair on a network you trust or use the cable.
 ## 6. Connect
 
 Press **Connect** in the Kite window. USB or WiFi is under Transport in its Settings (the gear); leave
-Mode on **Full**. From a terminal, `kite connect --usb --tun` (or `kite connect --wifi --tun`). With the
-cable plugged in, `--usb` picks the iPhone by itself. If several phones are connected, `kite devices`
-lists them and `--serial` chooses one.
+Mode on **Full**. From a terminal, `kite connect --usb --tun` (or `kite connect --wifi --tun`). With
+the cable plugged in, `--usb` picks the iPhone by itself. If several phones are connected, `kite
+devices` lists them and `--serial` chooses one.
 
 Over WiFi, leave the address empty and Kite finds the iPhone itself. If it cannot, type the address
 the iPhone shows. On a Personal Hotspot it is usually `172.20.10.1`.

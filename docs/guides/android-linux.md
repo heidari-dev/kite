@@ -65,9 +65,9 @@ Don't allow: something else reached the phone first. The phone then shows a 6-di
 in the terminal.
 
 Over WiFi, switch on **Share over WiFi** in the phone app and put both devices on the same WiFi
-or the phone's hotspot. Choose WiFi under Transport in the desktop app's Settings (the gear), or run `sudo kite pair --wifi`.
-If the phone has a VPN on, its app usually has to allow the local network (often called
-**Allow LAN**); without that, use the cable.
+or the phone's hotspot. Choose WiFi under Transport in the desktop app's Settings (the gear), or run
+`sudo kite pair --wifi`. If the phone has a VPN on, its app usually has to allow the local network
+(often called **Allow LAN**); without that, use the cable.
 
 ## 6. Connect
 
