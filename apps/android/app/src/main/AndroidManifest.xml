@@ -23,6 +23,10 @@
         <package android:name="com.nordvpn.android" />
         <package android:name="com.surfshark.vpnclient.android" />
         <package android:name="com.v2ray.ang" />
+        <package android:name="com.github.metacubex.clash.meta" />
+        <package android:name="moe.nb4a" />
+        <package android:name="io.nekohasekai.sfa" />
+        <package android:name="app.hiddify.com" />
     </queries>
 
     <application
