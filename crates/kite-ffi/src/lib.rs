@@ -23,7 +23,6 @@ use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle as Task;
 
@@ -45,6 +44,9 @@ pub struct Relay {
     wifi: Mutex<HashMap<SocketAddr, Task<()>>>,
     /// The loopback listener that usbmuxd reaches over USB (iPhone).
     usb: Mutex<Option<Task<()>>>,
+    /// Where `kite-gate` brings computers on WiFi while a VPN blocks them.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    gate: Mutex<Option<Task<()>>>,
 }
 
 /// A new private key for the relay. The app stores it and passes it to [`Relay::start`].
@@ -135,6 +137,14 @@ impl Relay {
     /// pairing and admission caps are those of the WiFi listeners.
     pub fn share_usb(&self) -> Result<(), RelayError> {
         self.share_usb_on(wifi::PORT)
+    }
+
+    /// Listens on the abstract Unix socket `socket_name` for `kite-gate`, the program that takes
+    /// computers on WiFi in while a VPN keeps this app from it (rooted Android phones), or stops
+    /// with None, which ends those computers' sessions. They go through the same caps per address,
+    /// handshake and pairing as on the WiFi listeners.
+    pub fn share_gate(&self, socket_name: Option<String>) -> Result<(), RelayError> {
+        Ok(self.share_gate_on(socket_name.as_deref())?)
     }
 
     /// Lets one more computer pair for two minutes. Call it only when the user asks to pair.
@@ -305,7 +315,10 @@ impl Shared {
     /// One computer that reached a WiFi listener. The ticket is held until the handshake and any
     /// pairing are over; only then does the computer count as a tunnel, so strangers cannot use up
     /// the places of paired computers.
-    async fn wifi_tunnel(&self, stream: TcpStream, ticket: Ticket) {
+    async fn wifi_tunnel<S>(&self, stream: S, ticket: Ticket)
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let stream = Counted {
             inner: stream,
             counters: self.counters.clone(),
@@ -330,6 +343,22 @@ impl Shared {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl Shared {
+    /// One connection from `kite-gate`: the computer's IPv4 address in four bytes, then what the
+    /// computer sends.
+    async fn gate_tunnel(&self, mut stream: tokio::net::UnixStream) {
+        let mut from = [0; 4];
+        let read = tokio::io::AsyncReadExt::read_exact(&mut stream, &mut from);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), read).await,
+            Ok(Ok(_))
+        ) {
+            return;
+        }
+        if let Some(ticket) = self.admission.enter(IpAddr::from(from)) {
+            self.wifi_tunnel(stream, ticket).await;
+        }
+    }
+
     /// One computer that reached the abstract socket. It counts as a tunnel only after the
     /// handshake and any pairing, so one that is still pairing or is refused is not "connected".
     async fn usb_tunnel(&self, stream: tokio::net::UnixStream) {
@@ -424,6 +453,8 @@ impl Relay {
             handle,
             wifi: Mutex::new(HashMap::new()),
             usb: Mutex::new(None),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gate: Mutex::new(None),
         }))
     }
 
@@ -477,6 +508,33 @@ impl Relay {
         Ok(())
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn share_gate_on(&self, name: Option<&str>) -> io::Result<()> {
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(task) = gate.take() {
+            task.abort();
+        }
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let _guard = self.handle.enter();
+        let listener = register(retry_in_use(|| listen(name))?)?;
+        let shared = self.shared.clone();
+        *gate = Some(self.handle.spawn(async move {
+            accept_from(listener, MAX_GATE, move |stream| {
+                let shared = shared.clone();
+                async move { shared.gate_tunnel(stream).await }
+            })
+            .await
+        }));
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn share_gate_on(&self, name: Option<&str>) -> io::Result<()> {
+        name.map_or(Ok(()), |n| listen(n).map(|_| ()))
+    }
+
     fn listen_wifi(&self, addr: SocketAddr) -> io::Result<Task<()>> {
         self.listen_on(|| wifi::bind(addr.ip(), addr.port()))
     }
@@ -485,18 +543,7 @@ impl Relay {
         &self,
         bind: impl Fn() -> io::Result<std::net::TcpListener>,
     ) -> io::Result<Task<()>> {
-        // A listener stopped a moment ago closes its socket when the relay thread next runs, so
-        // the address may be busy for a few milliseconds. Called from the app's worker thread.
-        let mut tries = 0;
-        let std = loop {
-            match bind() {
-                Err(e) if e.kind() == io::ErrorKind::AddrInUse && tries < 50 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                bound => break bound?,
-            }
-        };
+        let std = retry_in_use(bind)?;
         let _guard = self.handle.enter();
         let listener = tokio::net::TcpListener::from_std(std)?;
         let shared = self.shared.clone();
@@ -509,6 +556,53 @@ impl Relay {
                 async move { shared.wifi_tunnel(stream, ticket).await }
             },
         )))
+    }
+}
+
+/// Binds what may still be in use: a listener stopped a moment ago closes its socket when the relay
+/// thread next runs, so the address may be busy for a few milliseconds. Called from the app's worker
+/// thread.
+fn retry_in_use<T>(bind: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match bind() {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            bound => return bound,
+        }
+    }
+}
+
+/// Connections from `kite-gate` at once, those that have not proved anything included. It takes no
+/// more than 16.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const MAX_GATE: usize = 16;
+
+/// Runs `serve` for each connection on `listener` from root, shell or this app, at most `max` at
+/// once, until dropped; that ends them.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+async fn accept_from<F, Fut>(listener: tokio::net::UnixListener, max: usize, serve: F)
+where
+    F: Fn(tokio::net::UnixStream) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let allowed = allowed_uids();
+    let mut sessions = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = sessions.join_next() => {}
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let peer = stream.peer_cred().map(|c| c.uid());
+                    if peer.is_ok_and(|uid| allowed.contains(&uid)) && sessions.len() < max {
+                        sessions.spawn(serve(stream));
+                    }
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            },
+        }
     }
 }
 
@@ -691,6 +785,63 @@ mod tests {
             .local_addr()
             .unwrap()
             .port()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn serves_computers_that_the_gate_brings_with_the_wifi_caps() {
+        use std::os::linux::net::SocketAddrExt;
+        let computer = StaticKey::generate().unwrap();
+        let phone = key();
+        let phone_public = StaticKey::from_bytes(&mut phone.clone())
+            .unwrap()
+            .public()
+            .unwrap();
+        let peers = vec![computer.public().unwrap().to_vec()];
+        let relay = Relay::start(name("gate-usb"), phone, peers).unwrap();
+        let gate = name("gate");
+        relay.share_gate(Some(gate.clone())).unwrap();
+        let dial = |from: [u8; 4]| {
+            let at = std::os::unix::net::SocketAddr::from_abstract_name(&gate).unwrap();
+            async move {
+                let s = std::os::unix::net::UnixStream::connect_addr(&at).unwrap();
+                s.set_nonblocking(true).unwrap();
+                let mut s = tokio::net::UnixStream::from_std(s).unwrap();
+                s.write_all(&from).await.unwrap();
+                s
+            }
+        };
+        let session =
+            pair::connect(dial([192, 168, 43, 2]).await, &computer, &[phone_public]).await;
+        assert!(session.is_ok(), "paired computer refused");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while relay.stats().tunnels != 1 {
+            assert!(std::time::Instant::now() < deadline, "tunnel not counted");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(relay.stats().usb_tunnels, 0, "the gate is not USB");
+
+        // The cap counts the computer's address, not the gate: one address is full, another is not.
+        let mut held = Vec::new();
+        for _ in 0..wifi::MAX_PER_ADDRESS {
+            held.push(dial([192, 168, 43, 9]).await);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut refused = dial([192, 168, 43, 9]).await;
+        let end = tokio::time::timeout(Duration::from_secs(2), refused.read(&mut [0; 1])).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "over the cap");
+        let mut other = dial([192, 168, 43, 10]).await;
+        let end = tokio::time::timeout(Duration::from_millis(300), other.read(&mut [0; 1])).await;
+        assert!(
+            end.is_err(),
+            "another address still waits for its handshake"
+        );
+
+        relay.share_gate(None).unwrap();
+        while relay.stats().tunnels != 0 {
+            assert!(std::time::Instant::now() < deadline, "tunnel still up");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     #[cfg(target_os = "linux")]
