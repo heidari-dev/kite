@@ -97,8 +97,11 @@ const PROBES: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
 ];
-/// How often the adapter's DNS server follows a second VPN coming and going.
-const FOLLOW: Duration = Duration::from_secs(2);
+/// How often the adapter's DNS server follows a second VPN coming and going. Most looks only ask for
+/// the best route, which takes microseconds.
+const FOLLOW: Duration = Duration::from_millis(250);
+/// How often a VPN that has DNS servers is asked again whether it still does, which takes milliseconds.
+const FOLLOW_SERVERS: Duration = Duration::from_secs(2);
 /// Longest wait for PowerShell: DnsClient can take over 15 s to load, and Disconnect has 30 s.
 const POWERSHELL_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long the tunnel's tasks get to finish once the tunnel is told to end. Past it they are
@@ -692,13 +695,21 @@ impl Carrier {
 /// leaves the settings as they are, and is said once.
 async fn follow_dns(Interface { luid, guid }: Interface) {
     let mut now = Carrier::Tunnel;
+    // The adapter last seen to have DNS servers, and when.
+    let mut served: Option<(u64, tokio::time::Instant)> = None;
     let mut said = false;
     loop {
         tokio::time::sleep(FOLLOW).await;
         let next = route::best_to(PROBES[0]).and_then(|best| {
             let kind = route::if_type(best.luid)?;
-            let has_dns = best.luid != luid && route::has_dns_servers(best.luid)?;
-            Ok(Carrier::of(luid, best.luid, kind, has_dns))
+            if best.luid == luid || kind.is_none_or(|t| route::CARDS.contains(&t)) {
+                served = None;
+            } else if !served.is_some_and(|(l, at)| l == best.luid && at.elapsed() < FOLLOW_SERVERS)
+            {
+                served = route::has_dns_servers(best.luid)?
+                    .then(|| (best.luid, tokio::time::Instant::now()));
+            }
+            Ok(Carrier::of(luid, best.luid, kind, served.is_some()))
         });
         let r = match next {
             Ok(next) if next == now => continue,

@@ -429,7 +429,9 @@ try {
         Start-Sleep -Seconds 6
         Write-Rss 'second VPN up'
         Stop-Process -Id $vpn.Id -Force
+        $gone = Get-Date
         Wait-For 'kite0 to take DNS back' { (Dns-Of kite0) -contains '1.1.1.1' } 15
+        Write-Host "kite0 took DNS back $([int]((Get-Date) - $gone).TotalMilliseconds) ms after the second VPN was killed"
         Wait-For 'traffic to come back to the tunnel' { (Route-To 1.1.1.1) -eq 'kite0' } 15
         Assert-Ethernet
         Write-Host 'second VPN: it carries the traffic, its way out is the tunnel, and DNS follows it'

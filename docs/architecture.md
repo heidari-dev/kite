@@ -153,7 +153,7 @@ whether Kite runs or not.
   away from a second VPN; its kill switch then blocked it.
 - While a second VPN with DNS servers of its own carries the default route, `kite0` offers no DNS
   server, so names go only to that VPN's servers and not around it through the phone. Kite looks
-  every two seconds and gives 1.1.1.1 back when the VPN goes. A dial-up VPN (IKEv2, SSTP, L2TP) is
+  four times a second and gives 1.1.1.1 back when the VPN goes. A dial-up VPN (IKEv2, SSTP, L2TP) is
   a PPP adapter, the same type as PPPoE, so the guard lets its DNS through only while it carries the
   default route.
 - Some clients look for the computer's way out among the default routes and leave out every virtual
