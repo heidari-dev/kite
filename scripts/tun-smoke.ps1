@@ -412,6 +412,14 @@ try {
     if ($SingBox) { Test-SingBox (Resolve-Path $SingBox).Path }
     if (-not $Service) { Test-SocketCut $daemon.Id }
 
+    # relay-dev --echo reaches no resolver: with encrypted DNS on a lookup fails and kite says why. It
+    # stays on for the second VPN, whose DNS kite0 must follow all the same.
+    Kite @('encrypted-dns', 'on')
+    if (Resolve-DnsName -Name example.com -Server 1.1.1.1 -DnsOnly -ErrorAction SilentlyContinue) { Fail 'a name resolved without a resolver' }
+    $said = & $Kite status --socket $pipe
+    if (-not ($said -match 'encrypted DNS: no server answers')) { Fail "kite status does not say that no resolver answers: $said" }
+    Write-Rss 'encrypted DNS on'
+
     if ($FakeVpn) {
         $vpn = Start-Logged (Resolve-Path $FakeVpn).Path @((Join-Path (Split-Path $Kite) 'wintun.dll')) 'vpn2'
         Wait-For 'the second VPN' { (Get-NetAdapter -Name vpn2 -ErrorAction SilentlyContinue) -and (Dns-Of vpn2) -contains '10.99.0.1' }
@@ -436,6 +444,7 @@ try {
         Assert-Ethernet
         Write-Host 'second VPN: it carries the traffic, its way out is the tunnel, and DNS follows it'
     }
+    Kite @('encrypted-dns', 'off')
 
     # Without the kill switch nothing stops a connection that does not use the tunnel's routes; this
     # is what the next part must see blocked. DNS out of the network card stays blocked by the guard.

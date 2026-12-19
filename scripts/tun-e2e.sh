@@ -144,6 +144,8 @@ phone iptables -A OUTPUT -o veth-up -p tcp --dport 443
 phone iptables -A OUTPUT -o veth-up -p tcp --dport 53
 phone iptables -A OUTPUT -o veth-up -p udp -d "$HOST_IP" --dport 9999
 phone iptables -A OUTPUT -o veth-up -p udp -d "$HOST_IP" --dport 51820
+phone iptables -A OUTPUT -o veth-up -p tcp --dport 853
+phone iptables -A OUTPUT -o veth-up -p udp --dport 53
 # Packet count of rule number $4 in chain $3 of table command $2, run through $1.
 counter() { "$1" "$2" -L "$3" -v -n -x | awk -v n="$4" 'NR == n + 2 {print $1}'; }
 leaks() {
@@ -298,6 +300,16 @@ for pid in "${loads[@]}"; do wait "$pid" || fail "parallel downloads"; done
 check_leaks load
 echo "kite RSS after the downloads: $(rss "$kite_pid")"
 
+# The median of nine lookups, in ms, with the Internet 50 ms away from the phone.
+lookup_ms() {
+  phone tc qdisc add dev veth-up root netem delay 50ms
+  for _ in $(seq 9); do
+    pc dig +time=10 +tries=1 @1.1.1.1 example.com A | awk '/Query time/ {print $4}'
+  done | sort -n | sed -n 5p
+  phone tc qdisc del dev veth-up root
+}
+echo "a lookup, plain: $(lookup_ms) ms"
+
 echo "== SIGTERM restores routing"
 kill -TERM "$kite_pid"
 wait "$kite_pid" || fail "kite exited with an error on SIGTERM"
@@ -326,6 +338,60 @@ pc ip rule add pref 5303 not fwmark 5300 lookup 5300
 if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after kite restore"; fi
 if grep -q "^530[0-3]:" <<<"$(pc ip rule)"; then fail "rules of an earlier version left after kite restore"; fi
 foreign_rule || fail "kite restore removed another program's rule"
+
+echo "== encrypted DNS"
+encrypted=$CONF/kite/encrypted-dns
+install -m 600 -o nobody /dev/null "$encrypted"
+start_kite
+echo "kite idle RSS, encrypted DNS on: $(rss "$kite_pid")"
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+# Nothing the phone sends is a plain lookup, whatever server a program asks and however.
+no_plain_dns() {
+  [ "$(counter phone iptables OUTPUT 2)" = 0 ] && [ "$(counter phone iptables OUTPUT 6)" = 0 ] || fail "a plain lookup left the phone ($1)"
+}
+names_resolve() {
+  for q in "example.com" "@9.9.9.9 example.com" "@9.9.9.9 +tcp example.com"; do
+    # shellcheck disable=SC2086
+    pc dig +short +time=10 +tries=1 $q A | grep -q . || fail "dig $q ($1)"
+  done
+}
+names_resolve "encrypted"
+pc curl -sS --max-time 20 -o /dev/null https://example.com/ || fail "curl by name with encrypted DNS"
+[ "$(counter phone iptables OUTPUT 5)" -gt 0 ] || fail "the phone opened no connection to an encrypted resolver"
+no_plain_dns "encrypted"
+check_leaks "encrypted DNS"
+sockets=$(pc ss -Htuanp | grep "pid=$kite_pid," | grep -v " $RELAY " || true)
+[ -z "$sockets" ] || fail "kite has other sockets with encrypted DNS: $sockets"
+echo "a lookup, encrypted: $(lookup_ms) ms"
+echo "kite RSS after encrypted lookups: $(rss "$kite_pid")"
+# Every resolver alone.
+resolvers=(1.1.1.1 9.9.9.9 8.8.8.8)
+cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp --sport 853 -j DROP; }
+for alone in "${resolvers[@]}"; do
+  for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -A "$ip"; done
+  # The first lookup may find its connection cut.
+  for _ in 1 2 3; do pc dig +short +time=12 +tries=1 example.com A | grep -q . && break; done
+  names_resolve "only $alone"
+  for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -D "$ip"; done
+done
+# None: the lookup fails, kite says so, and nothing goes out plain.
+for ip in "${resolvers[@]}"; do cut_resolver -A "$ip"; done
+for _ in 1 2; do
+  pc dig +time=12 +tries=1 example.com A | grep -q "status: SERVFAIL" || fail "a lookup without a resolver did not fail"
+done
+grep -q "encrypted DNS: no server answers" "$BIN/kite.log" || fail "kite does not say that no resolver answers"
+no_plain_dns "no resolver"
+check_leaks "encrypted DNS, no resolver"
+for ip in "${resolvers[@]}"; do cut_resolver -D "$ip"; done
+for _ in 1 2 3; do pc dig +short +time=12 +tries=1 example.com A | grep -q . && break; done
+names_resolve "resolvers back"
+no_plain_dns "resolvers back"
+kill -TERM "$kite_pid"
+wait "$kite_pid" || fail "kite exited with an error on SIGTERM with encrypted DNS"
+kite_pid=
+rm "$encrypted"
 
 echo "== kill switch: the link drops mid-download"
 start_kite --kill-switch
@@ -445,7 +511,9 @@ table inet vpn2 {
 NFT
 }
 vpn_get() { pc curl -sS --max-time "${1:-20}" http://10.99.0.1:8080/ 2>/dev/null; }
+install -m 600 -o nobody /dev/null "$encrypted"
 start_kite --kill-switch
+names_resolve "before the second VPN"
 pc wg-quick up "$WG_CONF" > "$BIN/wg.log" 2>&1 || { cat "$BIN/wg.log" >&2; fail "wg-quick up"; }
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
@@ -471,6 +539,9 @@ pc curl -sS --max-time 5 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traf
 pc dig +short +time=3 +tries=1 @9.9.9.9 example.com A > /dev/null && fail "DNS got past the VPN's kill switch through kite"
 pc nft delete table inet vpn2
 pc curl -sS --max-time 20 -o /dev/null https://1.1.1.1/ || fail "the tunnel does not carry traffic again without the VPN"
+# Encrypted DNS is on in this part. The VPN and its kill switch did not touch it.
+names_resolve "after the second VPN"
+no_plain_dns "second VPN"
 # wg-quick cannot take down what it no longer finds: its two rules and its own nftables table.
 pc ip rule del pref "$wg_pref"
 pc ip rule del pref "$((wg_pref - 1))"
@@ -489,6 +560,7 @@ kite_pid=
 check_leaks "kite killed under a second VPN"
 pc wg-quick down "$WG_CONF" > /dev/null 2>&1 || true
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore after the second VPN"
+rm "$encrypted"
 echo "== systemd-resolved hands DNS back after VPN changes"
 systemd-sysusers "$ROOT/packaging/linux/kite.sysusers"
 phone ip -6 addr add fd00:200::1/64 dev veth-down nodad
