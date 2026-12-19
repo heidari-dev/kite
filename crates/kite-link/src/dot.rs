@@ -34,8 +34,9 @@ const MAX_PENDING: usize = 256;
 const STAGGER: Duration = Duration::from_secs(2);
 /// How long all servers together may take.
 const CONNECT: Duration = Duration::from_secs(9);
-/// A question gets an answer or a failure within this time; programs give up soon after.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// A question gets an answer or a failure within this time; programs give up soon after. Not a multiple
+/// of [`SILENCE`], so that a question does not end in the moment the server is given up.
+const PATIENCE: Duration = Duration::from_secs(11);
 /// A server that owes an answer and says nothing for this long is left for the next one.
 const SILENCE: Duration = Duration::from_secs(5);
 /// After all servers failed, lookups fail at once for this long, so that each of them does not bring

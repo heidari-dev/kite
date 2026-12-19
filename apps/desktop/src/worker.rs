@@ -1184,7 +1184,7 @@ mod tests {
         assert_eq!(asked[0], Request::SetAutoConnect { on: true });
         assert_eq!(asked[1], Request::SetAutoConnect { on: false });
         assert_eq!(asked[2], Request::SetEncryptedDns { on: true });
-        assert_eq!(w.view.setting_answers, 2);
+        assert_eq!(w.view.setting_answers, 3);
         assert_eq!(w.view.setting_refused, None);
     }
 
