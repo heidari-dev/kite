@@ -1181,6 +1181,10 @@ class MainActivity : Activity() {
             "com.nordvpn.android" to "Local network discovery",
             "com.surfshark.vpnclient.android" to "Discover on LAN",
             "com.v2ray.ang" to "Bypass LAN in VPN mode",
+            "com.github.metacubex.clash.meta" to "Bypass Private Network",
+            "moe.nb4a" to "Bypass LAN",
+            "io.nekohasekai.sfa" to "Allow Bypass",
+            "app.hiddify.com" to "in Excluded ranges (from version 6.1), add 192.168.0.0/16, 10.0.0.0/8 and 172.16.0.0/12",
         )
     }
 }

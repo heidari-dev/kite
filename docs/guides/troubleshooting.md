@@ -48,6 +48,10 @@ Kite needs a data connection over USB before it can check whether the phone is r
   says so when it sees it, and **How to fix** names the setting for common VPN apps.
 - In the VPN app, turn on the setting that allows the local network. It is often called **Allow LAN**,
   **Local network sharing** or **Bypass LAN**. Turn the VPN off and on again after that.
+  In Clash Meta for Android it is **Bypass Private Network**, in NekoBox **Bypass LAN**, in sing-box
+  **Allow Bypass**. In Hiddify, add `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` to
+  **Excluded ranges** (from version 6.1); its **Bypass LAN** does not help here. "Share on LAN" and "Allow connections
+  from LAN" in such apps do something else.
 - If the VPN app has no such setting, use the cable. USB does not go through this block.
 - On a phone that is already rooted, Kite can take WiFi in with root: the WiFi card says **Needs root**,
   and Settings has a switch for it. Do not root a phone for this; it makes the phone less safe.
