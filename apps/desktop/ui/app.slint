@@ -797,6 +797,8 @@ export component AppWindow inherits Window {
     property <bool> copied: false;
     property <bool> command-copied: false;
     property <bool> overflow: Theme.text-scale > 1.25;
+    /// Settings was closed, so the keyboard goes back to its button.
+    property <bool> settings-closed;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
@@ -892,6 +894,12 @@ export component AppWindow inherits Window {
                     width: 44px;
                     quiet: true;
                     enabled: root.blocker == "" && !root.pairing;
+                    init => {
+                        if root.settings-closed {
+                            root.settings-closed = false;
+                            self.take-focus();
+                        }
+                    }
                     clicked => { content.content-y = 0px; root.settings-page = true; }
                     revealed(y, h) => { root.reveal(y, h); }
                     // The gear of the Android app (res/drawable/ic_settings.xml), 24 units drawn at
@@ -930,6 +938,7 @@ export component AppWindow inherits Window {
                     text: root.blocker != "" ? "Kite is not available"
                         : root.pair-step == 2 ? "Phone paired"
                         : root.pairing ? "Pair a phone" : root.headline;
+                    accessible-live-region: AccessibleLiveness.polite;
                     color: Theme.text;
                     font-size: 23px * Theme.text-scale;
                     font-weight: 700;
@@ -939,6 +948,7 @@ export component AppWindow inherits Window {
                 if !root.pairing || root.pair-step == 2: Note {
                     text: root.blocker != "" ? root.blocker
                         : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
+                    accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -950,10 +960,12 @@ export component AppWindow inherits Window {
             }
             if !root.settings-page && !root.locked && !root.pairing && root.pair-elevation-note != "": Note {
                 text: root.pair-elevation-note;
+                accessible-live-region: AccessibleLiveness.polite;
                 horizontal-alignment: center;
             }
             if !root.settings-page && !root.locked && root.pair-note != "": Note {
                 text: root.pair-note;
+                accessible-live-region: AccessibleLiveness.polite;
                 horizontal-alignment: center;
             }
             if !root.settings-page && root.pair-pending && root.pair-step == 0: Note {
@@ -970,7 +982,12 @@ export component AppWindow inherits Window {
                     spacing: 6px;
                     alignment: center;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Pairing code " + root.pair-display-code;
+                    // Digit by digit, not as one number.
+                    accessible-label: "Pairing code " + root.pair-digit(root.pair-display-code, 0) + " "
+                        + root.pair-digit(root.pair-display-code, 1) + " " + root.pair-digit(root.pair-display-code, 2) + " "
+                        + root.pair-digit(root.pair-display-code, 3) + " " + root.pair-digit(root.pair-display-code, 4) + " "
+                        + root.pair-digit(root.pair-display-code, 5);
+                    accessible-live-region: AccessibleLiveness.polite;
                     for i in 6: Rectangle {
                         width: 42px;
                         height: 48px;
@@ -998,6 +1015,7 @@ export component AppWindow inherits Window {
                 spacing: 6px;
                 Note {
                     text: "When Kite on your phone says Code accepted, click Done. If it does not, click Cancel.";
+                    accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                 }
                 Note {
@@ -1090,7 +1108,7 @@ export component AppWindow inherits Window {
                     }
                     text: root.primary-label;
                     enabled: root.can-act;
-                    description: root.headline + ". " + root.detail;
+                    description: root.pairing ? "Ends this pairing" : root.headline + ". " + root.detail;
                     clicked => { root.primary-action(); }
                     revealed(y, h) => { root.reveal(y, h); }
                 }
@@ -1113,6 +1131,7 @@ export component AppWindow inherits Window {
                         if root.show-details {
                             root.show-details = false;
                         } else {
+                            root.settings-closed = true;
                             root.settings-page = false;
                         }
                     }
