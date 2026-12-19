@@ -1138,7 +1138,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
 
         tray.set_kind(kind);
         let tip = if v.unreachable.is_some() {
-            "Kite: the daemon is not available"
+            "the service is not available"
         } else {
             card.headline
         };
