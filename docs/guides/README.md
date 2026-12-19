@@ -27,7 +27,7 @@ You need three things:
 
 1. The Kite app on the phone.
 2. Kite on the computer.
-3. A one-time pairing, so that the two only talk to each other. You type a 6-digit code that the
-   phone shows.
+3. A one-time pairing, so that the two only talk to each other. The computer shows a 6-digit
+   code and you type it on the phone (on an iPhone it is the other way round).
 
 How it works inside is in [architecture.md](../architecture.md).

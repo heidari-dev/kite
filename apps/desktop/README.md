@@ -34,8 +34,7 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
   For USB, the window shows debugging and offline states when available. A phone that only
   charges may be invisible to the computer. Pair and Connect become available after Kite answers
   on the selected link.
-- The window remembers the mode, the kill switch ("Block traffic if the phone disconnects", off
-  until you turn it on), USB or WiFi and the address in `kite/desktop.json` in your config
+- The window remembers the mode, the kill switch (off until you turn it on), USB or WiFi and the address in `kite/desktop.json` in your config
   directory.
 - "Auto-connect on USB plug-in" (off until you turn it on) is kept by the daemon, not the
   window; `kite auto-connect on` does the same.
