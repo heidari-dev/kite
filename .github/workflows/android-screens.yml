@@ -27,7 +27,7 @@ jobs:
       matrix:
         api: [28]
         app: [new, main]
-        n: [1, 2]
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/android-usb-loop.sh apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/vpntest/build/outputs/apk/debug/vpntest-debug.apk target/debug/examples/screens-computer
+          script: bash scripts/android-full-loop.sh apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/vpntest/build/outputs/apk/debug/vpntest-debug.apk target/x86_64-unknown-linux-musl/release/examples/wifi-probe target/debug/examples/screens-computer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
