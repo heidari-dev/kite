@@ -8,6 +8,9 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 # Already in the tree through tun2proxy; puts IP fragments together for the TUN stack.
@@ -21,6 +24,11 @@ rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 sha1 = { version = "0.11.0", features = ["oid"] }
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 zeroize = "1.9.1"
+# DNS over TLS (dot.rs). ring is already in the tree; the authorities are compiled in, so a
+# certificate installed on this computer cannot stand in for a resolver.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+webpki-roots = "1.0.12"
 
 [target.'cfg(windows)'.dependencies]
 kite-win = { path = "../kite-win" }
@@ -28,4 +36,6 @@ kite-win = { path = "../kite-win" }
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
+# Certificates for the DNS over TLS tests.
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 tokio = { version = "1.53", features = ["macros", "rt", "test-util"] }
