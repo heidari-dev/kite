@@ -6,6 +6,7 @@ pub mod adb;
 #[cfg(windows)]
 mod bundled;
 pub mod connects;
+pub mod dot;
 pub mod ipfrag;
 pub mod knock;
 pub mod mdns;

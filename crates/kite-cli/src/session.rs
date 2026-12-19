@@ -10,7 +10,7 @@
 //! again with backoff until it answers or the user disconnects. Nothing reaches the network
 //! meanwhile, because everything that enters the tunnel ends at a proxy with no tunnel behind it.
 
-use crate::proxy::{Bytes, Flow, Source};
+use crate::proxy::{Bytes, Dns, Flow, Source};
 use crate::store::Store;
 use crate::{dial, proxy, Transport, Tunnel};
 use kite_ipc::State;
@@ -59,6 +59,8 @@ pub struct Shared {
     pub active: Arc<AtomicUsize>,
     /// What they carried since the session began.
     pub bytes: Arc<Bytes>,
+    /// Encrypted DNS, which may change while the session runs.
+    pub dns: Arc<Dns>,
     live: Mutex<Live>,
     /// The phones this session may use.
     phones: Phones,
@@ -84,6 +86,7 @@ impl Default for Shared {
         Self {
             active: Arc::new(AtomicUsize::new(0)),
             bytes: Arc::default(),
+            dns: Arc::default(),
             live: Mutex::new(Live {
                 state: State::Connecting,
                 error: None,
@@ -382,6 +385,7 @@ async fn keep(
             source,
             shared.active.clone(),
             shared.bytes.clone(),
+            shared.dns.clone(),
             shutdown.as_mut(),
         );
         // Dropping `run` closes the tunnel and every stream in it.

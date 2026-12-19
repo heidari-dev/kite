@@ -346,6 +346,8 @@ mod tests {
                 pairing: false,
                 auto_connect: false,
                 allow_phone_connect: true,
+                encrypted_dns: false,
+                dns_error: None,
             }),
             paired: 1,
             ..View::default()

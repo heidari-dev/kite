@@ -210,6 +210,7 @@ fn log(req: &Request) {
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
         Request::Disconnect {} => "disconnect".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
+        Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
@@ -357,6 +358,18 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::SetEncryptedDns { on } => {
+                let inner = self.inner();
+                match self.store.set_encrypted_dns(on) {
+                    Ok(()) => {
+                        if let Some(session) = &inner.session {
+                            session.shared.dns.set(on);
+                        }
+                        Response::ok()
+                    }
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
             Request::SetAllowPhoneConnect { on } => {
                 let _inner = self.inner();
                 match self.store.set_allow_phone_connect(on) {
@@ -427,6 +440,8 @@ impl Daemon {
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
+                encrypted_dns: self.store.encrypted_dns(),
+                dns_error: None,
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -439,6 +454,8 @@ impl Daemon {
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
+                    encrypted_dns: self.store.encrypted_dns(),
+                    dns_error: a.shared.dns.error(),
                 }
             }
         };
@@ -531,6 +548,7 @@ impl Daemon {
         let shown = params.transport.to_string();
         let tun = params.tun;
         let shared = Arc::new(Shared::default());
+        shared.dns.set(self.store.encrypted_dns());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
         let probe_slot = self.probe_slot.clone();
@@ -1473,6 +1491,24 @@ mod tests {
         assert!(on().await);
         assert!(ask(&d.socket, &set("false")).await.ok);
         assert!(!on().await && !store.auto_connect());
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn encrypted_dns_is_off_until_turned_on_and_is_kept() {
+        let d = start("dns").await;
+        let on = || async {
+            let status = ask(&d.socket, r#"{"cmd":"status"}"#).await.status.unwrap();
+            status.encrypted_dns
+        };
+        let set = |on: &str| format!(r#"{{"cmd":"set_encrypted_dns","on":{on}}}"#);
+        let store = Store::at(d.dir.join("state")).unwrap();
+        assert!(!on().await && !store.encrypted_dns());
+        assert!(ask(&d.socket, &set("true")).await.ok);
+        assert!(on().await && store.encrypted_dns());
+        assert!(ask(&d.socket, &set("false")).await.ok);
+        assert!(ask(&d.socket, &set("false")).await.ok);
+        assert!(!on().await && !store.encrypted_dns());
         d.end().await;
     }
 

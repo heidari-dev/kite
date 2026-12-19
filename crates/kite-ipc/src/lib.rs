@@ -119,6 +119,11 @@ pub enum Request {
     SetAllowPhoneConnect {
         on: bool,
     },
+    /// Turns encrypted DNS on or off, for the running tunnel too. `Tun` only: in proxy mode the phone
+    /// looks names up.
+    SetEncryptedDns {
+        on: bool,
+    },
 }
 
 impl Request {
@@ -249,6 +254,12 @@ pub struct Status {
     /// A paired phone plugged in by USB may ask the daemon to connect.
     #[serde(default)]
     pub allow_phone_connect: bool,
+    /// Names asked through the tunnel go out encrypted.
+    #[serde(default)]
+    pub encrypted_dns: bool,
+    /// Encrypted DNS is on and no server answers, and why; names do not resolve then.
+    #[serde(default)]
+    pub dns_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,6 +564,8 @@ mod tests {
                 pairing: false,
                 auto_connect: true,
                 allow_phone_connect: true,
+                encrypted_dns: true,
+                dns_error: Some("timed out".into()),
             }),
             ..Response::default()
         };

@@ -14,6 +14,9 @@ on the phone receives each request from the computer and opens a real connection
 connection is treated like one from any other app on the phone. If the phone's VPN is on, the
 website sees the VPN's address. Names are looked up on the phone too, so DNS follows the VPN.
 
+The phone's VPN can read which names you look up. [Encrypted DNS](../cli.md#kite-encrypted-dns) stops
+that, but the VPN still sees which sites you open.
+
 If you do not want that, turn the VPN off on the phone. Kite then uses the mobile network.
 
 The same happens when the VPN drops by itself: until it is back, the computer's traffic leaves through

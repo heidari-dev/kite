@@ -13,6 +13,7 @@ kite connect (--tcp HOST:PORT | --wifi [ADDR[:PORT]] | --usb [--serial SERIAL]) 
 kite disconnect
 kite devices
 kite auto-connect [on|off]
+kite encrypted-dns [on|off]
 kite status
 kite restore
 kite allow USER
@@ -21,7 +22,7 @@ kite --help | -h | help
 ```
 
 On Linux, macOS and Windows the tunnel is owned by the [daemon](#kite-daemon) (a systemd unit, a launchd daemon, a Windows
-service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect` and `status` talk to it. `pair`,
+service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns` and `status` talk to it. `pair`,
 `peers` and `connect` also take `--foreground`: they then run in the `kite` process itself, with the
 key and the paired phones of the user who runs it, and need no daemon. Every command takes `--socket
 PATH` to reach a daemon that listens somewhere other than `/run/kite/kite.sock` (`/var/run/kite/kite.sock` on macOS; on Windows the pipe
@@ -407,12 +408,40 @@ When you press Disconnect while the phone stays plugged in, the daemon does not 
 the phone has been unplugged and plugged in again. USB only: there is no automatic connection over
 WiFi. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
 
+## kite encrypted-dns
+
+```
+kite encrypted-dns [on|off]
+```
+
+With `on`, names that programs look up through the tunnel go to the resolver in DNS over TLS instead
+of plain DNS over TCP. Only TUN mode: in proxy mode the phone looks names up. It is off until you turn
+it on. The daemon keeps the choice, and a change applies to the running tunnel at once. Without an
+argument the command shows the setting.
+
+- The connection to the resolver goes through the phone like everything else, so through the phone's
+  VPN if it has one on, and over the phone's plain connection if not.
+- The servers are 1.1.1.1 (Cloudflare), 9.9.9.9 (Quad9) and 8.8.8.8 (Google), port 853. The first one
+  that answers is kept; another is used only when it stops answering. A server that a program or the
+  system asks for by itself is not used, as in plain mode for a server on the local network.
+- Their certificates are always checked, against the public authorities built into Kite.
+- If none of them answers, lookups fail, `kite status` says so, and nothing goes out plain. Some
+  networks block port 853: turn the switch off there, or turn the phone's VPN on.
+- A connection to TCP port 53 that is not DNS, such as a VPN server that listens there, does not work
+  while it is on.
+
+**What it does not hide.** The phone's VPN, or the mobile network without one, no longer reads your
+lookups. It still sees the address of every site you open, and for most sites the name too, which
+browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
+both from it.
+
 ## kite status
 
 Prints the tunnel of the daemon:
 
 ```
 auto-connect: off
+encrypted DNS: off
 state: connected
 relay: 192.168.1.50:7000
 mode: SOCKS5 proxy
@@ -421,7 +450,8 @@ reconnects: 0
 uptime: 42s
 ```
 
-`auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect). `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
+`auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
+`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns). `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
 `last error` says why. `mode` is `all traffic through the tunnel` in TUN mode. With no daemon, it
 shows a tunnel started with `--foreground` instead: that kite listens on
 `$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`

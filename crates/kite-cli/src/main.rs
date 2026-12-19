@@ -60,8 +60,11 @@ const USAGE: &str = "usage:
       Connect by itself when a phone is plugged in by USB, repeating the last USB
       connection (mode, kill switch, phone). Off until turned on. Without an argument,
       show the setting.
+  kite encrypted-dns [on|off]
+      With --tun, look names up in DNS over TLS, through the phone like everything else. Off until
+      turned on; a change applies at once. Without an argument, show the setting.
   kite status
-      Show the running tunnel, and whether auto-connect is on.
+      Show the running tunnel, and whether auto-connect and encrypted DNS are on.
   kite restore
       Remove routes, rules and DNS settings left behind by a TUN mode run that was killed.
   kite allow USER
@@ -152,6 +155,7 @@ fn run(args: &[String], socket: &Path, foreground: bool) -> io::Result<()> {
         }
         Some("disconnect" | "devices") => daemon_only(args, socket),
         Some("auto-connect") => auto_connect(&args[1..], socket),
+        Some("encrypted-dns") => encrypted_dns(&args[1..], socket),
         Some("status") => block_on(status(socket), false),
         Some("restore") => block_on(restore(), false),
         Some("allow") => allow(&args[1..]),
@@ -291,21 +295,39 @@ fn daemon_only(args: &[String], socket: &Path) -> io::Result<()> {
 /// `auto-connect [on|off]`, which the daemon keeps.
 #[cfg(any(unix, windows))]
 fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
-    let on = match args {
-        [] => None,
-        [a] if a == "on" => Some(true),
-        [a] if a == "off" => Some(false),
-        _ => return Err(usage("auto-connect takes on or off")),
-    };
-    block_on(client::auto_connect(socket, on), false)
+    block_on(
+        client::auto_connect(socket, on_off("auto-connect", args)?),
+        false,
+    )
+}
+
+/// `encrypted-dns [on|off]`, which the daemon keeps.
+#[cfg(any(unix, windows))]
+fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
+    block_on(
+        client::encrypted_dns(socket, on_off("encrypted-dns", args)?),
+        false,
+    )
+}
+
+#[cfg(any(unix, windows))]
+fn on_off(command: &str, args: &[String]) -> io::Result<Option<bool>> {
+    match args {
+        [] => Ok(None),
+        [a] if a == "on" => Ok(Some(true)),
+        [a] if a == "off" => Ok(Some(false)),
+        _ => Err(usage(format!("{command} takes on or off"))),
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn auto_connect(_: &[String], _: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the daemon is only available on Linux and Windows",
-    ))
+fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -522,6 +544,7 @@ fn parse_connect(args: &[String]) -> io::Result<Connect> {
 async fn connect(c: Connect) -> io::Result<()> {
     let store = store::Store::open()?;
     let shared = session::Shared::default();
+    shared.dns.set(store.encrypted_dns());
     let relay = c.transport.to_string();
     let params = session::Params {
         transport: c.transport,

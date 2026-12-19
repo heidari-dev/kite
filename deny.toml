@@ -28,7 +28,11 @@ allow = [
   "Unlicense",
 ]
 # The TUN device crate used by tun2proxy. WTFPL is a GPL-compatible permissive license (FSF).
-exceptions = [{ allow = ["WTFPL"], crate = "tun" }]
+# webpki-roots is Mozilla's list of certificate authorities: data, under a permissive data license.
+exceptions = [
+  { allow = ["WTFPL"], crate = "tun" },
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
 
 [bans]
 multiple-versions = "warn"
