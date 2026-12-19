@@ -546,13 +546,13 @@ pc curl -sS --max-time 5 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traf
 pc dig +short +time=3 +tries=1 @9.9.9.9 example.com A > /dev/null && fail "DNS got past the VPN's kill switch through kite"
 pc nft delete table inet vpn2
 pc curl -sS --max-time 20 -o /dev/null https://1.1.1.1/ || fail "the tunnel does not carry traffic again without the VPN"
-# Encrypted DNS is on in this part. The VPN and its kill switch did not touch it.
-names_resolve "after the second VPN"
-no_plain_dns "second VPN"
 # wg-quick cannot take down what it no longer finds: its two rules and its own nftables table.
 pc ip rule del pref "$wg_pref"
 pc ip rule del pref "$((wg_pref - 1))"
 pc nft delete table ip wg-quick-kitewg0 2> /dev/null || true
+# Encrypted DNS is on in this part. The VPN and its kill switch did not touch it.
+names_resolve "after the second VPN"
+no_plain_dns "second VPN"
 # kite dies while the VPN is up: with kite's kill switch the VPN's packets must not leave by
 # themselves.
 pc wg-quick up "$WG_CONF" > "$BIN/wg.log" 2>&1 || { cat "$BIN/wg.log" >&2; fail "wg-quick up again"; }
