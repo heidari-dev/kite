@@ -1,0 +1,13 @@
+[package]
+name = "kite-gate"
+description = "Lets computers on WiFi reach Kite on a rooted phone while a VPN blocks them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# setuid and friends; already in the tree through tokio.
+libc = "0.2"

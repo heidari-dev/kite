@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var feedback: TextView
     private lateinit var need: TextView
     private lateinit var wifi: Switch
+    private lateinit var root: Switch
     private lateinit var background: Switch
     private lateinit var computers: LinearLayout
     private var listed: List<ByteArray> = emptyList()
@@ -166,6 +167,7 @@ class MainActivity : Activity() {
         feedback = findViewById(R.id.pairing_feedback)
         need = findViewById(R.id.need)
         wifi = findViewById(R.id.wifi)
+        root = findViewById(R.id.root_gate)
         background = findViewById(R.id.background)
         computers = findViewById(R.id.computers)
         savedInstanceState?.let {
@@ -181,6 +183,13 @@ class MainActivity : Activity() {
         wifi.isChecked = WifiShare.enabled(this)
         wifi.setOnCheckedChangeListener { _, on ->
             WifiShare.setEnabled(this, on)
+            RelayService.syncWifi(this)
+            show()
+        }
+        root.isChecked = WifiShare.rootEnabled(this)
+        root.setOnCheckedChangeListener { _, on ->
+            if (on == WifiShare.rootEnabled(this)) return@setOnCheckedChangeListener
+            WifiShare.setRootEnabled(this, on)
             RelayService.syncWifi(this)
             show()
         }
@@ -420,7 +429,9 @@ class MainActivity : Activity() {
         way = chosen
         step = 3
         if (chosen == Way.WIFI) {
-            if (!wifi.isChecked) wifi.isChecked = true
+            // The card said "Needs root": su asks now.
+            if (WifiShare.blockedByVpn && WifiShare.rootCanHelp) WifiShare.setRootEnabled(this, true)
+            if (!wifi.isChecked) wifi.isChecked = true else RelayService.syncWifi(this)
             addUntil = SystemClock.elapsedRealtime() + PAIRING_OPEN_MS
             openedOn = null
         }
@@ -634,7 +645,7 @@ class MainActivity : Activity() {
                 vpnAskedAt = now
                 RelayService.syncWifi(this)
             }
-            noteOnWifi(if (blocked) R.string.blocked_by_vpn else 0)
+            noteOnWifi(if (!blocked) 0 else if (WifiShare.rootCanHelp) R.string.needs_root else R.string.blocked_by_vpn)
         }
         input.visibility = if (pairing && code == null && !accepted) View.VISIBLE else View.GONE
         // After a code entry ended, its last word stays under the empty boxes until a new one starts.
@@ -703,6 +714,10 @@ class MainActivity : Activity() {
                 setTextColor(getColor(if (vpnBlocks) R.color.kite_button else R.color.kite_text_secondary))
                 minHeight = if (vpnBlocks) dp(48) else 0
             }
+            val rooted = WifiShare.rootEnabled(this)
+            root.visibility = if (RootGate.available || rooted) View.VISIBLE else View.GONE
+            // Switched off again when su refuses.
+            if (root.isChecked != rooted) root.isChecked = rooted
             val keeps = keepsRunning()
             if (background.isChecked != keeps) background.isChecked = keeps
         }

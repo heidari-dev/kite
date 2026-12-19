@@ -43,6 +43,9 @@
     <string name="how_to_fix">How to fix &#8250;</string>
     <!-- Under "WiFi" on its card, one short line. -->
     <string name="blocked_by_vpn">Blocked by VPN</string>
+    <!-- Under "WiFi" on its card on a rooted phone, one short line. -->
+    <string name="needs_root">Needs root</string>
+    <string name="root_title">Use root when a VPN blocks WiFi</string>
     <string name="vpn_help_title">WiFi with a VPN</string>
     <!-- The names of the setting in the installed VPN apps follow, one per line. -->
     <string name="vpn_help">While this VPN is on, Android keeps computers on WiFi and the hotspot out.\n\nIn your VPN app, turn on the setting that allows the local network, often called Allow LAN. Then turn the VPN off and on.\n\nNo such setting? Use USB.</string>
