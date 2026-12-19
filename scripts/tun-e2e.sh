@@ -368,12 +368,18 @@ sockets=$(pc ss -Htuanp | grep "pid=$kite_pid," | grep -v " $RELAY " || true)
 echo "a lookup, encrypted: $(lookup_ms) ms"
 echo "kite RSS after encrypted lookups: $(rss "$kite_pid")"
 # Every resolver alone.
+# The first lookup may find its connection cut, and after a failure kite rests for 2 s.
+settle() {
+  for _ in 1 2 3 4; do
+    pc dig +short +time=12 +tries=1 example.com A | grep -q . && return
+    sleep 1
+  done
+}
 resolvers=(1.1.1.1 9.9.9.9 8.8.8.8)
 cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp --sport 853 -j DROP; }
 for alone in "${resolvers[@]}"; do
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -A "$ip"; done
-  # The first lookup may find its connection cut.
-  for _ in 1 2 3; do pc dig +short +time=12 +tries=1 example.com A | grep -q . && break; done
+  settle
   names_resolve "only $alone"
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -D "$ip"; done
 done
@@ -386,7 +392,7 @@ grep -q "encrypted DNS: no server answers" "$BIN/kite.log" || fail "kite does no
 no_plain_dns "no resolver"
 check_leaks "encrypted DNS, no resolver"
 for ip in "${resolvers[@]}"; do cut_resolver -D "$ip"; done
-for _ in 1 2 3; do pc dig +short +time=12 +tries=1 example.com A | grep -q . && break; done
+settle
 names_resolve "resolvers back"
 no_plain_dns "resolvers back"
 kill -TERM "$kite_pid"
