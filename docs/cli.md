@@ -417,7 +417,7 @@ kite encrypted-dns [on|off]
 With `on`, names that programs look up through the tunnel go to the resolver in DNS over TLS instead
 of plain DNS over TCP. Only TUN mode: in proxy mode the phone looks names up. It is off until you turn
 it on. The daemon keeps the choice, and a change applies to the running tunnel at once. Without an
-argument the command shows the setting.
+argument the command shows the setting. The desktop app has the same switch in Settings.
 
 - The connection to the resolver goes through the phone like everything else, so through the phone's
   VPN if it has one on, and over the phone's plain connection if not.

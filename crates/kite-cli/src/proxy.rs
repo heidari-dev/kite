@@ -238,8 +238,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
 
 /// Serves local connections from `source` through a tunnel to the relay until the tunnel fails
 /// or `shutdown` completes (`Ok`). `active` tracks the number of open streams and `bytes` what
-/// they carry. `dns` decides what happens to in-memory flows to port 53. The source stays open when this returns, so the caller can serve it through a new
-/// tunnel.
+/// they carry. `dns` decides what happens to in-memory flows to port 53. The source stays open when
+/// this returns, so the caller can serve it through a new tunnel.
 pub async fn run<T>(
     tunnel: T,
     source: &mut Source,

@@ -133,6 +133,9 @@ pub enum Cmd {
     SetAllowPhoneConnect {
         on: bool,
     },
+    SetEncryptedDns {
+        on: bool,
+    },
     /// Forgets a paired phone, by its full key.
     RemovePeer {
         key: String,
@@ -168,6 +171,7 @@ impl std::fmt::Debug for Cmd {
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
+            Self::SetEncryptedDns { on } => write!(f, "SetEncryptedDns {{ on: {on} }}"),
             Self::RemovePeer { .. } => f.write_str("RemovePeer { .. }"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
             #[cfg(not(windows))]
@@ -239,7 +243,7 @@ pub struct View {
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
     pub action_answers: u64,
-    /// Counts the answers to `SetAutoConnect` and `SetAllowPhoneConnect`.
+    /// Counts the answers to `SetAutoConnect`, `SetAllowPhoneConnect` and `SetEncryptedDns`.
     pub setting_answers: u64,
     /// Why the daemon refused the last of those; the switch shows the daemon's value again.
     pub setting_refused: Option<String>,
@@ -593,6 +597,7 @@ impl Worker {
             Cmd::SetAllowPhoneConnect { on } => {
                 self.setting(Request::SetAllowPhoneConnect { on }).await;
             }
+            Cmd::SetEncryptedDns { on } => self.setting(Request::SetEncryptedDns { on }).await,
             Cmd::RemovePeer { key } => {
                 self.ask(Request::RemovePeer { key }, COMMAND_WAIT).await;
                 self.read_peers().await;
@@ -1168,16 +1173,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_connect_goes_to_the_daemon() {
+    async fn switches_the_daemon_keeps_go_to_it() {
         let (path, asked) = idle_daemon("auto");
         let mut w = worker(path);
         w.command(Cmd::SetAutoConnect { on: true }).await;
         w.command(Cmd::SetAutoConnect { on: false }).await;
+        w.command(Cmd::SetEncryptedDns { on: true }).await;
         assert_eq!(w.view.message, None);
         let asked = asked.lock().unwrap();
         assert_eq!(asked[0], Request::SetAutoConnect { on: true });
         assert_eq!(asked[1], Request::SetAutoConnect { on: false });
-        assert_eq!(w.view.setting_answers, 2);
+        assert_eq!(asked[2], Request::SetEncryptedDns { on: true });
+        assert_eq!(w.view.setting_answers, 3);
         assert_eq!(w.view.setting_refused, None);
     }
 

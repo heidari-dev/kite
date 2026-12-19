@@ -54,6 +54,7 @@ struct State {
     /// Switches shown as clicked until the daemon has answered every change sent.
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
+    encrypted_dns: Option<bool>,
     settings_sent: u64,
     kite: Kite,
     cloud_ms: f32,
@@ -309,6 +310,7 @@ fn main() -> Result<(), slint::PlatformError> {
         paired_phones: paired_phones.clone(),
         auto_connect: None,
         allow_phone_connect: None,
+        encrypted_dns: None,
         settings_sent: 0,
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
@@ -366,6 +368,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if view.setting_answers == s.settings_sent || view.unreachable.is_some() {
                             s.auto_connect = None;
                             s.allow_phone_connect = None;
+                            s.encrypted_dns = None;
                         }
                         s.view = view;
                         show_kite(s, previous, stopping);
@@ -695,6 +698,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         with_state(|s| {
             if c.send(Cmd::SetAllowPhoneConnect { on }).is_ok() {
                 s.allow_phone_connect = Some(on);
+                s.settings_sent = s.settings_sent.wrapping_add(1);
+            }
+        });
+        r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_encrypted_dns(move |on| {
+        with_state(|s| {
+            if c.send(Cmd::SetEncryptedDns { on }).is_ok() {
+                s.encrypted_dns = Some(on);
                 s.settings_sent = s.settings_sent.wrapping_add(1);
             }
         });
@@ -1078,6 +1091,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_allow_phone_connect(
             s.allow_phone_connect
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.allow_phone_connect)),
+        );
+        ui.set_encrypted_dns(
+            s.encrypted_dns
+                .unwrap_or(v.status.as_ref().is_some_and(|st| st.encrypted_dns)),
         );
         ui.set_settings_note(
             v.setting_refused
