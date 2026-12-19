@@ -27,6 +27,9 @@ internal object WifiShare {
     private const val KEY = "share"
     private const val ROOT = "root"
 
+    /** Starts of the root gate that fail one after another before it is given up. */
+    private const val MAX_GATE_FAILURES = 3
+
     /** The `address:port` pairs the relay listens on now. */
     @Volatile
     var listening: List<String> = emptyList()
@@ -57,6 +60,7 @@ internal object WifiShare {
     private var wanted: List<String>? = null
     private var advert: Advert? = null
     private var gate: RootGate? = null
+    private var gateFailures = 0
 
     // Read from the main thread every second; the file is read once.
     @Volatile
@@ -95,8 +99,8 @@ internal object WifiShare {
         val want = if (relay != null && enabled(context)) addresses(context) else emptyList()
         try {
             if (syncGate(context, relay, want, blocked)) return
-        } catch (e: RelayException) {
-            // Its socket is taken. The relay's own listeners take over, and the screen says what blocks them.
+        } catch (e: Exception) {
+            // Its socket is taken, for one. The relay's own listeners take over, and the screen says what blocks them.
             dropGate(context)
         }
         // Also while the switch is off: the first steps say it before WiFi is chosen.
@@ -146,9 +150,12 @@ internal object WifiShare {
             relay?.shareGate(null)
             // The relay's own listeners are set up from scratch below.
             wanted = null
-            if (running.state == RootGate.State.FAILED) {
-                dropGate(context)
-                return false
+            if (running.state == RootGate.State.FAILED && use) {
+                gateFailures++
+                if (!running.ran || gateFailures >= MAX_GATE_FAILURES) {
+                    dropGate(context)
+                    return false
+                }
             }
         }
         if (!use || relay == null) return false
@@ -164,6 +171,7 @@ internal object WifiShare {
         blockedByVpn = false
         error = null
         if (gate?.state == RootGate.State.UP) {
+            gateFailures = 0
             listening = want.map { "$it:47810" }
             if (advert == null) advert = Advert(context, 47810)
             synced = true
@@ -175,6 +183,7 @@ internal object WifiShare {
     private fun dropGate(context: Context) {
         gate?.stop()
         gate = null
+        gateFailures = 0
         wanted = null
         refused = true
         setRootEnabled(context, false)

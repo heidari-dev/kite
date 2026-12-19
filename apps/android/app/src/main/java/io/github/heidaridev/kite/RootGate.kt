@@ -19,6 +19,11 @@ internal class RootGate(context: Context, val addresses: List<String>, private v
     var state = State.STARTING
         private set
 
+    /** The gate itself ran, so `su` was allowed: what went wrong may pass, such as an address that just changed. */
+    @Volatile
+    var ran = false
+        private set
+
     @Volatile
     private var process: java.lang.Process? = null
 
@@ -34,8 +39,10 @@ internal class RootGate(context: Context, val addresses: List<String>, private v
                 process = started
                 if (stopped) started.outputStream.close()
                 val out = started.inputStream.bufferedReader()
-                // The first line is "ready", or why not (refused, or the port is taken).
-                if (out.readLine() == "ready" && !stopped) {
+                // The first line is "ready", or why not: the gate's own words start with its name.
+                val first = out.readLine()
+                ran = first == "ready" || first?.startsWith("kite-gate:") == true
+                if (first == "ready" && !stopped) {
                     state = State.UP
                     changed()
                     while (out.readLine() != null) Unit
