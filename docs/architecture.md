@@ -241,6 +241,11 @@ opens it:
   everything that reaches an app covered by a VPN from any interface but the VPN's and the loopback, if
   the VPN has the default route and does not call `allowBypass`. The app cannot turn it off. It detects
   the case (`WifiShare.vpnBlocks`) and says what to switch on. USB arrives on the loopback and passes.
+- **WiFi with a VPN on a rooted phone**: system users are not filtered. If the user agrees, the app runs
+  `kite-gate` with `su` (`RootGate`), straight from the APK through the system's linker. It binds port
+  47810 on the WiFi and hotspot addresses in place of the app, becomes the shell user, and pipes every
+  connection to the abstract socket `kite-gate`, the computer's IPv4 address first, so the caps per
+  address still hold. The relay treats it as WiFi. It ends when the app closes its input or dies.
 - **iPhone over USB** (usbmux): the computer asks usbmuxd, the system service that owns the USB link
   to Apple devices, for a connection to TCP port 47810 of the iPhone, where the app listens on its
   loopback address while it shares (`kite-link::usbmux`). After the reply the socket is the byte
@@ -269,6 +274,7 @@ Where the code comes from, why a man in the middle cannot match it, and the limi
 | `kite-link` | Transports that yield one async byte stream: adb, TCP, and mDNS discovery of the phone |
 | `kite-ipc` | The local protocol between the daemon and its clients: request and response types, strict parser |
 | `kite-cli` | The `kite` binary: daemon, proxy mode, TUN mode, status |
+| `kite-gate` | On a rooted Android phone: takes computers on WiFi in while a VPN blocks the app |
 | `kite-ffi` | Bindings of the relay (UniFFI), which the Android app calls through JNA |
 
 Apps live under `apps/`: a Slint desktop app and a Kotlin Views Android app with a foreground

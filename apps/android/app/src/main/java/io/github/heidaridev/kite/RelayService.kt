@@ -105,11 +105,12 @@ class RelayService : Service() {
         worker.execute {
             val stopped = running
             running = null
+            // First, so the root gate ends before the socket it uses is free for another app.
+            WifiShare.sync(context, null)
             if (stopped != null) {
                 guarded { save(context, stopped) }
                 stopped.close()
             }
-            WifiShare.sync(context, null)
         }
         super.onDestroy()
     }

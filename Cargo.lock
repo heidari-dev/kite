@@ -3002,6 +3002,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kite-gate"
+version = "0.1.0-rc.2"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "kite-ipc"
 version = "0.1.0-rc.2"
 dependencies = [
