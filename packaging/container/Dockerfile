@@ -3,7 +3,7 @@
 # Usage: docs/docker.md.
 
 # The build stage runs on the build machine and cross-compiles, so an arm64 image needs no emulation.
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
