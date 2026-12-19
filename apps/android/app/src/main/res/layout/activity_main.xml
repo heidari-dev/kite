@@ -447,6 +447,12 @@
                     android:visibility="gone" />
 
                 <Switch
+                    android:id="@+id/root_gate"
+                    style="@style/KiteToggle"
+                    android:text="@string/root_title"
+                    android:visibility="gone" />
+
+                <Switch
                     android:id="@+id/background"
                     style="@style/KiteToggle"
                     android:text="@string/battery_title" />
