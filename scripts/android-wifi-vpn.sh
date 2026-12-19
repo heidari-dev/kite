@@ -34,6 +34,7 @@ sleep 5; cat "$out/net.txt"
 echo "local network:"; sh ndc network interface add local ap9; sh ndc network route add local ap9 192.168.77.0/24
 
 # Share over WiFi on, then start the app and its service.
+sh pm clear $pkg > /dev/null; sh pm grant $pkg android.permission.POST_NOTIFICATIONS; sh dumpsys deviceidle whitelist +$pkg > /dev/null
 sh am start -W -n $pkg/.MainActivity > /dev/null; sleep 3
 sh am force-stop $pkg
 U=$(sh stat -c %u /data/data/$pkg | tr -d '\r')
