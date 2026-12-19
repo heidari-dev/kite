@@ -75,7 +75,7 @@ db() { sh "PATH=\$PATH:/debug_ramdisk:/sbin magisk --sqlite \"$1\""; }
 U=$(sh stat -c %u /data/data/$pkg | tr -d '\r')
 db "REPLACE INTO settings (key,value) VALUES('root_access',3)"
 policy() { db "REPLACE INTO policies (uid,policy,until,logging,notification) VALUES($U,$1,0,1,0)"; }
-gatep() { sh 'ps -A -o UID,RSS,ARGS' | grep 'kite_gate' | grep -v 'grep\|su -c' | tr -s ' ' | tr '\r\n' ' ;'; }
+gatep() { sh 'ps -A -o UID,PID,RSS,ARGS' | grep 'kite_gate' | grep -v 'grep\|su -c' | tr -s ' ' | tr '\r\n' ' ;'; }
 shot() { adb exec-out screencap -p > "$out/$1.png"; }
 card() { ui | grep -o 'Blocked by VPN\|Needs root' | head -1; }
 main() { sh am start -W -n $pkg/.MainActivity > /dev/null; sleep "${1:-6}"; }
@@ -101,7 +101,7 @@ note "gate while connected: $(gatep)"
 exec 3>&-; sleep 3
 tap_at "id/open_settings"; shot 4-settings; sh input keyevent BACK; sleep 2
 vpn off; sleep 3; note "vpn off, gate stays: $(tcp)"; vpn full; sleep 3; note "vpn on again: $(tcp)"
-tap_at "id/kite"; sleep 6; note "sharing stopped, gate: '$(gatep)' $(tcp)"
+main 3; tap_at "id/kite"; sleep 6; note "screen: $(ui | grep -o 'text="[A-Z][^"]*"' | tr "\n" " ")"; note "sharing stopped, gate: '$(gatep)' $(tcp)"
 tap_at "id/kite"; sleep 10; note "sharing again: $(tcp), gate: $(gatep)"
 sh am force-stop $pkg; sleep 4; note "app killed, gate: '$(gatep)'"
 
