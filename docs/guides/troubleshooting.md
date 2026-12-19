@@ -49,6 +49,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
 - In the VPN app, turn on the setting that allows the local network. It is often called **Allow LAN**,
   **Local network sharing** or **Bypass LAN**. Turn the VPN off and on again after that.
 - If the VPN app has no such setting, use the cable. USB does not go through this block.
+- On a phone that is already rooted, Kite can take WiFi in with root: the WiFi card says **Needs root**,
+  and Settings has a switch for it. Do not root a phone for this; it makes the phone less safe.
 - If WiFi still does not work after you turned the VPN off, restart the phone. Android 10 sometimes
   leaves the block in place.
 
