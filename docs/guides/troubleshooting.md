@@ -98,8 +98,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## No site opens with encrypted DNS on
 
-`kite status` says "encrypted DNS: no server answers". The phone's network or VPN blocks port 853. Turn
-encrypted DNS off, or turn on the phone's VPN, or use another one. Kite does not switch to plain DNS by
+The Kite window says "Encrypted DNS gets no answer", and `kite status` "no server answers". The phone's network or VPN blocks port 853. Turn
+encrypted DNS off in Settings, or turn on the phone's VPN, or use another one. Kite does not switch to plain DNS by
 itself. A wrong clock on the computer has the same effect, since certificates look expired.
 
 ## Names on my home network stopped working

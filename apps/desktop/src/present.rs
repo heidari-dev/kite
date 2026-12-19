@@ -160,6 +160,11 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
 /// How long the user is told to look at the phone while connecting goes on.
 pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn Sharing on.";
 
+/// Encrypted DNS is on and no server answers. The connection itself is up.
+const DNS_DOWN: &str =
+    "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
+                        it off in Settings.";
+
 /// What to tell the user about an error text from the daemon or adb: a plain sentence, and the raw
 /// text when that says more than the sentence.
 pub fn explain(raw: &str) -> (String, String) {
@@ -199,7 +204,12 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         label: "Disconnect",
         enabled: true,
     };
+    let dns_error = v.status.as_ref().and_then(|s| s.dns_error.clone());
     match v.state() {
+        Some(State::Connected) if dns_error.is_some() => Card {
+            details: dns_error.unwrap_or_default(),
+            ..busy("Connected", DNS_DOWN)
+        },
         // What runs is what the daemon says, which may have been started from the command line.
         Some(State::Connected) => busy(
             "Connected",
@@ -352,6 +362,19 @@ mod tests {
             paired: 1,
             ..View::default()
         }
+    }
+
+    #[test]
+    fn a_silent_resolver_is_said_on_the_connected_card() {
+        let mut v = view(Some(State::Connected), None);
+        assert_eq!(card(&v, Mode::Tun, USB).details, "");
+        v.status.as_mut().unwrap().dns_error = Some("timed out".into());
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!((c.headline, c.action), ("Connected", Action::Disconnect));
+        assert_eq!(
+            (c.detail.as_str(), c.details.as_str()),
+            (DNS_DOWN, "timed out")
+        );
     }
 
     #[test]

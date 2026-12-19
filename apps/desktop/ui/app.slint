@@ -748,6 +748,7 @@ export component AppWindow inherits Window {
     in property <bool> kill-switch;
     in property <bool> auto-connect;
     in property <bool> allow-phone-connect;
+    in property <bool> encrypted-dns;
     in property <bool> locked;
     in property <string> link-pill;
     in property <string> summary-name;
@@ -780,6 +781,7 @@ export component AppWindow inherits Window {
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
+    callback set-encrypted-dns(bool);
     callback remove-phone(string);
     callback set-dark(bool);
     callback pair-start();
@@ -1249,6 +1251,14 @@ export component AppWindow inherits Window {
                         checked: root.kill-switch;
                         enabled: root.mode == 0 && !root.locked;
                         toggled(on) => { root.set-kill-switch(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
+                        text: "Encrypted DNS";
+                        subtitle: "Encrypt name lookups, through the phone";
+                        checked: root.encrypted-dns;
+                        enabled: root.mode == 0;
+                        toggled(on) => { root.set-encrypted-dns(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
