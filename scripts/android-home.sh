@@ -6,6 +6,7 @@ tap() {
   local b; b=$(ui | grep -o "resource-id=\"$pkg:id/$1\"[^>]*" | grep -o 'bounds="[^"]*"' | head -1 | tr -cs '0-9' ' ')
   set -- $b; adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 2
 }
+adb shell am start -W -n io.github.heidaridev.vpntest/.Start --es mode off > /dev/null; sleep 3; adb shell am start -W -n io.github.heidaridev.vpntest/.Start --es mode full > /dev/null; sleep 6
 adb shell am start -W -n $pkg/.MainActivity > /dev/null; sleep 3
 ui | grep -q 'text="Tap the kite\|Sharing"' ; ui | grep -q 'Not sharing' && tap kite; sleep 8
 tap open_settings; tap wifi; sleep 6; adb exec-out screencap -p > $out/settings-home.png

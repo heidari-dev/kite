@@ -75,6 +75,7 @@ shot() {
 }
 
 adb install -r -g "$apk" > /dev/null
+adb shell settings put global hide_error_dialogs 1
 adb forward tcp:$port localabstract:kite > /dev/null
 # Mains power, so the cable does not pick USB and step 2 shows.
 adb shell dumpsys battery reset
@@ -83,7 +84,7 @@ adb shell dumpsys battery reset
 screens() {
   adb shell am force-stop "$pkg"
   adb shell pm clear "$pkg" > /dev/null
-  adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+  adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   # Without this the app asks about battery limits when sharing starts, and the dialog covers the screen.
   adb shell dumpsys deviceidle whitelist +"$pkg" > /dev/null
   # The extra lets a debuggable build skip FLAG_SECURE, which screencap would show as black.
