@@ -121,7 +121,8 @@ lookups, not what happens to the ones that reach `kite0`.
 
 The next server is tried beside a slow one after 2 s, and at once after a failure. A server that owes an
 answer and says nothing for 5 s is left. Questions still open are asked again on the new connection, and
-one without an answer after 10 s fails. What does not parse as a lookup is dropped, never passed on.
+one without an answer after 10 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
+that are still open when it is turned on are closed. What does not parse as a lookup is dropped, never passed on.
 
 ## A second VPN on the computer
 

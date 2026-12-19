@@ -244,6 +244,8 @@ mod tests {
         let mut args = Args::default();
         limit(&mut args).unwrap();
         args.max_sessions = max_sessions;
+        args.dns(tun2proxy::ArgDns::OverTcp)
+            .dns_addr([1, 1, 1, 1].into());
         let (tx, flows) = mpsc::channel(1);
         let stop = CancellationToken::new();
         tokio::spawn(tun2proxy::run_with(
@@ -298,6 +300,66 @@ mod tests {
         flow.stream.read_exact(&mut hello).await.unwrap();
         assert_eq!(&hello, b"hello");
         (client, flow, stop)
+    }
+
+    /// Lookups as programs send them, through the whole stack: with encrypted DNS on none of them goes
+    /// to the phone, and a connection to a site does.
+    #[tokio::test]
+    async fn encrypted_dns_takes_the_lookups_and_nothing_else() {
+        use crate::proxy::tests::{noting_phone, LOOKUP};
+        let (mut client, flows, _stop) = tunnel(MAX_SESSIONS);
+        let (link, phone) = tokio::io::duplex(64 * 1024);
+        let noted = noting_phone(phone);
+        let dns = Arc::new(crate::proxy::Dns::default());
+        dns.set(true);
+        tokio::spawn(async move {
+            let mut source = crate::proxy::Source::Flows(flows);
+            let (active, bytes) = Default::default();
+            crate::proxy::run(
+                link,
+                &mut source,
+                active,
+                bytes,
+                dns,
+                std::future::pending(),
+            )
+            .await
+        });
+        // tun2proxy sends one to a private address on to 1.1.1.1.
+        let v4 = [[10, 0, 0, 1], [203, 0, 113, 53]];
+        let v6 = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 53];
+        let v4 = v4.map(|to| PacketBuilder::ipv4([198, 18, 0, 1], to, 64));
+        let v6 = PacketBuilder::ipv6([0xfd; 16], v6, 64);
+        for (port, packet) in (50000..).zip(v4.into_iter().chain([v6])) {
+            let mut p = Vec::new();
+            packet.udp(port, 53).write(&mut p, &LOOKUP[2..]).unwrap();
+            client.to_stack.send(p).unwrap();
+            let answer = soon(client.from_stack.recv()).await.unwrap();
+            let Some(TransportSlice::Udp(u)) = SlicedPacket::from_ip(&answer).unwrap().transport
+            else {
+                panic!("not UDP");
+            };
+            assert_eq!((u.source_port(), u.destination_port()), (53, port));
+            // The same question, and that the server failed: no resolver is real here.
+            assert_eq!(u.payload()[..2], LOOKUP[2..4]);
+            assert_eq!(u.payload()[3] & 15, 2);
+        }
+        client.syn();
+        client.established().await;
+        client.send(|t| (t.ack, t.psh) = (true, true), &[7; 48]);
+        let site = "203.0.113.5:80".parse().unwrap();
+        for _ in 0..100 {
+            if noted.lock().unwrap().iter().any(|(to, _)| *to == site) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let noted = noted.lock().unwrap();
+        assert!(noted
+            .iter()
+            .any(|(to, sent)| (*to, &sent[..]) == (site, &[7; 48])));
+        assert!(noted.iter().all(|(to, _)| *to == site || to.port() == 853));
+        assert!(noted.len() > 3);
     }
 
     #[tokio::test]

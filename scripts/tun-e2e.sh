@@ -349,7 +349,8 @@ pc ip6tables -Z OUTPUT
 phone iptables -Z
 # Nothing the phone sends is a plain lookup, whatever server a program asks and however.
 no_plain_dns() {
-  [ "$(counter phone iptables OUTPUT 2)" = 0 ] && [ "$(counter phone iptables OUTPUT 6)" = 0 ] || fail "a plain lookup left the phone ($1)"
+  local sent=$(($(counter phone iptables OUTPUT 2) + $(counter phone iptables OUTPUT 6)))
+  [ "$sent" = 0 ] || fail "$sent packets of plain lookups left the phone ($1)"
 }
 names_resolve() {
   for q in "example.com" "@9.9.9.9 example.com" "@9.9.9.9 +tcp example.com"; do

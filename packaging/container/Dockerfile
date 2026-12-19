@@ -7,15 +7,18 @@ FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
-# kite-cli has no C dependencies, so rust-lld links it against Rust's own musl without a C toolchain.
+# rust-lld links against Rust's own musl. The only C is ring's, which needs a compiler for the target but
+# nothing from its C library.
 # libloading (through tun2proxy) asks for libdl, which musl keeps in libc.a and ships as an empty
 # archive; Rust's copy of musl leaves that archive out, so an empty one stands in.
 RUN case "$TARGETARCH" in \
-        amd64) target=x86_64-unknown-linux-musl ;; \
-        arm64) target=aarch64-unknown-linux-musl ;; \
+        amd64) target=x86_64-unknown-linux-musl gcc=x86-64-linux-gnu ;; \
+        arm64) target=aarch64-unknown-linux-musl gcc=aarch64-linux-gnu ;; \
         *) echo "no Rust target for $TARGETARCH" >&2; exit 1 ;; \
     esac \
     && rustup target add "$target" \
+    && apt-get update && apt-get install -y "gcc-$gcc" \
+    && export "CC_$(echo "$target" | tr - _)=$(echo "$gcc" | sed s/x86-64/x86_64/)-gcc" \
     && mkdir /stub && printf '!<arch>\n' >/stub/libdl.a \
     && cargo build --locked --release -p kite-cli --target "$target" \
         --config "target.$target.linker='rust-lld'" \

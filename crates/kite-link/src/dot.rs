@@ -38,6 +38,9 @@ const CONNECT: Duration = Duration::from_secs(9);
 const PATIENCE: Duration = Duration::from_secs(10);
 /// A server that owes an answer and says nothing for this long is left for the next one.
 const SILENCE: Duration = Duration::from_secs(5);
+/// After all servers failed, lookups fail at once for this long, so that each of them does not bring
+/// three more connections.
+const REST: Duration = Duration::from_secs(2);
 
 const HEADER: usize = 12;
 
@@ -224,12 +227,12 @@ fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Answers `questions` until their senders are gone. `dial` opens a connection to an address.
+/// Answers `questions` until their senders are gone. `tls` is made with the first one. `dial` opens a connection to an address.
 /// `state` hears why no server answers, and `None` once one does. Nothing is connected before the
 /// first question, and nothing is ever asked unencrypted.
 pub async fn run<D, F, S>(
     mut questions: mpsc::Receiver<Question>,
-    tls: Arc<ClientConfig>,
+    tls: impl FnOnce() -> io::Result<Arc<ClientConfig>>,
     dial: D,
     state: impl Fn(Option<io::Error>),
 ) where
@@ -238,15 +241,32 @@ pub async fn run<D, F, S>(
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let mut pending = Pending::default();
+    let Some(q) = questions.recv().await else {
+        return;
+    };
+    pending.add(q, &mut Vec::new());
+    let tls = match tls() {
+        Ok(tls) => tls,
+        Err(e) => {
+            state(Some(e));
+            // Every lookup fails from here on.
+            return pending.fail();
+        }
+    };
     // The server to try first: the one that answered last.
     let mut first = 0;
     // Connections in a row that brought no answer.
     let mut barren = 0;
+    let mut rest: Option<Instant> = None;
     loop {
         if pending.list.is_empty() {
             let Some(q) = questions.recv().await else {
                 return;
             };
+            if rest.is_some_and(|until| Instant::now() < until) {
+                q.fail();
+                continue;
+            }
             pending.add(q, &mut Vec::new());
         }
         let ended = match connect(&tls, &dial, first, &mut pending, &mut questions).await {
@@ -281,6 +301,7 @@ pub async fn run<D, F, S>(
             barren = 0;
             state(Some(why));
             pending.fail();
+            rest = Some(Instant::now() + REST);
         }
     }
 }
@@ -347,6 +368,9 @@ where
                 started += 1;
                 next = Instant::now() + STAGGER;
             }
+            () = sleep_until(pending.expires().unwrap_or(deadline)), if !pending.list.is_empty() => {
+                pending.expire();
+            }
             () = sleep_until(deadline) => {
                 return Err(why.unwrap_or_else(|| ErrorKind::TimedOut.into()));
             }
@@ -364,7 +388,10 @@ async fn send<W: AsyncWrite + Unpin>(w: &mut W, out: &[u8]) -> io::Result<usize>
     if out.is_empty() {
         return w.flush().await.map(|()| 0);
     }
-    w.write(out).await
+    match w.write(out).await? {
+        0 => Err(ErrorKind::WriteZero.into()),
+        n => Ok(n),
+    }
 }
 
 /// Asks and answers on one connection until it ends (`Ok`) or fails; `heard` is told of every answer.
@@ -395,9 +422,9 @@ where
                 if n? == 0 {
                     return Ok(());
                 }
-                silent = Instant::now() + SILENCE;
                 while let Some(message) = unframe(&mut buf) {
                     if pending.answer(&message) {
+                        silent = Instant::now() + SILENCE;
                         heard();
                     }
                 }
@@ -591,9 +618,14 @@ mod tests {
                     }
                 }
             };
-            run(questions, config, dial, |e| {
-                s.lock().unwrap().push(e.map(|e| e.kind()));
-            })
+            run(
+                questions,
+                || Ok(config),
+                dial,
+                |e| {
+                    s.lock().unwrap().push(e.map(|e| e.kind()));
+                },
+            )
             .await;
         });
         Rig {
