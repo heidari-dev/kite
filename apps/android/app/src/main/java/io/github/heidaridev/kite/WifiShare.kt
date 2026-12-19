@@ -69,7 +69,8 @@ internal object WifiShare {
      * null. Cheap when nothing changed, so it can run every few seconds. Worker thread only.
      */
     fun sync(context: Context, relay: Relay?) {
-        blockedByVpn = relay != null && enabled(context) && vpnBlocks(context)
+        // Also while the switch is off: the first steps say it before WiFi is chosen.
+        blockedByVpn = relay != null && vpnBlocks(context)
         val want = if (relay != null && enabled(context)) addresses(context) else emptyList()
         if (relay == null) {
             wanted = null
@@ -106,7 +107,9 @@ internal object WifiShare {
     /**
      * Android 10 and newer drop every packet that reaches an app from outside a VPN, if the VPN
      * covers the app, takes all traffic and does not let apps bypass it. The app cannot see those
-     * packets go, but it can see all three conditions. Loopback, so USB, is not affected.
+     * packets go, but it can see all three conditions. Loopback, so USB, is not affected. All
+     * traffic means a default route for IPv4 or IPv6 on Android 10, and for both from 11 on, where a
+     * family the VPN leaves unreachable counts too.
      */
     private fun vpnBlocks(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !filtersPackets()) return false
@@ -116,9 +119,10 @@ internal object WifiShare {
             connectivity.getNetworkCapabilities(network)?.let { network to it }
         }
         val takesAll = networks.any { (network, caps) ->
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@any false
             val routes = connectivity.getLinkProperties(network)?.routes.orEmpty()
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                routes.any { it.isDefaultRoute && it.destination.address is Inet4Address } &&
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) return@any routes.any { it.isDefaultRoute }
+            routes.filter { it.destination.prefixLength == 0 }.distinctBy { it.destination.address.javaClass }.size == 2 &&
                 // A VPN that leaves some addresses out is not filtered.
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || routes.none { it.type == RouteInfo.RTN_THROW })
         }

@@ -38,7 +38,14 @@
     <string name="wifi">WiFi</string>
     <string name="need_usb_debugging">Turn on USB debugging &#8250;</string>
     <string name="need_wifi">Join a WiFi network or turn on the hotspot.</string>
-    <string name="wifi_blocked">The VPN on this phone blocks WiFi and the hotspot. Allow LAN access in the VPN app, or use USB.</string>
+    <string name="wifi_blocked">Your VPN blocks WiFi. USB still works.</string>
+    <string name="wifi_blocked_fix">Your VPN blocks WiFi. How to fix &#8250;</string>
+    <string name="how_to_fix">How to fix &#8250;</string>
+    <!-- Under "WiFi" on its card, one short line. -->
+    <string name="blocked_by_vpn">Blocked by VPN</string>
+    <string name="vpn_help_title">WiFi with a VPN</string>
+    <!-- The names of the setting in the installed VPN apps follow, one per line. -->
+    <string name="vpn_help">While this VPN is on, Android keeps computers on WiFi and the hotspot out.\n\nIn your VPN app, turn on the setting that allows the local network, often called Allow LAN. Then turn the VPN off and on.\n\nNo such setting? Use USB.</string>
     <!-- For a computer that cannot find the phone by itself. -->
     <string name="wifi_address">This phone\'s address: %1$s</string>
     <string name="open_kite">Open Kite on your computer</string>
