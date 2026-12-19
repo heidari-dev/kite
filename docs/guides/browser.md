@@ -6,8 +6,8 @@ the computer's network settings.
 
 ## 1. Start Kite in Proxy only
 
-In the Kite window, choose **Proxy only** under Share and press **Connect**. From a terminal,
-`kite connect --usb` (or `--wifi`) without `--tun` does the same.
+In the Kite window's Settings (the gear), choose **Proxy only** under Mode, then press **Connect**.
+From a terminal, `kite connect --usb` (or `--wifi`) without `--tun` does the same.
 
 Kite now runs a SOCKS5 proxy at `127.0.0.1:1080` on this computer. Only programs set to use it go
 through the phone.
@@ -63,4 +63,4 @@ gives it. Any other browser still shows your computer's own address.
   page can read that address through them. If that matters, use Firefox and turn WebRTC off:
   open `about:config` and set `media.peerconnection.enabled` to `false`.
 
-To send the whole computer through the phone instead, choose **Full** under Share.
+To send the whole computer through the phone instead, choose **Full** under Mode.

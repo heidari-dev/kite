@@ -16,6 +16,7 @@ Skip this if you only want WiFi. Kite uses USB debugging as its way into the pho
 give the computer access to your files.
 
 1. Settings, About phone, then tap Build number seven times. Android says you are a developer.
+   On a Samsung, Build number is under About phone, Software information.
 2. Settings, System, Developer options, then switch on USB debugging. The menu names differ a
    little between brands.
 
@@ -33,8 +34,8 @@ Kite is now in the Start menu and starts hidden in the tray when you sign in.
 
 ## 4. Share from the phone
 
-Open Kite on the phone and tap the kite to start sharing. If Android asks to let Kite run without
-battery limits, say yes: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to start sharing. In its Settings (the gear), turn on
+**Keep sharing in the background**: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
@@ -53,7 +54,8 @@ Windows asks for administrator permission.
    accept the code.
 
 Over WiFi instead of a cable: switch on **Share over WiFi** in the phone app, put both devices on
-the same WiFi (or the phone's hotspot), and choose WiFi under Phone in the Kite window.
+the same WiFi (or the phone's hotspot), and choose WiFi under Transport in the Kite window's Settings
+(the gear).
 If the phone has a VPN on, its app usually has to allow the local network (often called
 **Allow LAN**); without that, use the cable.
 
@@ -64,7 +66,8 @@ Click **Cancel** to dismiss the offer. Disconnect before pairing while a connect
 
 ## 6. Connect
 
-In the Kite window choose USB (or WiFi) under Phone, leave Share on **Full**, and click **Connect**.
+Click **Connect** in the Kite window. USB or WiFi is under Transport in its Settings (the gear); leave
+Mode on **Full**.
 The phone says it is sharing with one computer.
 
 Check it: before and after clicking Connect, open <https://ifconfig.me>. After, the address is the
@@ -73,18 +76,18 @@ one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
 ## Next times
 
 Plug in the phone, tap the kite on the phone, click Connect. To skip the last step, turn on
-**Connect when the phone is plugged in** in the Kite window (or run `kite auto-connect on`): the
+**Auto-connect on USB plug-in** in the Kite window's Settings (or run `kite auto-connect on`): the
 computer then repeats your last USB connection by itself, and it keeps trying while you start
 sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
 plug it in again, and so it does after you click Disconnect.
 
 ## Good to know
 
-- **Proxy only** (under Share) sends only the programs you point at Kite's local proxy through the
+- **Proxy only** (Settings, Mode) sends only the programs you point at Kite's local proxy through the
   phone. Everything else uses your normal connection.
   To send just one browser: [One browser through the phone](browser.md).
 - If the phone drops out, Windows goes back to its normal connection, with your own address, unless
-  you turned on **Block traffic if the phone disconnects**. With it on, nothing leaves until the
+  you turned on **Kill switch** in Settings. With it on, nothing leaves until the
   phone is back or you press Disconnect. If Kite itself crashes, the block stays; connect again or
   restart Windows to get your normal connection back.
 - While connected, names that only your home network knows (a router's `.lan` name) stop resolving.
