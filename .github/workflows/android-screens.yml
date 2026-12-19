@@ -22,6 +22,10 @@ jobs:
   screens:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34, 36]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +42,8 @@ jobs:
         working-directory: apps/android
         run: gradle --no-daemon assembleDebug
       # Plays the computer that pairs and connects in the screenshots.
-      - run: cargo build -p kite-relay --example screens-computer
+      - run: rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl -p kite-link --example wifi-probe && cargo build -p kite-relay --example screens-computer
+      - run: cargo test -p kite-gate -p kite-ffi
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -46,15 +51,17 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/android-screens.sh apps/android/app/build/outputs/apk/debug/app-debug.apk target/debug/examples/screens-computer screens
+          script: |
+            bash scripts/android-root.sh apps/android/app/build/outputs/apk/debug/app-debug.apk apps/android/vpntest/build/outputs/apk/debug/vpntest-debug.apk target/x86_64-unknown-linux-musl/release/examples/wifi-probe out target/debug/examples/screens-computer
+            bash scripts/android-screens.sh apps/android/app/build/outputs/apk/debug/app-debug.apk target/debug/examples/screens-computer out/usb && echo "usb on the rooted phone: OK" >> out/result.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: android-screens
-          path: screens/
+          name: root-${{ matrix.api }}
+          path: out/
           if-no-files-found: error
           retention-days: 14

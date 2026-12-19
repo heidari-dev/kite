@@ -15,7 +15,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "kite"
-include(":app")
+include(":app", ":vpntest")
 
 // The Android Gradle Plugin pulls in older versions of these for the build itself (not the app),
 // and they have advisories. Every configuration, the plugin classpath included, gets the patched
