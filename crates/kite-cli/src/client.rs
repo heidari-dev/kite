@@ -173,6 +173,18 @@ pub async fn auto_connect(socket: &Path, on: Option<bool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Sets encrypted DNS if `on` is given, and says how it stands.
+pub async fn encrypted_dns(socket: &Path, on: Option<bool>) -> io::Result<()> {
+    if let Some(on) = on {
+        call(socket, &Request::SetEncryptedDns { on }).await?;
+    }
+    println!(
+        "encrypted DNS: {}",
+        on_off(state(socket).await?.encrypted_dns)
+    );
+    Ok(())
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -184,6 +196,7 @@ fn on_off(on: bool) -> &'static str {
 pub async fn status(socket: &Path) -> io::Result<()> {
     let s = state(socket).await?;
     println!("auto-connect: {}", on_off(s.auto_connect));
+    println!("encrypted DNS: {}", on_off(s.encrypted_dns));
     let (Some(relay), Some(mode)) = (s.transport, s.mode) else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "not connected"));
     };
@@ -210,6 +223,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     }
     println!("reconnects: {}", stats.reconnects);
     println!("uptime: {}s", stats.uptime_secs);
+    if let Some(error) = s.dns_error {
+        println!("encrypted DNS: no server answers, so names do not resolve: {error}");
+    }
     if let Some(error) = s.error {
         println!("last error: {error}");
     }

@@ -154,6 +154,26 @@ impl Store {
         }
     }
 
+    /// Whether encrypted DNS is on: the file `encrypted-dns` is there. One that cannot be trusted or
+    /// read counts as on, the stricter way.
+    pub fn encrypted_dns(&self) -> bool {
+        !matches!(
+            open_private(&self.dir.join("encrypted-dns")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        )
+    }
+
+    pub fn set_encrypted_dns(&self, on: bool) -> io::Result<()> {
+        let path = self.dir.join("encrypted-dns");
+        if on {
+            return write_private(&path, b"on\n");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     pub fn allow_phone_connect(&self) -> bool {
         matches!(
             open_private(&self.dir.join("phone-connect-disabled")),
@@ -420,6 +440,11 @@ mod tests {
         let path = store.dir.join("autoconnect");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(!store.auto_connect());
+        // Encrypted DNS the other way: nobody else can turn it off.
+        store.set_encrypted_dns(true).unwrap();
+        let path = store.dir.join("encrypted-dns");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(store.encrypted_dns());
         fs::remove_dir_all(root).unwrap();
     }
 
