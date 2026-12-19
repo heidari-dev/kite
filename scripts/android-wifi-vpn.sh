@@ -29,7 +29,7 @@ ip link set ap9 up
 /data/local/tmp/probe in $P ip route add default via 192.168.77.1
 S
 adb push /tmp/net.sh /data/local/tmp/net.sh > /dev/null
-(timeout 1200 adb shell sh /data/local/tmp/net.sh > "$out/net.txt" 2>&1 < /dev/null &)
+(timeout 1200 "$(type -P adb)" shell sh /data/local/tmp/net.sh > "$out/net.txt" 2>&1 < /dev/null &)
 sleep 5; cat "$out/net.txt"
 echo "local network:"; sh ndc network interface add local ap9; sh ndc network route add local ap9 192.168.77.0/24
 
