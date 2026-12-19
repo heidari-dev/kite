@@ -75,7 +75,6 @@ shot() {
 }
 
 adb install -r -g "$apk" > /dev/null
-adb shell settings put global hide_error_dialogs 1
 adb forward tcp:$port localabstract:kite > /dev/null
 # Mains power, so the cable does not pick USB and step 2 shows.
 adb shell dumpsys battery reset
