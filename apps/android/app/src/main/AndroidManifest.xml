@@ -15,6 +15,16 @@
     <!-- Keeps the radio and the CPU awake while sharing; WifiLock needs it too. A normal permission. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Only to name the right setting when a VPN blocks WiFi; see VPN_LAN_SETTINGS. -->
+    <queries>
+        <package android:name="com.windscribe.vpn" />
+        <package android:name="net.mullvad.mullvadvpn" />
+        <package android:name="ch.protonvpn.android" />
+        <package android:name="com.nordvpn.android" />
+        <package android:name="com.surfshark.vpnclient.android" />
+        <package android:name="com.v2ray.ang" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

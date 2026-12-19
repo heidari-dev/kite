@@ -45,7 +45,7 @@ Kite needs a data connection over USB before it can check whether the phone is r
 **Over WiFi or the hotspot: it stops when the phone's VPN goes on.**
 - From Android 10, a VPN that takes all of the phone's traffic usually makes Android drop everything
   that comes in from WiFi and the hotspot. No app can lift that, Kite included. Kite on the phone
-  says so when it sees it.
+  says so when it sees it, and **How to fix** names the setting for common VPN apps.
 - In the VPN app, turn on the setting that allows the local network. It is often called **Allow LAN**,
   **Local network sharing** or **Bypass LAN**. Turn the VPN off and on again after that.
 - If the VPN app has no such setting, use the cable. USB does not go through this block.
