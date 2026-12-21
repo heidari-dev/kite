@@ -340,8 +340,9 @@ costs no connection and frees the GUI's memory.
 - While idle the daemon follows a Connect tapped on a paired Android phone, if
   `set_allow_phone_connect` is on (the default). Every 5 s, only while a phone is paired and no
   tunnel is up, it lists the USB devices; only when adb lists a phone as ready does it dial it and
-  ask, with its own key, whether that phone wants to connect. Never over WiFi or mDNS. After a
-  `disconnect` it ignores the phone until the phone is unplugged or a client connects.
+  ask, with its own key, whether that phone wants to connect. Never over WiFi or mDNS. A
+  `disconnect` before the tunnel is up also ends the request that started it; a new tap on the phone
+  is followed.
 
 ## Desktop delivery
 
