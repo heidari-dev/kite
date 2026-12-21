@@ -190,14 +190,14 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
                 return None;
             }
             crate::transport(state, false).map(|transport| {
-                let retry = ui.get_main_pair().then(|| Request::Connect {
+                let connect = Request::Connect {
                     transport: transport.clone(),
                     mode: state.settings.mode,
                     kill_switch: state.settings.kill_switch
                         && state.settings.mode == kite_ipc::Mode::Tun,
                     listen: None,
-                });
-                (transport, retry)
+                };
+                (transport, Some(connect))
             })
         });
         let Some((transport, retry)) = target else {

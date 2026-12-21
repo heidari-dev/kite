@@ -661,6 +661,7 @@ class MainActivity : Activity() {
             R.id.detail,
             when {
                 step == 2 -> ""
+                accepted && way == Way.USB -> getString(R.string.finishes_itself)
                 accepted -> emphasized(R.string.click_done, R.string.done)
                 pairing && code != null -> getString(R.string.pairing_type)
                 pairing -> emphasized(R.string.open_kite_hint, R.string.pair_this_phone)
