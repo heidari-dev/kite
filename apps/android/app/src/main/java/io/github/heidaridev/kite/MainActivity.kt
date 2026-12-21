@@ -707,10 +707,14 @@ class MainActivity : Activity() {
         label(R.id.error_details, if (showDetails) error.orEmpty() else "")
         label(R.id.diagnostics_text, diagnostics.orEmpty())
         findViewById<View>(R.id.diagnostics).visibility = if (diagnostics == null) View.GONE else View.VISIBLE
-        findViewById<TextView>(R.id.stop_hint).apply {
-            visibility = if (step == 0 && serving && !stopping && error == null && !connecting) View.VISIBLE else View.GONE
-            update(getString(if (tunnels > 0) R.string.disconnect_hint else R.string.stop_hint))
-        }
+        label(
+            R.id.stop_hint,
+            when {
+                step != 0 || !serving || stopping || error != null || connecting -> ""
+                tunnels > 0 -> getString(R.string.disconnect_hint)
+                else -> getString(R.string.stop_hint)
+            },
+        )
 
         actionId = when {
             stopping -> 0
