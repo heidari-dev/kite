@@ -322,6 +322,9 @@ try:
         until("the phone says WiFi", lambda: shows("Connected") and shows("WiFi ·"), 10)
 
     pair("pair_display_wifi_start", addr=wifi["addr"])
+    # The emulator is on a cable too, where the daemon would look for it: only WiFi from here on.
+    ask("set_allow_phone_connect", on=False)
+    time.sleep(16)  # the phone forgets the computer it saw on the cable
     # As the open window does. The phone has no Connect for WiFi and says where it is.
     until("the phone sees the computer", lambda: ask("probe", transport=wifi) and shows("Click Connect on your computer."))
     if offers_connect():
