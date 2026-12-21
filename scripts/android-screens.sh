@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drives the debug APK on a running emulator and saves screenshots of the first run (step 1, step 2,
-# step 3, code accepted), home (sharing, connected) and Settings, in light, dark and with large
+# step 3, code accepted), home (waiting, connected, off) and Settings, in light, dark and with large
 # text. The computer is played by the screens-computer example of kite-relay, which pairs over the
 # app's socket the way the desktop's Pair this phone does. Run by
 # .github/workflows/android-screens.yml, which boots the emulator.
@@ -106,12 +106,19 @@ screens() {
   adb shell input text "$(sed -n 's/^code //p' "$log")"
   wait_for "✓ Code accepted"; settle; shot "$1-4-accepted"
   echo >&3 # Done on the computer
-  wait_for "Waiting for a computer"; settle; shot "$1-5-sharing"
+  wait_for "Waiting for a computer"; settle; shot "$1-5-waiting"
   echo >&3 # connect
   wait_line connected
   wait_for "Connected"; settle; shot "$1-6-connected"
   tap open_settings
   wait_for "Share over WiFi"; settle; shot "$1-7-settings"
+  # The other look, against the system's, and back to home in it.
+  if [ "$1" = dark ]; then tap theme_light; else tap theme_dark; fi
+  wait_for "Share over WiFi"; settle; shot "$1-8-picked"
+  tap back
+  wait_for "Connected"; settle
+  tap kite
+  wait_for "Off"; settle; shot "$1-9-off"
   exec 3>&-
   wait "$pid" || true
   rm -f "$fifo"

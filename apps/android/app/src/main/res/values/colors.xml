@@ -14,6 +14,10 @@
     <color name="kite_ripple">#33FFFFFF</color>
     <color name="kite_ripple_outline">#29B63E1C</color>
     <color name="kite_success">#216444</color>
+    <!-- The ring around the kite; each at least 3:1 on the background. -->
+    <color name="ring_off">@color/kite_line</color>
+    <color name="ring_waiting">#A8650A</color>
+    <color name="ring_connected">#2B7A54</color>
     <color name="kite_step_current">#EDD8CB</color>
     <color name="scene_overcast_top">#C7D0D9</color>
     <color name="scene_overcast_bottom">#E4E8EB</color>

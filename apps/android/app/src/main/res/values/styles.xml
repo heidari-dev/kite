@@ -12,6 +12,15 @@
         <item name="android:textStyle">bold</item>
     </style>
 
+    <!-- Half of the light and dark switch: a radio button whose picture says it all. -->
+    <style name="KiteThemeHalf">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:button">@null</item>
+        <item name="android:filterTouchesWhenObscured">true</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+
     <!-- A Settings switch: the label on one line where it fits, every track on the same right edge. -->
     <style name="KiteToggle">
         <item name="android:layout_width">match_parent</item>

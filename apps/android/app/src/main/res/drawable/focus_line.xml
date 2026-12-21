@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Over a button that a keyboard or a switch is on. Touch never focuses a button. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <stroke
+                android:width="3dp"
+                android:color="@color/kite_text" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+</selector>

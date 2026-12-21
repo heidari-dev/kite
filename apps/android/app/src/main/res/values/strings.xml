@@ -3,20 +3,24 @@
     <string name="app_name">Kite</string>
 
     <!-- The kite is the power button; these are its spoken labels. -->
-    <string name="start">Start sharing</string>
-    <string name="stop">Stop sharing</string>
+    <string name="start">Turn Kite on</string>
+    <string name="stop">Turn Kite off</string>
 
-    <string name="status_stopped">Not sharing</string>
+    <!-- The words of the desktop, for the same states. -->
+    <string name="status_stopped">Off</string>
+    <string name="off_hint">Tap the kite to turn it on</string>
     <string name="status_starting">Starting</string>
-    <string name="status_error">Sharing stopped</string>
+    <string name="status_error">Kite stopped</string>
     <string name="status_waiting">Waiting for a computer</string>
+    <string name="status_ready">Ready to connect</string>
+    <string name="status_connected">Connected</string>
     <string name="error_plain">Tap the kite to try again.</string>
-    <string name="sharing">Sharing</string>
-    <string name="stop_hint">Tap the kite to stop sharing.</string>
-    <!-- Home while connected: the way (USB or WiFi) and for how long, as in "Connected · USB · 12 min". -->
-    <string name="connected_one">Connected · %1$s · %2$s</string>
+    <string name="stop_hint">Tap the kite to turn it off</string>
+    <string name="disconnect_hint">Tap the kite to disconnect</string>
+    <!-- Under "Connected": the way (USB or WiFi) and for how long, as in "USB · 12 min". -->
+    <string name="connected_one">%1$s · %2$s</string>
     <!-- Always two or more computers. -->
-    <string name="connected_many">Connected to %1$d computers · %2$s · %3$s</string>
+    <string name="connected_many">%1$d computers · %2$s · %3$s</string>
     <string name="usb_and_wifi">USB and WiFi</string>
     <string name="minutes">%1$d min</string>
     <string name="hours">%1$d h %2$d min</string>
@@ -90,14 +94,17 @@
     <string name="back">Back</string>
     <string name="wifi_title">Share over WiFi</string>
     <string name="wifi_error">Kite could not listen on WiFi.</string>
-    <string name="battery_title">Keep sharing in the background</string>
+    <string name="battery_title">Keep running in the background</string>
+    <string name="wifi_and_background">WiFi and background</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
     <string name="help">Help</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>
 
-    <string name="channel_name">Sharing</string>
-    <string name="notification_title">Kite is sharing this phone\'s connection</string>
+    <string name="channel_name">Connection</string>
+    <string name="notification_title">Kite is on</string>
     <string name="notification_starting">Starting</string>
     <string name="notification_waiting">Waiting for a computer</string>
     <plurals name="notification_active">

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The desktop's moon, 18 of 48 dp: it fills a half of the switch. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <group
+        android:translateX="20"
+        android:translateY="20">
+        <path
+            android:pathData="M20,14.5 A8,8 0 1 1 9.5,4 A6.5,6.5 0 0 0 20,14.5 Z"
+            android:strokeColor="@color/kite_text"
+            android:strokeWidth="1.8" />
+    </group>
+</vector>

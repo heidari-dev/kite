@@ -87,7 +87,7 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## The connection drops
 
-- Android: the system stopped Kite. Turn on **Keep sharing in the background** in its Settings, and
+- Android: the system stopped Kite. Turn on **Keep running in the background** in its Settings, and
   keep the cable in.
 - iPhone: Kite left the screen. Open it again.
 - A phone that changes WiFi networks gets a new address. Connect again.

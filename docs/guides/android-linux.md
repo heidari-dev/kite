@@ -36,8 +36,8 @@ extension to show tray icons; the window works without it.
 
 ## 4. Share from the phone
 
-Open Kite on the phone and tap the kite to start sharing. In its Settings (the gear), turn on
-**Keep sharing in the background**: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to turn it on. In its Settings (the gear), turn on
+**Keep running in the background**: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
@@ -72,7 +72,7 @@ or the phone's hotspot. Choose WiFi under Transport in the desktop app's Setting
 ## 6. Connect
 
 Open **Kite** from the menu and press **Connect**. USB or WiFi is under Transport in its Settings (the
-gear); leave Mode on **Full**. The phone says it is sharing with one computer.
+gear); leave Mode on **Full**. The phone says Connected.
 
 Check it: before and after pressing Connect, open <https://ifconfig.me>. After, the address is the
 one your phone's VPN or mobile network gives it. Press **Disconnect** to stop.
