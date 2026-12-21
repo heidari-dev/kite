@@ -674,9 +674,11 @@ class MainActivity : Activity() {
                 off -> ""
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
                 vpnBlocks -> getString(R.string.wifi_blocked)
+                // What to do comes before what happened: there is no Connect here to do it with.
+                discovered == true && !askable -> getString(R.string.connect_there)
                 notice != 0 -> getString(notice)
                 connecting || relay == null -> ""
-                discovered == true -> getString(if (askable) R.string.usb else R.string.connect_there)
+                discovered == true -> getString(R.string.usb)
                 else -> getString(R.string.open_kite)
             },
         )
