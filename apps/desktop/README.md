@@ -55,10 +55,9 @@ code. If a connection is active, click Disconnect before pairing. The settings f
 While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is
 plugged in by USB with USB debugging allowed. It uses the mode and kill switch of the last
 successful connection (Full mode with the kill switch off if there was none), always over USB.
-Nothing is sent over WiFi for this, and nothing is dialled unless such a phone is plugged in. After
-you click Disconnect on the computer, the phone's Connect is ignored until the phone is unplugged
-or you connect from the computer. Turn off **Allow paired phone to start connect** in Settings to
-start connections only from the computer. This setting is independent of automatic USB plug-in
+Nothing is sent over WiFi for this, and nothing is dialled unless such a phone is plugged in. A
+tap on the phone also works after you clicked Disconnect on the computer. Turn off
+**Let the phone connect by itself** in Settings to start connections only from the computer. This setting is independent of automatic USB plug-in
 connections.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and

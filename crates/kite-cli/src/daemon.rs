@@ -342,10 +342,10 @@ impl Daemon {
                     inner.auto.held = true;
                     // A phone forgets its request once a tunnel is up, so after one every request is a
                     // new tap. Before that, the request this ends would start it again.
-                    inner.phone_held = !inner
+                    inner.phone_held = inner
                         .session
                         .as_ref()
-                        .is_some_and(|a| a.shared.snapshot().state == State::Connected);
+                        .is_some_and(|a| a.shared.snapshot().state == State::Connecting);
                 }
                 self.disconnect().await
             }
@@ -1159,9 +1159,22 @@ mod tests {
         };
         assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
 
-        // A Disconnect here before the tunnel is up ends the phone's request too, until the phone says
-        // that it is over.
+        // A Disconnect with nothing to end leaves the phone's next tap alone.
         // Lifting a leftover firewall block may fail here without admin rights; that is not tested.
+        daemon.handle(Request::Disconnect {}, false).await;
+        assert!(daemon.follows(Some(true)));
+        // One before the tunnel is up ends the phone's request too, until the phone says that it is
+        // over. Whatever listens here never answers, so the session stays at connecting.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connecting = Request::Connect {
+            transport: kite_ipc::Transport::Tcp {
+                addr: silent.local_addr().unwrap().to_string(),
+            },
+            mode: Mode::Proxy,
+            kill_switch: false,
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+        };
+        assert!(daemon.handle(connecting.clone(), false).await.ok);
         daemon.handle(Request::Disconnect {}, false).await;
         assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
         assert!(
@@ -1178,10 +1191,12 @@ mod tests {
         assert!(!daemon.follows(Some(false)));
         assert!(daemon.follows(Some(true)));
         // Or it is unplugged.
+        assert!(daemon.handle(connecting.clone(), false).await.ok);
         daemon.handle(Request::Disconnect {}, false).await;
         assert_eq!(daemon.phone_connect_target(&[]), None);
         assert!(daemon.follows(Some(true)));
         // Or until the user connects on this computer.
+        assert!(daemon.handle(connecting, false).await.ok);
         daemon.handle(Request::Disconnect {}, false).await;
         assert!(daemon.inner().phone_held);
         let tcp = Request::Connect {
