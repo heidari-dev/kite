@@ -137,6 +137,11 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
     let cancel = {
         let (active, done, handle) = (active.clone(), done.clone(), ui.as_weak());
         move || {
+            // Stored already: there is nothing left to cancel, and closing the window must not keep
+            // the connection from starting.
+            if handle.upgrade().is_some_and(|ui| ui.get_pair_paired()) {
+                return;
+            }
             done.borrow_mut().take();
             let sender: Option<oneshot::Sender<()>> = active.borrow_mut().take();
             if let Some(sender) = sender {
@@ -161,8 +166,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
             };
             if let Some(sender) = done.borrow_mut().take() {
                 if sender.send(()).is_ok() {
-                    clear(&ui);
-                    ui.set_pair_elevation_note("Finishing pairing.".into());
+                    ui.set_pair_saving(true);
                 }
             }
         });
@@ -268,6 +272,16 @@ fn finish(
     result: io::Result<bool>,
 ) {
     let canceled = ui.get_pair_canceling();
+    if matches!(result, Ok(true)) && !canceled && !ui.get_pair_paired() {
+        ui.set_pair_paired(true);
+        let (handle, cmds) = (ui.as_weak(), cmds.clone());
+        slint::Timer::single_shot(crate::PAIRED_SHOWN, move || {
+            if let Some(ui) = handle.upgrade() {
+                finish(&ui, &cmds, retry, result);
+            }
+        });
+        return;
+    }
     clear(ui);
     ui.set_pair_elevating(false);
     ui.set_pair_canceling(false);
@@ -319,6 +333,8 @@ fn clear(ui: &AppWindow) {
     ui.set_pair_display_code("".into());
     ui.set_pair_display_fingerprint("".into());
     ui.set_pair_phone_fingerprint("".into());
+    ui.set_pair_saving(false);
+    ui.set_pair_paired(false);
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {

@@ -80,6 +80,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const CLOUD_CYCLE_MS: f32 = 64_000.0;
 const CLOUD_STEP_MS: f32 = 128.0;
 const FAR_CLOUD_CYCLE_MS: f32 = 96_000.0;
+/// How long the Done button says Paired before the next page.
+const PAIRED_SHOWN: Duration = Duration::from_millis(1500);
 const CLOUD_REST: f32 = 0.26;
 
 /// The kite's frames go to the window only while it is open and something moves; at rest and
@@ -1134,11 +1136,33 @@ fn render(ui: &AppWindow, tray: &Tray) {
             ui.set_pair_display_code("".into());
             ui.set_pair_display_fingerprint("".into());
         }
+        // Stored: Done says Paired for a moment, then the next page comes.
         #[cfg(not(windows))]
-        ui.set_pair_phone_fingerprint(match &v.pair {
-            Pair::Confirm { fingerprint, .. } => fingerprint.as_str().into(),
-            _ => "".into(),
-        });
+        let step = {
+            if matches!(v.pair, Pair::Done(_))
+                && !ui.get_pair_paired()
+                && ui.get_pair_phone_fingerprint() != ""
+            {
+                ui.set_pair_paired(true);
+                let handle = (ui.as_weak(), tray.as_weak());
+                Timer::single_shot(PAIRED_SHOWN, move || {
+                    if let (Some(ui), Some(tray)) = (handle.0.upgrade(), handle.1.upgrade()) {
+                        ui.set_pair_phone_fingerprint("".into());
+                        ui.set_pair_paired(false);
+                        render(&ui, &tray);
+                    }
+                });
+            }
+            if ui.get_pair_paired() {
+                3
+            } else {
+                ui.set_pair_phone_fingerprint(match &v.pair {
+                    Pair::Confirm { fingerprint, .. } => fingerprint.as_str().into(),
+                    _ => "".into(),
+                });
+                step
+            }
+        };
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());
