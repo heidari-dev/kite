@@ -718,8 +718,8 @@ done
 if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after the phone's goodbye"; fi
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after the phone's goodbye"
 # With the kill switch only this computer's user lets traffic out again. The relay stays off: it says
-# goodbye to every tunnel.
-/usr/bin/kite connect --tcp "$RELAY3" --tun --kill-switch || unit_fail "kite connect with the kill switch"
+# goodbye to every tunnel, so the command may never see Connected; the state below tells.
+/usr/bin/kite connect --tcp "$RELAY3" --tun --kill-switch > /dev/null 2>&1 || true
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
 phone iptables -Z

@@ -143,6 +143,11 @@ def shows(text):
     return any(t.startswith(text) for _, t, _ in screen())
 
 
+def is_off():
+    # Alone. "Tap the kite to turn it off" and "to disconnect" are other states.
+    return any(t == "Tap the kite" for _, t, _ in screen())
+
+
 def offers_connect():
     return any(t == "Connect" for _, t, _ in screen())
 
@@ -214,7 +219,7 @@ def first_run():
     adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
     adb("shell", "dumpsys", "deviceidle", "whitelist", f"+{PKG}")
     open_app()
-    until("the phone is off", lambda: shows("Tap the kite"))
+    until("the phone is off", is_off)
     tap("kite")
     until("the phone is on", lambda: shows("USB or WiFi?"))
 
@@ -224,9 +229,9 @@ def killed(connect):
     adb("shell", "am", "force-stop", PKG)
     until("a lost link is dialled again", is_state("reconnecting"), 5)
     open_app()
-    until("the phone is off", lambda: shows("Tap the kite"))
+    until("the phone is off", is_off)
     tap("kite")
-    until("on again", lambda: not shows("Tap the kite"))
+    until("on again", lambda: not is_off())
     if not is_state("connected")():
         # Android took longer than the computer waits for a lost link.
         until("the link is back or given up", lambda: status()["state"] in ("connected", "idle"), 15)
@@ -262,7 +267,7 @@ try:
     connect_from_phone()
 
     tap("kite")
-    until("the phone is off", lambda: shows("Tap the kite"), 10)
+    until("the phone is off", is_off, 10)
     until("the computer is told", is_state("idle"), 3)
     stays_idle("turned off on the phone, with auto-connect on")
     tap("kite")
@@ -278,7 +283,7 @@ try:
         connect_from_phone()
         tap("kite")
         until("the computer is told", is_state("idle"), 5)
-        until("the phone is off", lambda: shows("Tap the kite"), 10)
+        until("the phone is off", is_off, 10)
         tap("kite")
 
     # Removed on the computer only: the phone knows it already when they pair again.
@@ -329,7 +334,7 @@ try:
     until("the computer is told", is_state("idle"), 5)
     stays_idle("turned off on the phone, over WiFi")
     tap("kite")
-    until("the phone is on", lambda: not shows("Tap the kite"))
+    until("the phone is on", lambda: not is_off())
     stays_idle("turned on again on the phone, over WiFi")
     connect_over_wifi()
     killed(connect_over_wifi)
