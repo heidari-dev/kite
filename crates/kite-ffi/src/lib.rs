@@ -240,6 +240,7 @@ impl Relay {
     /// Those that come later are served again.
     pub fn leave_wifi(&self) {
         self.shared.wifi_off.send_replace(());
+        self.pairing.forget_nearby();
         self.wait_for(|c| {
             c.tunnels.load(Ordering::Relaxed) <= c.usb_tunnels.load(Ordering::Relaxed)
         });
@@ -353,6 +354,8 @@ impl Shared {
             inner: stream,
             counters: self.counters.clone(),
         };
+        // From before the handshake, so a computer that is still in it hears of the switch too.
+        let mut off = self.wifi_off.subscribe();
         // Unknown computers stop here, unless pairing is open.
         let session = if self.android {
             kite_relay::pair::accept_android(stream, &self.key, &self.pairing).await
@@ -366,7 +369,6 @@ impl Shared {
         let Some(_slot) = self.counters.admit() else {
             return;
         };
-        let mut off = self.wifi_off.subscribe();
         let off = async {
             let _ = off.changed().await;
         };

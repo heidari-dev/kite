@@ -197,6 +197,11 @@ impl Pairing {
             .is_some_and(|until| Instant::now() < until)
     }
 
+    /// One that was there over WiFi cannot reach the phone any more. One on USB is back in seconds.
+    pub fn forget_nearby(&self) {
+        self.lock().paired_seen_until = None;
+    }
+
     /// Whether the paired computer on USB follows a request to connect. Its user can turn that off.
     pub fn takes_requests(&self) -> bool {
         !self.lock().no_requests
@@ -315,6 +320,7 @@ impl Pairing {
         let mut state = self.lock();
         let before = state.peers.len();
         state.peers.retain(|k| k != key);
+        state.paired_seen_until = None;
         let removed = state.peers.len() != before;
         drop(state);
         if removed {
