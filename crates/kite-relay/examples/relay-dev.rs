@@ -7,6 +7,8 @@
 //! 203.0.113.0/24 and UDP come straight back, every DNS query is answered "refused", and other
 //! targets are refused. Of the echoing addresses .201 refuses, .202 never answers, as after the phone's
 //! 10 s, and .203 takes 300 ms.
+//! On Unix SIGUSR1 turns it off the way a phone's user does: every tunnel, also a later one, ends with
+//! a goodbye.
 //! The relay key and the paired computers live only as long as the process: pairing stays open
 //! until the first computer runs `kite pair`, and the code is printed where a phone would show it.
 
@@ -62,6 +64,15 @@ fn main() -> std::io::Result<()> {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         });
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let (mut off, pairing) = (signal(SignalKind::user_defined1())?, pairing.clone());
+            tokio::spawn(async move {
+                off.recv().await;
+                pairing.leave();
+            });
+        }
         loop {
             let (tunnel, peer) = match listener.accept().await {
                 Ok(accepted) => {
@@ -84,7 +95,7 @@ fn main() -> std::io::Result<()> {
                     if echo {
                         return serve_echo(session).await;
                     }
-                    kite_relay::serve(session, cfg).await
+                    pair::serve(session, cfg, &pairing).await
                 };
                 if let Err(e) = served.await {
                     eprintln!("{peer}: {e}");

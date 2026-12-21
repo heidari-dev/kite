@@ -97,6 +97,8 @@ struct State {
     seen_until: Option<Instant>,
     paired_probe: Option<([u8; KEY_LEN], Instant)>,
     connect_request: Option<([u8; KEY_LEN], Instant)>,
+    /// A paired computer looked for this phone, over USB or WiFi.
+    paired_seen_until: Option<Instant>,
     /// The computer of `paired_probe` said it does not follow requests to connect.
     no_requests: bool,
 }
@@ -154,6 +156,7 @@ impl Pairing {
         let seen_until = now + DISCOVERY_LIFETIME;
         state.seen_until = Some(seen_until);
         if state.peers.contains(&key) {
+            state.paired_seen_until = Some(seen_until);
             if !usb {
                 return PROBE_PAIRED;
             }
@@ -185,6 +188,13 @@ impl Pairing {
                 .paired_probe
                 .is_some_and(|(key, until)| now < until && state.peers.contains(&key))
         })
+    }
+
+    /// Whether a paired computer looked for this phone in the last 15 s, whatever the way.
+    pub fn paired_nearby(&self) -> bool {
+        self.lock()
+            .paired_seen_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// Whether the paired computer on USB follows a request to connect. Its user can turn that off.
@@ -669,6 +679,19 @@ pub async fn serve<T>(session: Session<T>, cfg: crate::Config, pairing: &Pairing
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
+    serve_until(session, cfg, pairing, std::future::pending()).await
+}
+
+/// [`serve`], which `leave` ends too, as [`Pairing::leave`] does.
+pub async fn serve_until<T>(
+    session: Session<T>,
+    cfg: crate::Config,
+    pairing: &Pairing,
+    leave: impl std::future::Future<Output = ()>,
+) -> io::Result<()>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
     let Some(key) = session.peer_key() else {
         return Err(denied("session without a peer key"));
     };
@@ -677,6 +700,7 @@ where
         tokio::select! {
             _ = left.wait_for(|left| *left) => {}
             () = pairing.unpaired(&key) => {}
+            () = leave => {}
         }
     };
     let ended = crate::serve_until(session, cfg, leave).await;
@@ -1324,8 +1348,9 @@ mod tests {
         );
         assert_eq!(reply.unwrap(), PhoneAvailability::Paired);
         assert!(accepted.unwrap().is_none());
-        // Seen over WiFi only: the phone has no computer to ask.
+        // Seen over WiFi only: the phone has no computer to ask, but knows one is there.
         assert_eq!(pairing.discovery(), Some(false));
+        assert!(pairing.paired_nearby());
         assert!(!pairing.request_connect());
 
         let (desktop, android) = duplex(4096);

@@ -113,11 +113,12 @@ screens() {
   if [ "$1" = light ]; then
     for n in 1 2 3; do adb shell input keyevent KEYCODE_TAB; shot "$1-5-keyboard-$n"; done
   fi
-  # The arc turns only with animations on. Two looks at it, less than half a turn apart.
+  # The arc turns only with animations on. Two looks at it.
   adb shell settings put global animator_duration_scale 1
   tap action
   sleep 1
-  adb shell "screencap -p /sdcard/a.png; sleep 0.2; screencap -p /sdcard/b.png"
+  # A busy emulator can take the same frame twice, so the second look is taken until it differs.
+  adb shell "screencap -p /sdcard/a.png; for n in 1 2 3 4 5; do sleep 0.2; screencap -p /sdcard/b.png; cmp -s /sdcard/a.png /sdcard/b.png || break; done"
   adb pull /sdcard/a.png "$out/$1-5-turning-a.png" > /dev/null
   adb pull /sdcard/b.png "$out/$1-5-turning-b.png" > /dev/null
   if cmp -s "$out/$1-5-turning-a.png" "$out/$1-5-turning-b.png"; then

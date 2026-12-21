@@ -11,8 +11,10 @@
     <string name="status_error">Kite stopped</string>
     <string name="status_waiting">Waiting for a computer</string>
     <string name="status_ready">Ready to connect</string>
-    <!-- The computer does not take Connect from the phone. -->
+    <!-- Over WiFi the phone has no Connect. -->
     <string name="connect_there">Click Connect on your computer.</string>
+    <!-- Over USB, with the switch of that name off in the settings of the computer's Kite. -->
+    <string name="connect_there_or_allow">Click Connect on your computer. To connect from here, turn on \"Let the phone start the connection\" in Kite\'s Settings there.</string>
     <string name="status_connected">Connected</string>
     <string name="error_plain">Tap the kite to try again.</string>
     <string name="stop_hint">Tap the kite to turn it off</string>

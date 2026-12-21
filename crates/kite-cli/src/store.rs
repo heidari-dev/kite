@@ -174,15 +174,17 @@ impl Store {
         }
     }
 
+    /// On unless the user turned it off. The name differs from rc.2's `phone-connect-disabled`, whose
+    /// switch read like auto-connect and was turned off by mistake: everyone starts with it on.
     pub fn allow_phone_connect(&self) -> bool {
         matches!(
-            open_private(&self.dir.join("phone-connect-disabled")),
+            open_private(&self.dir.join("phone-connect-off")),
             Err(e) if e.kind() == io::ErrorKind::NotFound
         )
     }
 
     pub fn set_allow_phone_connect(&self, on: bool) -> io::Result<()> {
-        let path = self.dir.join("phone-connect-disabled");
+        let path = self.dir.join("phone-connect-off");
         if !on {
             return write_private(&path, b"off\n");
         }
