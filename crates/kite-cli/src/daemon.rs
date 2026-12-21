@@ -594,7 +594,8 @@ impl Daemon {
         let busy = |i: &Inner| i.closing || i.session.as_ref().is_some_and(|a| !a.idle());
         {
             let mut inner = self.inner();
-            let left = |a: &Active| a.shared.take_phone_left();
+            // Not before the tunnel is down: until then it says Connected, which lets go again below.
+            let left = |a: &Active| a.idle() && a.shared.take_phone_left();
             if inner.session.as_ref().is_some_and(left) {
                 inner.auto.held = true;
             }
@@ -1551,6 +1552,23 @@ mod tests {
             assert!(daemon.inner().auto.held);
             stop.unwrap().send(()).unwrap();
             until(State::Idle).await;
+
+            // On the phone, with looks while the tunnel is still coming down.
+            assert!(connect().ok);
+            until(State::Connected).await;
+            let stop = {
+                let mut inner = daemon.inner();
+                let session = inner.session.as_mut().unwrap();
+                session.shared.set_phone_left();
+                session.stop.take()
+            };
+            daemon.auto_connect().await;
+            daemon.auto_connect().await;
+            stop.unwrap().send(()).unwrap();
+            until(State::Idle).await;
+            daemon.inner().auto.held = false;
+            daemon.auto_connect().await;
+            assert!(daemon.inner().auto.held);
 
             // On the phone: no redial, no error, and auto-connect waits for the next plug-in.
             assert!(connect().ok);

@@ -140,6 +140,10 @@ impl Shared {
         self.phones.removals.send_replace(());
     }
 
+    pub fn set_phone_left(&self) {
+        self.left.store(true, Ordering::Relaxed);
+    }
+
     /// Whether the phone's user ended this session, so that nothing starts it again by itself.
     /// True once.
     pub fn take_phone_left(&self) -> bool {
@@ -412,7 +416,7 @@ async fn keep(
         eprintln!("kite: {} link lost: {lost}", stamp());
         // With the kill switch only this computer's user may let traffic past the tunnel.
         if !reconnect && proxy::PhoneLeft::is(&lost) {
-            shared.left.store(true, Ordering::Relaxed);
+            shared.set_phone_left();
             return Ok(());
         }
         let unpaired = lost.kind() == io::ErrorKind::PermissionDenied;
