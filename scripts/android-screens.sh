@@ -116,9 +116,9 @@ screens() {
   if [ "$1" = dark ]; then tap theme_light; else tap theme_dark; fi
   wait_for "Share over WiFi"; settle; shot "$1-8-picked"
   tap back
-  wait_for "Connected"; settle
+  wait_for "Connected"; settle; shot "$1-9-home"
   tap kite
-  wait_for "Off"; settle; shot "$1-9-off"
+  wait_for "Off"; settle; sleep 1; shot "$1-10-off"
   exec 3>&-
   wait "$pid" || true
   rm -f "$fifo"

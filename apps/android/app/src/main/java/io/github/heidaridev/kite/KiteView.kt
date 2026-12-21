@@ -426,6 +426,9 @@ class KiteView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
             width = stageSide
             height = stageSide
         }
+        // This runs inside a layout, which may drop the request the line above makes: the stage would
+        // stay as large as the view, as when home shows for the first time after Settings.
+        post { art.requestLayout() }
         px = stageSide / M.STAGE
         overcast = sky(h, R.color.scene_overcast_top, R.color.scene_overcast_bottom)
         clear = sky(h, R.color.scene_clear_top, R.color.scene_clear_bottom)

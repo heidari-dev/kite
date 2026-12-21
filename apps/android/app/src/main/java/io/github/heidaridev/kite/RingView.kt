@@ -26,8 +26,9 @@ class RingView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         strokeWidth = WIDTH_DP * resources.displayMetrics.density
     }
     private var state = State.OFF
+    private var active = false
 
-    /** Turns the arc while connecting; only then, and only while it is on screen. */
+    /** Turns the arc while connecting; only then, and only while the user can see it. */
     private val turn = ValueAnimator.ofFloat(0f, 360f).apply {
         duration = TURN_MS
         repeatCount = ValueAnimator.INFINITE
@@ -46,6 +47,12 @@ class RingView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         state = next
         syncTurn()
         invalidate()
+    }
+
+    /** Whether the activity is in front; nothing moves behind the lock screen or another app. */
+    fun setActive(on: Boolean) {
+        active = on
+        syncTurn()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -84,7 +91,7 @@ class RingView @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
     }
 
     private fun syncTurn() {
-        if (state == State.CONNECTING && isShown && ValueAnimator.areAnimatorsEnabled()) {
+        if (active && state == State.CONNECTING && isShown && ValueAnimator.areAnimatorsEnabled()) {
             if (!turn.isStarted) turn.start()
         } else {
             turn.cancel()

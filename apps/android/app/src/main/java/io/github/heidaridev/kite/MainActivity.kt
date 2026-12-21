@@ -185,6 +185,7 @@ class MainActivity : Activity() {
             way = Way.entries[it.getInt("way")]
             peersAtStart = it.getInt("peersAtStart")
             chooseByHand = it.getBoolean("chooseByHand")
+            connectUntil = it.getLong("connectUntil")
         }
         showSettings(savedInstanceState?.getBoolean("settings") == true)
         fitToScreen()
@@ -205,13 +206,9 @@ class MainActivity : Activity() {
         background.isChecked = keepsRunning()
         // The switch shows what Android allows; a change asks Android, and the answer shows on return.
         background.setOnCheckedChangeListener { _, on -> if (on != keepsRunning()) batterySettings(on) }
-        findViewById<RadioGroup>(R.id.theme).apply {
-            check(if (Theme.dark(this@MainActivity)) R.id.theme_dark else R.id.theme_light)
-            setOnCheckedChangeListener { _, id ->
-                Theme.pick(this@MainActivity, id == R.id.theme_dark)
-                recreate()
-            }
-        }
+        findViewById<RadioGroup>(R.id.theme).check(if (Theme.dark(this)) R.id.theme_dark else R.id.theme_light)
+        findViewById<View>(R.id.theme_light).setOnClickListener { pickTheme(false) }
+        findViewById<View>(R.id.theme_dark).setOnClickListener { pickTheme(true) }
         kite.setOnClickListener { togglePower() }
         findViewById<View>(R.id.choose_usb).setOnClickListener { choose(Way.USB) }
         findViewById<View>(R.id.choose_wifi).setOnClickListener { choose(Way.WIFI) }
@@ -289,6 +286,12 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Also keeps a pick of what already shows, so the system no longer changes it. */
+    private fun pickTheme(dark: Boolean) {
+        Theme.pick(this, dark)
+        if (Theme.dark(this) != dark) recreate()
+    }
+
     /**
      * A theme switch or a new font or display size would recreate the activity and end a code entry,
      * so the manifest keeps the activity; it rebuilds itself here once no code entry is on screen.
@@ -311,6 +314,8 @@ class MainActivity : Activity() {
         outState.putInt("way", way.ordinal)
         outState.putInt("peersAtStart", peersAtStart)
         outState.putBoolean("chooseByHand", chooseByHand)
+        // Counted from boot; after a restart of the phone nothing is saved here.
+        outState.putLong("connectUntil", connectUntil)
     }
 
     override fun onResume() {
@@ -318,6 +323,7 @@ class MainActivity : Activity() {
         resumed = true
         lastAt = 0L // the time since the last look is not a measuring window
         kite.resume()
+        ring.setActive(true)
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val battery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(power, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -333,6 +339,7 @@ class MainActivity : Activity() {
         resumed = false
         unregisterReceiver(power)
         kite.pause()
+        ring.setActive(false)
         // The relay ends a code entry that is not in front of the user, unless the code already matched.
         RelayService.relay?.setUsbPairingForeground(false)
         val current = attempt
