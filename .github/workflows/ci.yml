@@ -16,7 +16,8 @@ env:
 
 jobs:
   # Pull requests that change only documentation skip the slow build, test and package jobs. Pushes
-  # to main, the weekly run and manual runs always run everything.
+  # to main, the weekly run and manual runs always run everything, except macOS: work on it is
+  # paused and its runners are slow to get, so only the weekly and manual runs use them.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -81,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ needs.changes.outputs.code == 'true' && matrix.os || 'ubuntu-latest' }}
     steps:
       - if: needs.changes.outputs.code == 'true'
@@ -134,10 +135,10 @@ jobs:
       - name: Fuzz the IPC request parser for 10 seconds
         working-directory: crates/kite-ipc
         run: cargo +nightly fuzz run ipc_request -- -max_total_time=10
-      - name: Fuzz the mDNS, ADB packet, usbmuxd reply and IP fragment parsers for 10 seconds
+      - name: Fuzz the mDNS, ADB packet, usbmuxd reply, IP fragment, TCP connect and DNS answer parsers for 10 seconds
         working-directory: crates/kite-link
         run: |
-          for target in mdns_response adb_packet usbmux_plist ip_fragments; do
+          for target in mdns_response adb_packet usbmux_plist ip_fragments tcp_connects dns_answers; do
             cargo +nightly fuzz run "$target" -- -max_total_time=10
           done
 
@@ -185,21 +186,23 @@ jobs:
       - run: cargo build --release --locked -p kite-cli --bin kite --example fake-vpn
       - run: cargo build --release --locked -p kite-relay --example relay-dev
       - run: scripts\fetch-wintun.ps1 target\release
+      - run: scripts\fetch-sing-box.ps1 target\sing-box
       - name: TUN mode smoke test
-        run: scripts\tun-smoke.ps1 target\release\kite.exe target\release\examples\relay-dev.exe -FakeVpn target\release\examples\fake-vpn.exe
+        run: scripts\tun-smoke.ps1 target\release\kite.exe target\release\examples\relay-dev.exe -FakeVpn target\release\examples\fake-vpn.exe -SingBox target\sing-box\sing-box.exe
 
   # The runner has passwordless sudo, so a utun device can be made and the routes and DNS settings
   # can change. The macOS-only code is linted here, since the Linux and Windows jobs do not build it.
   macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: plutil -lint packaging/macos/*.plist
       - run: cargo build --release --locked -p kite-cli
       - run: cargo build --release --locked -p kite-relay --example relay-dev
@@ -210,7 +213,7 @@ jobs:
   # the daemon), used by an administrator, then taken off again with its own uninstall script.
   pkg-macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -248,8 +251,10 @@ jobs:
         run: |
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq kite-cli | ForEach-Object version
           scripts\build-msi.ps1 -Version $version -Bin target\release -Wintun target\wintun -Adb target\adb -Out dist
-      - name: Install, test the service, uninstall
-        run: scripts\msi-test.ps1 (Get-ChildItem dist\*.msi).FullName target\release\examples\relay-dev.exe
+          # The same files as a later version, to test an upgrade.
+          scripts\build-msi.ps1 -Version 99.0.0 -Bin target\release -Wintun target\wintun -Adb target\adb -Out target\newer
+      - name: Install, test the service, upgrade, uninstall
+        run: scripts\msi-test.ps1 (Get-ChildItem dist\*.msi).FullName target\release\examples\relay-dev.exe -Newer (Get-ChildItem target\newer\*.msi).FullName
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kite-windows-installer

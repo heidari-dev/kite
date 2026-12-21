@@ -48,7 +48,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Dialling the phone and its side of the pairing handshake.
 const PAIR_START_TIMEOUT: Duration = Duration::from_secs(25);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Up to 4 s of it goes to finding a phone on WiFi. The desktop app gives up after 7 s.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long a disconnect waits for the tunnel to come down. On Windows taking the DNS rule off
 /// (PowerShell, up to 15 s) comes after the few seconds the tunnel's tasks get to wind down.
 const STOP_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
@@ -209,6 +210,7 @@ fn log(req: &Request) {
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
         Request::Disconnect {} => "disconnect".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
+        Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
@@ -220,7 +222,7 @@ fn log(req: &Request) {
         Request::RemovePeer { .. } => "remove_peer".into(),
         _ => return,
     };
-    eprintln!("kite: {what}");
+    eprintln!("kite: {} {what}", crate::session::stamp());
 }
 
 struct Daemon {
@@ -356,6 +358,18 @@ impl Daemon {
                 }
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::SetEncryptedDns { on } => {
+                let inner = self.inner();
+                match self.store.set_encrypted_dns(on) {
+                    Ok(()) => {
+                        if let Some(session) = &inner.session {
+                            session.shared.dns.set(on);
+                        }
+                        Response::ok()
+                    }
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
             Request::SetAllowPhoneConnect { on } => {
                 let _inner = self.inner();
                 match self.store.set_allow_phone_connect(on) {
@@ -426,6 +440,8 @@ impl Daemon {
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
+                encrypted_dns: self.store.encrypted_dns(),
+                dns_error: None,
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -438,6 +454,8 @@ impl Daemon {
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
+                    encrypted_dns: self.store.encrypted_dns(),
+                    dns_error: a.shared.dns.error(),
                 }
             }
         };
@@ -530,6 +548,7 @@ impl Daemon {
         let shown = params.transport.to_string();
         let tun = params.tun;
         let shared = Arc::new(Shared::default());
+        shared.dns.set(self.store.encrypted_dns());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
         let probe_slot = self.probe_slot.clone();
@@ -750,9 +769,13 @@ impl Daemon {
             slot
         };
         let deadline = Instant::now() + PROBE_TIMEOUT;
-        let adb_key = self.store.adb_key_path();
-        let transport = &transport;
-        let adb_key = &adb_key;
+        // Once for both attempts below: finding a phone on WiFi takes seconds.
+        let resolved =
+            tokio::time::timeout_at(deadline, crate::resolve(&transport, &self.store)).await;
+        let transport = &match resolved.map_err(io::Error::from).and_then(|found| found) {
+            Ok(transport) => transport,
+            Err(e) => return Response::err(e.to_string()),
+        };
         let phones = match self.store.phones() {
             Ok(phones) => phones,
             Err(error) => return Response::err(error.to_string()),
@@ -760,7 +783,8 @@ impl Daemon {
         let phones = phones.as_slice();
         let attempt = |authenticated| async move {
             let mut stream =
-                tokio::time::timeout_at(deadline, crate::dial(transport, false, adb_key)).await??;
+                tokio::time::timeout_at(deadline, crate::dial(transport, false, &self.store))
+                    .await??;
             let reply = if authenticated {
                 let key = self.store.key()?;
                 tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
@@ -827,8 +851,7 @@ impl Daemon {
             let key = self.store.key()?;
             let name =
                 pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
-            let stream =
-                crate::dial(&transport.clone().into(), false, &self.store.adb_key_path()).await?;
+            let stream = crate::dial(&transport.clone().into(), false, &self.store).await?;
             let attempt = if display {
                 pair::start_usb_display(stream, &key).await?
             } else {
@@ -1468,6 +1491,24 @@ mod tests {
         assert!(on().await);
         assert!(ask(&d.socket, &set("false")).await.ok);
         assert!(!on().await && !store.auto_connect());
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn encrypted_dns_is_off_until_turned_on_and_is_kept() {
+        let d = start("dns").await;
+        let on = || async {
+            let status = ask(&d.socket, r#"{"cmd":"status"}"#).await.status.unwrap();
+            status.encrypted_dns
+        };
+        let set = |on: &str| format!(r#"{{"cmd":"set_encrypted_dns","on":{on}}}"#);
+        let store = Store::at(d.dir.join("state")).unwrap();
+        assert!(!on().await && !store.encrypted_dns());
+        assert!(ask(&d.socket, &set("true")).await.ok);
+        assert!(on().await && store.encrypted_dns());
+        assert!(ask(&d.socket, &set("false")).await.ok);
+        assert!(ask(&d.socket, &set("false")).await.ok);
+        assert!(!on().await && !store.encrypted_dns());
         d.end().await;
     }
 

@@ -38,9 +38,25 @@ Kite needs a data connection over USB before it can check whether the phone is r
 - Switch on **Share over WiFi** in the Android app. The iPhone app needs no switch.
 - Both devices must be on the same network. Some routers and most guest or hotel networks stop
   devices from seeing each other. Use the phone's hotspot instead.
-- Type the phone's address in the Kite window (or `kite connect --wifi ADDRESS`). The phone shows
-  it on its screen. A hotspot is usually `192.168.43.1` on Android and `172.20.10.1` on an iPhone.
+- Type the phone's address in the Kite window (or `kite connect --wifi ADDRESS`). The Android app shows
+  it in Settings, under **Share over WiFi**. A hotspot is usually `192.168.43.1` on Android and `172.20.10.1` on an iPhone.
 - "Several phones answered": type the address of the one you want.
+
+**Over WiFi or the hotspot: it stops when the phone's VPN goes on.**
+- From Android 10, a VPN that takes all of the phone's traffic usually makes Android drop everything
+  that comes in from WiFi and the hotspot. No app can lift that, Kite included. Kite on the phone
+  says so when it sees it, and **How to fix** names the setting for common VPN apps.
+- In the VPN app, turn on the setting that allows the local network. It is often called **Allow LAN**,
+  **Local network sharing** or **Bypass LAN**. Turn the VPN off and on again after that.
+  In Clash Meta for Android it is **Bypass Private Network**, in NekoBox **Bypass LAN**, in sing-box
+  **Allow Bypass**. In Hiddify, add `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` to
+  **Excluded ranges** (from version 6.1); its **Bypass LAN** does not help here. "Share on LAN" and "Allow connections
+  from LAN" in such apps do something else.
+- If the VPN app has no such setting, use the cable. USB does not go through this block.
+- On a phone that is already rooted, Kite can take WiFi in with root: the WiFi card says **Needs root**,
+  and Settings has a switch for it. Do not root a phone for this; it makes the phone less safe.
+- If WiFi still does not work after you turned the VPN off, restart the phone. Android 10 sometimes
+  leaves the block in place.
 
 ## Pairing fails
 
@@ -61,7 +77,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## It connects, but my address did not change
 
-- Look under Share: **Proxy only** sends only programs that use Kite's proxy. Choose **Full**.
+- In the Kite window's Settings, look under Mode: **Proxy only** sends only programs that use Kite's
+  proxy. Choose **Full**.
 - Your address is the phone's address. If the phone has no VPN, that is the mobile network's
   address, which is not yours at home. If it does have one, that is the VPN's. Open the VPN app
   on the phone and check that it is on. See [the FAQ](faq.md#why-does-my-vpn-address-show-up).
@@ -70,13 +87,20 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## The connection drops
 
-- Android: the system stopped Kite. Allow it to run without battery limits, and keep the cable in.
+- Android: the system stopped Kite. Turn on **Keep sharing in the background** in its Settings, and
+  keep the cable in.
 - iPhone: Kite left the screen. Open it again.
 - A phone that changes WiFi networks gets a new address. Connect again.
 - Over WiFi, a weak signal on either side shows up as stalls. Try the cable.
 - After the phone drops out, a computer with the kill switch on blocks everything until it is back.
   Press Disconnect to get your normal connection. Without the switch the computer falls back to its
   own connection by itself.
+
+## No site opens with encrypted DNS on
+
+The Kite window says "Encrypted DNS gets no answer", and `kite status` "no server answers". The phone's network or VPN blocks port 853. Turn
+encrypted DNS off in Settings, or turn on the phone's VPN, or use another one. Kite does not switch to plain DNS by
+itself. A wrong clock on the computer has the same effect, since certificates look expired.
 
 ## Names on my home network stopped working
 

@@ -8,12 +8,14 @@
 //! - the tunnel adapter itself, and any other virtual adapter: a second VPN started on top of the
 //!   tunnel hands its packets to its own adapter, and its own connection to its server then goes
 //!   through the tunnel (or is blocked here, if it tries the network card);
+//! - Kite's Ethernet adapter while there is one ([`permit_ethernet`]): it has no wire, and what is
+//!   sent on it enters the tunnel. It is of the type that is blocked, so it is named by its LUID;
 //! - this program's own connection to the relay, by application and address;
 //! - DHCP and, for IPv6, neighbour discovery, so the link to the router or the phone stays up.
 //!
 //! The DNS guard blocks DNS (UDP and TCP port 53) on every adapter but the loopback, the tunnel
-//! adapter, other virtual adapters (a second VPN) and, while it carries the default route, a dial-up
-//! VPN: Windows asks the DNS servers of every adapter, each through its own adapter, so without it
+//! adapter, Kite's Ethernet adapter, other virtual adapters (a second VPN) and, while it carries the
+//! default route, a dial-up VPN: Windows asks the DNS servers of every adapter, each through its own adapter, so without it
 //! a LAN or ISP resolver (a network card's, a PPPoE connection's) would see the names the computer
 //! looks up. Its sublayer has the lowest weight.
 //!
@@ -35,6 +37,7 @@ use std::ffi::c_void;
 use std::io;
 use std::net::IpAddr;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{FWP_E_FILTER_NOT_FOUND, FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
@@ -62,12 +65,23 @@ struct Set {
     base: u128,
     name: &'static str,
     weight: u16,
+    /// The filters that let Kite's Ethernet adapter with this LUID pass.
+    ethernet: fn(u64) -> Vec<Spec>,
 }
 
 const KILL_SWITCH: Set = Set {
     base: 0x6b69_7465_0000_4000_8000_6b69_6c6c_0000,
     name: "Kite kill switch",
     weight: u16::MAX,
+    ethernet: |luid| {
+        [Layer::Connect4, Layer::Connect6, Layer::Recv4, Layer::Recv6]
+            .map(|layer| Spec {
+                layer,
+                permit: true,
+                conds: vec![Cond::Interface(luid)],
+            })
+            .to_vec()
+    },
 };
 
 const DNS_GUARD: Set = Set {
@@ -75,10 +89,29 @@ const DNS_GUARD: Set = Set {
     name: "Kite DNS guard",
     // Last: a program that permits its own DNS with a hard permit is not overridden.
     weight: 1,
+    ethernet: |luid| {
+        [Layer::Connect4, Layer::Connect6]
+            .map(|layer| Spec {
+                layer,
+                permit: true,
+                conds: vec![
+                    Cond::Interface(luid),
+                    Cond::Protocol(UDP),
+                    Cond::Protocol(TCP),
+                    Cond::RemotePort(DNS_PORT),
+                ],
+            })
+            .to_vec()
+    },
 };
 
 /// More than [`specs`] ever returns; removing a set tries this many keys.
 const MAX_FILTERS: u32 = 64;
+/// The filters for the Ethernet adapter are numbered from here, behind all others.
+const ETHERNET_FILTERS: u32 = 56;
+
+/// The LUID of Kite's Ethernet adapter, or 0 while there is none.
+static ETHERNET: AtomicU64 = AtomicU64::new(0);
 
 const TCP: u8 = 6;
 const UDP: u8 = 17;
@@ -287,8 +320,36 @@ impl Set {
                     let key = self.filter_key(i as u32);
                     add_filter(engine, &name, self.sublayer(), key, spec, program.as_ref())?;
                 }
-                Ok(())
+                self.add_ethernet(engine, &name)
             })
+    }
+
+    fn add_ethernet(&self, engine: HANDLE, name: &[u16]) -> io::Result<()> {
+        let luid = ETHERNET.load(Ordering::Relaxed);
+        if luid == 0 {
+            return Ok(());
+        }
+        for (key, spec) in (ETHERNET_FILTERS..).zip((self.ethernet)(luid)) {
+            let key = self.filter_key(key);
+            add_filter(engine, name, self.sublayer(), key, &spec, None)?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the filters for the Ethernet adapter, if the set is up.
+    fn renew_ethernet(&self) -> io::Result<()> {
+        let engine = match Engine::open() {
+            Err(e) if e.raw_os_error().is_some_and(|c| ENGINE_DOWN.contains(&c)) => return Ok(()),
+            engine => engine?,
+        };
+        let renewed = engine.transaction(|engine| {
+            self.delete_filters(engine, ETHERNET_FILTERS)?;
+            self.add_ethernet(engine, &wide(self.name))
+        });
+        match renewed {
+            Err(e) if e.raw_os_error() == Some(FWP_E_SUBLAYER_NOT_FOUND) => Ok(()),
+            r => r,
+        }
     }
 
     /// Removes the set; there is nothing to do when it is not there, or when the filtering engine is
@@ -301,9 +362,9 @@ impl Set {
         }
     }
 
-    /// Deletes the filters and then the sublayer; what is not there is skipped.
-    fn delete_all(&self, engine: HANDLE) -> io::Result<()> {
-        for i in 0..MAX_FILTERS {
+    /// Deletes the filters numbered from `first` on.
+    fn delete_filters(&self, engine: HANDLE, first: u32) -> io::Result<()> {
+        for i in first..MAX_FILTERS {
             let key = self.filter_key(i);
             // SAFETY: a valid engine and key.
             match unsafe { FwpmFilterDeleteByKey0(engine, &key) } {
@@ -312,6 +373,12 @@ impl Set {
                 code => return check(code),
             }
         }
+        Ok(())
+    }
+
+    /// Deletes the filters and then the sublayer; what is not there is skipped.
+    fn delete_all(&self, engine: HANDLE) -> io::Result<()> {
+        self.delete_filters(engine, 0)?;
         // SAFETY: a valid engine and key.
         match unsafe { FwpmSubLayerDeleteByKey0(engine, &self.sublayer()) } {
             code if code == FWP_E_SUBLAYER_NOT_FOUND as u32 => Ok(()),
@@ -374,6 +441,14 @@ impl Drop for Engine {
 /// network for the phone with mDNS.
 pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result<()> {
     KILL_SWITCH.install(&specs(tunnel, relay, discovery))
+}
+
+/// Lets Kite's Ethernet adapter with this LUID pass both sets, now and whenever they are put up
+/// again, or no adapter. A LUID can go to another adapter later, so this has to be taken back before
+/// the adapter goes away; None also takes back what a run that was killed left.
+pub fn permit_ethernet(luid: Option<u64>) -> io::Result<()> {
+    ETHERNET.store(luid.unwrap_or(0), Ordering::Relaxed);
+    KILL_SWITCH.renew_ethernet().and(DNS_GUARD.renew_ethernet())
 }
 
 /// Removes the kill switch of this run or of one that ended.
@@ -682,10 +757,14 @@ mod tests {
     fn the_keys_are_distinct_and_cover_every_filter() {
         let n = specs(7, Some("203.0.113.9".parse().unwrap()), false).len();
         assert!(
-            n <= MAX_FILTERS as usize,
-            "{n} filters, lift tries {MAX_FILTERS}"
+            n <= ETHERNET_FILTERS as usize,
+            "{n} filters reach into those for the Ethernet adapter"
         );
-        assert!(dns_specs(7, Some(9)).len() <= MAX_FILTERS as usize);
+        assert!(dns_specs(7, Some(9)).len() <= ETHERNET_FILTERS as usize);
+        for set in [&KILL_SWITCH, &DNS_GUARD] {
+            let last = ETHERNET_FILTERS as usize + (set.ethernet)(8).len();
+            assert!(last <= MAX_FILTERS as usize, "{last}");
+        }
         let id = |g: GUID| (g.data1, g.data2, g.data3, g.data4);
         let mut keys = Vec::new();
         for set in [&KILL_SWITCH, &DNS_GUARD] {
@@ -710,6 +789,27 @@ mod tests {
             .conds
             .iter()
             .any(|c| matches!(c, Cond::InterfaceType(t) if CARDS.contains(t)))));
+    }
+
+    #[test]
+    fn the_ethernet_adapter_passes_by_its_luid_alone() {
+        let kill_switch = (KILL_SWITCH.ethernet)(8);
+        assert_eq!(kill_switch.len(), 4);
+        for spec in &kill_switch {
+            assert!(spec.permit);
+            assert_eq!(spec.conds, [Cond::Interface(8)]);
+        }
+        let guard = (DNS_GUARD.ethernet)(8);
+        assert_eq!(guard.len(), 2);
+        for spec in &guard {
+            assert!(spec.permit && spec.conds.contains(&Cond::Interface(8)));
+            assert!(spec.conds.contains(&Cond::RemotePort(DNS_PORT)));
+        }
+        // No permit for its type: that is every network card.
+        let all = [specs(7, None, true), dns_specs(7, None), kill_switch, guard].concat();
+        assert!(!all
+            .iter()
+            .any(|s| s.conds.contains(&Cond::InterfaceType(6))));
     }
 
     #[test]

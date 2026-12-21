@@ -44,6 +44,16 @@ where
 {
     let deadline = Instant::now() + cfg.connect_timeout;
     let target = timeout_at(deadline, handshake(&mut client)).await??;
+    if target == Target::Ip(crate::LIMIT_ADDR) {
+        let limit = u16::try_from(cfg.max_streams).unwrap_or(u16::MAX);
+        let answer = SocketAddr::new(crate::LIMIT_ADDR.ip(), limit);
+        timeout(
+            cfg.connect_timeout,
+            reply(&mut client, REP_OK, Some(answer)),
+        )
+        .await??;
+        return Ok(());
+    }
     if target == Target::Ip(udpgw::ADDR) {
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return udpgw::serve(client, cfg).await;
@@ -150,7 +160,11 @@ async fn connect(target: &Target, cfg: &Config) -> io::Result<TcpStream> {
             ))
         };
         match attempt {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                // Small packets go on at once, as the program sent them, not after the answer to the last.
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
             Err(e) => last = Some(e),
         }
     }
@@ -197,6 +211,10 @@ pub(crate) fn put_address(buf: &mut Vec<u8>, addr: SocketAddr) {
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, msg)
 }
+
+/// The idle limit once nothing more is written to this side. A computer that drops a connection it
+/// had already ended tells us no more than that, so a silent target must not hold it for long.
+const HALF_CLOSED_LIMIT: Duration = Duration::from_secs(30);
 
 /// Fails a pending read or write with `TimedOut` once no bytes moved for `limit`.
 struct Idle<S> {
@@ -269,6 +287,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Idle<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this.limit > HALF_CLOSED_LIMIT {
+            this.limit = HALF_CLOSED_LIMIT;
+            this.touch();
+        }
         match Pin::new(&mut this.inner).poll_shutdown(cx) {
             Poll::Ready(r) => Poll::Ready(r),
             Poll::Pending => this.expired(cx),
@@ -360,6 +382,16 @@ mod tests {
         let (mut client, _task) = start(loopback_cfg());
         assert_eq!(request(&mut client, &ip_request(echo)).await, REP_OK);
         assert_echo(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn small_writes_do_not_wait_for_the_target() {
+        let target = Target::Ip(echo_server("127.0.0.1:0").await);
+        assert!(connect(&target, &loopback_cfg())
+            .await
+            .unwrap()
+            .nodelay()
+            .unwrap());
     }
 
     #[tokio::test]
@@ -488,6 +520,18 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::TimedOut);
         let mut buf = [0u8; 1];
         assert_eq!(client.read(&mut buf).await.unwrap(), 0);
+    }
+
+    /// The computer ended its side and the target says nothing: no reason to keep it for minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_half_closed_connection_is_dropped_sooner() {
+        let (_target, outbound) = tokio::io::duplex(64);
+        let mut idle = Idle::new(outbound, Duration::from_secs(300));
+        idle.shutdown().await.unwrap();
+        let start = Instant::now();
+        let e = idle.read(&mut [0; 1]).await.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        assert!((30..40).contains(&start.elapsed().as_secs()));
     }
 
     #[tokio::test]

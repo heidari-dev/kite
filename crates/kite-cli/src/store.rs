@@ -6,6 +6,7 @@ use crate::auto::Last;
 use kite_relay::noise::{StaticKey, KEY_LEN};
 use std::fs;
 use std::io::{self, Read, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 /// Far more than any real list of phones; the file is read whole.
@@ -153,6 +154,26 @@ impl Store {
         }
     }
 
+    /// Whether encrypted DNS is on: the file `encrypted-dns` is there. One that cannot be trusted or
+    /// read counts as on, the stricter way.
+    pub fn encrypted_dns(&self) -> bool {
+        !matches!(
+            open_private(&self.dir.join("encrypted-dns")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        )
+    }
+
+    pub fn set_encrypted_dns(&self, on: bool) -> io::Result<()> {
+        let path = self.dir.join("encrypted-dns");
+        if on {
+            return write_private(&path, b"on\n");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     pub fn allow_phone_connect(&self) -> bool {
         matches!(
             open_private(&self.dir.join("phone-connect-disabled")),
@@ -220,6 +241,23 @@ impl Store {
 
     pub fn save_last_usb(&self, last: &Last) -> io::Result<()> {
         write_private(&self.dir.join("last-usb"), last.encode().as_bytes())
+    }
+
+    /// Where a phone was last reached over WiFi or its hotspot. A file that cannot be read is none.
+    pub fn last_wifi(&self) -> Option<SocketAddr> {
+        let mut text = String::new();
+        open_private(&self.dir.join("last-wifi"))
+            .ok()?
+            .take(MAX_LAST_FILE)
+            .read_to_string(&mut text)
+            .ok()?;
+        let at: SocketAddr = text.trim().parse().ok()?;
+        // The phone listens on private addresses only, see `kite_relay::wifi::shareable`.
+        kite_relay::wifi::shareable(at.ip()).then_some(at)
+    }
+
+    pub fn save_last_wifi(&self, at: SocketAddr) -> io::Result<()> {
+        write_private(&self.dir.join("last-wifi"), format!("{at}\n").as_bytes())
     }
 
     fn save(&self, phones: &[[u8; KEY_LEN]]) -> io::Result<()> {
@@ -292,7 +330,7 @@ fn open_private(path: &Path) -> io::Result<fs::File> {
 /// the old file or the new one.
 // shortcut: two kite processes changing the phone list at once can lose one change; add a lock
 // file if pairing ever runs from more than one process.
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = write_temp(path, data)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
@@ -379,6 +417,20 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn the_last_wifi_address_is_kept_and_a_bad_file_is_none() {
+        let (store, root) = temp_store();
+        assert_eq!(store.last_wifi(), None);
+        let at = "192.168.43.1:47810".parse().unwrap();
+        store.save_last_wifi(at).unwrap();
+        assert_eq!(store.last_wifi(), Some(at));
+        for bad in ["phone.local:47810", "203.0.113.5:47810"] {
+            fs::write(store.dir.join("last-wifi"), bad).unwrap();
+            assert_eq!(store.last_wifi(), None, "{bad}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_open_autoconnect_file_counts_as_off() {
@@ -388,6 +440,11 @@ mod tests {
         let path = store.dir.join("autoconnect");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(!store.auto_connect());
+        // Encrypted DNS the other way: nobody else can turn it off.
+        store.set_encrypted_dns(true).unwrap();
+        let path = store.dir.join("encrypted-dns");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(store.encrypted_dns());
         fs::remove_dir_all(root).unwrap();
     }
 

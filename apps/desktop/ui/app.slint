@@ -715,7 +715,10 @@ export component AppWindow inherits Window {
     max-width: 396px;
     min-height: 524px;
     max-height: 524px;
-    background: Theme.bg;
+    // Flipping this draws the whole window again: the renderer only puts what changed on the screen.
+    // The two colours look the same.
+    in-out property <bool> repaint;
+    background: root.repaint ? Theme.bg.mix(Theme.text, 0.999) : Theme.bg;
 
     property <bool> dark-caption: Theme.dark;
     callback caption-theme-changed();
@@ -745,6 +748,7 @@ export component AppWindow inherits Window {
     in property <bool> kill-switch;
     in property <bool> auto-connect;
     in property <bool> allow-phone-connect;
+    in property <bool> encrypted-dns;
     in property <bool> locked;
     in property <string> link-pill;
     in property <string> summary-name;
@@ -777,6 +781,7 @@ export component AppWindow inherits Window {
     callback set-kill-switch(bool);
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
+    callback set-encrypted-dns(bool);
     callback remove-phone(string);
     callback set-dark(bool);
     callback pair-start();
@@ -794,6 +799,8 @@ export component AppWindow inherits Window {
     property <bool> copied: false;
     property <bool> command-copied: false;
     property <bool> overflow: Theme.text-scale > 1.25;
+    /// Settings was closed, so the keyboard goes back to its button.
+    property <bool> settings-closed;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
@@ -889,6 +896,12 @@ export component AppWindow inherits Window {
                     width: 44px;
                     quiet: true;
                     enabled: root.blocker == "" && !root.pairing;
+                    init => {
+                        if root.settings-closed {
+                            root.settings-closed = false;
+                            self.take-focus();
+                        }
+                    }
                     clicked => { content.content-y = 0px; root.settings-page = true; }
                     revealed(y, h) => { root.reveal(y, h); }
                     // The gear of the Android app (res/drawable/ic_settings.xml), 24 units drawn at
@@ -927,6 +940,7 @@ export component AppWindow inherits Window {
                     text: root.blocker != "" ? "Kite is not available"
                         : root.pair-step == 2 ? "Phone paired"
                         : root.pairing ? "Pair a phone" : root.headline;
+                    accessible-live-region: AccessibleLiveness.polite;
                     color: Theme.text;
                     font-size: 23px * Theme.text-scale;
                     font-weight: 700;
@@ -936,6 +950,7 @@ export component AppWindow inherits Window {
                 if !root.pairing || root.pair-step == 2: Note {
                     text: root.blocker != "" ? root.blocker
                         : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
+                    accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -947,10 +962,12 @@ export component AppWindow inherits Window {
             }
             if !root.settings-page && !root.locked && !root.pairing && root.pair-elevation-note != "": Note {
                 text: root.pair-elevation-note;
+                accessible-live-region: AccessibleLiveness.polite;
                 horizontal-alignment: center;
             }
             if !root.settings-page && !root.locked && root.pair-note != "": Note {
                 text: root.pair-note;
+                accessible-live-region: AccessibleLiveness.polite;
                 horizontal-alignment: center;
             }
             if !root.settings-page && root.pair-pending && root.pair-step == 0: Note {
@@ -967,7 +984,12 @@ export component AppWindow inherits Window {
                     spacing: 6px;
                     alignment: center;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Pairing code " + root.pair-display-code;
+                    // Digit by digit, not as one number.
+                    accessible-label: "Pairing code " + root.pair-digit(root.pair-display-code, 0) + " "
+                        + root.pair-digit(root.pair-display-code, 1) + " " + root.pair-digit(root.pair-display-code, 2) + " "
+                        + root.pair-digit(root.pair-display-code, 3) + " " + root.pair-digit(root.pair-display-code, 4) + " "
+                        + root.pair-digit(root.pair-display-code, 5);
+                    accessible-live-region: AccessibleLiveness.polite;
                     for i in 6: Rectangle {
                         width: 42px;
                         height: 48px;
@@ -995,6 +1017,7 @@ export component AppWindow inherits Window {
                 spacing: 6px;
                 Note {
                     text: "When Kite on your phone says Code accepted, click Done. If it does not, click Cancel.";
+                    accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                 }
                 Note {
@@ -1087,7 +1110,7 @@ export component AppWindow inherits Window {
                     }
                     text: root.primary-label;
                     enabled: root.can-act;
-                    description: root.headline + ". " + root.detail;
+                    description: root.pairing ? "Ends this pairing" : root.headline + ". " + root.detail;
                     clicked => { root.primary-action(); }
                     revealed(y, h) => { root.reveal(y, h); }
                 }
@@ -1110,6 +1133,7 @@ export component AppWindow inherits Window {
                         if root.show-details {
                             root.show-details = false;
                         } else {
+                            root.settings-closed = true;
                             root.settings-page = false;
                         }
                     }
@@ -1227,6 +1251,14 @@ export component AppWindow inherits Window {
                         checked: root.kill-switch;
                         enabled: root.mode == 0 && !root.locked;
                         toggled(on) => { root.set-kill-switch(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
+                        text: "Encrypted DNS";
+                        subtitle: "Encrypt name lookups, through the phone";
+                        checked: root.encrypted-dns;
+                        enabled: root.mode == 0;
+                        toggled(on) => { root.set-encrypted-dns(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {

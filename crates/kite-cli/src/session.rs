@@ -10,13 +10,12 @@
 //! again with backoff until it answers or the user disconnects. Nothing reaches the network
 //! meanwhile, because everything that enters the tunnel ends at a proxy with no tunnel behind it.
 
-use crate::proxy::Bytes;
+use crate::proxy::{Bytes, Dns, Flow, Source};
 use crate::store::Store;
 use crate::{dial, proxy, Transport, Tunnel};
 use kite_ipc::State;
 use kite_relay::noise::{StaticKey, KEY_LEN};
 use kite_relay::pair;
-use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -24,10 +23,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 /// First wait before dialling again after a lost link, doubled up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
+/// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
+/// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// The time for the log (UTC); the Windows service's file has no other.
+pub fn stamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    format!(
+        "{:02}:{:02}:{:02}Z",
+        now / 3600 % 24,
+        now / 60 % 60,
+        now % 60
+    )
+}
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
 pub struct Params {
@@ -44,6 +59,8 @@ pub struct Shared {
     pub active: Arc<AtomicUsize>,
     /// What they carried since the session began.
     pub bytes: Arc<Bytes>,
+    /// Encrypted DNS, which may change while the session runs.
+    pub dns: Arc<Dns>,
     live: Mutex<Live>,
     /// The phones this session may use.
     phones: Phones,
@@ -69,6 +86,7 @@ impl Default for Shared {
         Self {
             active: Arc::new(AtomicUsize::new(0)),
             bytes: Arc::default(),
+            dns: Arc::default(),
             live: Mutex::new(Live {
                 state: State::Connecting,
                 error: None,
@@ -159,8 +177,8 @@ struct Link {
     reached: Mutex<Option<SocketAddr>>,
     tun: bool,
     key: StaticKey,
-    /// Where the ADB key is, for a phone reached directly over USB.
-    adb_key: std::path::PathBuf,
+    /// For the ADB key and the phone's last address.
+    store: Store,
 }
 
 impl Link {
@@ -172,7 +190,7 @@ impl Link {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let stream = dial(&transport, self.tun, &self.adb_key).await?;
+        let stream = dial(&transport, self.tun, &self.store).await?;
         let relay = stream.peer_addr().ok();
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = relay;
         let known = phones.list().clone();
@@ -184,7 +202,7 @@ impl Link {
     /// at another address (a new hotspot subnet, a new DHCP lease), so when the old one fails it is
     /// looked up again, and the kill switch is told to let the new address through.
     async fn redial(&self, phones: &Phones) -> io::Result<(Tunnel, Option<SocketAddr>)> {
-        // Runs only with the kill switch on (`keep` redials only then), which is what `permit` serves.
+        // With the kill switch on, `permit` keeps the way to the phone open; without it there is no block.
         let lost = match self.establish(phones).await {
             Ok(tunnel) => return Ok(tunnel),
             Err(e) => e,
@@ -198,7 +216,7 @@ impl Link {
         if self.permit(old, true).await.is_err() {
             return Err(lost);
         }
-        let found = crate::find_phone(self.mark()).await;
+        let found = crate::find_phone(self.mark(), &self.store).await;
         let new = found.as_ref().ok().copied().or(old);
         // Failing to close the lookup again is not worth losing the new address for.
         let _ = self.permit(new, false).await;
@@ -240,7 +258,9 @@ pub struct Started {
     first: Tunnel,
     /// Where `first` reached the relay, for TUN mode to keep that traffic out of the tunnel.
     relay: Option<SocketAddr>,
-    listener: TcpListener,
+    source: Source,
+    /// TUN mode's way into `source`.
+    flows: Option<mpsc::Sender<Flow>>,
     kill_switch: bool,
 }
 
@@ -264,28 +284,33 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
     // A phone removed while this ran must not come back with the list above.
     let now = store.phones()?;
     shared.phones.list().retain(|k| now.contains(k));
-    // TUN mode feeds tun2proxy through a proxy on a free port.
-    let listen = if p.tun {
-        SocketAddr::from(([127, 0, 0, 1], 0))
+    // TUN mode takes its flows in memory and opens no port.
+    let (source, flows) = if p.tun {
+        let (tx, rx) = mpsc::channel(1);
+        (Source::Flows(rx), Some(tx))
     } else {
-        p.listen
+        (Source::Port(TcpListener::bind(p.listen).await?), None)
     };
-    let listener = TcpListener::bind(listen).await?;
     let link = Link {
         // Once, before the tunnel exists, so the first dial does not wait on a lookup twice.
-        transport: Mutex::new(crate::resolve(&p.transport).await?),
+        transport: Mutex::new(crate::resolve(&p.transport, store).await?),
         lookup: matches!(p.transport, Transport::Wifi(None)),
         reached: Mutex::new(None),
         tun: p.tun,
         key: store.key()?,
-        adb_key: store.adb_key_path(),
+        store: store.clone(),
     };
     let (first, relay) = link.establish(&shared.phones).await?;
+    if let (Transport::Wifi(_), Some(at)) = (&p.transport, relay) {
+        // Only a help for the next lookup; the connection is up without it.
+        let _ = store.save_last_wifi(at);
+    }
     Ok(Started {
         link,
         first,
         relay,
-        listener,
+        source,
+        flows,
         kill_switch: p.kill_switch,
     })
 }
@@ -293,10 +318,9 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
 impl Started {
     /// What is being shared, for the user.
     pub fn mode(&self) -> io::Result<String> {
-        Ok(if self.link.tun {
-            "all traffic through the tunnel".to_string()
-        } else {
-            format!("SOCKS5 proxy on {}", self.listener.local_addr()?)
+        Ok(match &self.source {
+            Source::Port(listener) => format!("SOCKS5 proxy on {}", listener.local_addr()?),
+            Source::Flows(_) => "all traffic through the tunnel".to_string(),
         })
     }
 
@@ -310,21 +334,21 @@ impl Started {
             link,
             first,
             relay,
-            listener,
+            mut source,
+            flows,
             kill_switch,
         } = self;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if link.tun {
-            let addr = listener.local_addr()?;
+        if let Some(flows) = flows {
             return crate::tun::run(
-                addr,
+                crate::flows::connector(flows),
                 relay,
                 kill_switch,
                 |token| {
                     keep(
                         &link,
                         first,
-                        &listener,
+                        &mut source,
                         shared,
                         kill_switch,
                         token.cancelled_owned(),
@@ -334,16 +358,16 @@ impl Started {
             )
             .await;
         }
-        keep(&link, first, &listener, shared, kill_switch, shutdown).await
+        keep(&link, first, &mut source, shared, kill_switch, shutdown).await
     }
 }
 
-/// Serves `listener` through `first`, and with `reconnect` through a new tunnel each time the
+/// Serves `source` through `first`, and with `reconnect` through a new tunnel each time the
 /// link is lost, until `shutdown` completes.
 async fn keep(
     link: &Link,
     first: Tunnel,
-    listener: &TcpListener,
+    source: &mut Source,
     shared: &Shared,
     reconnect: bool,
     shutdown: impl Future<Output = ()>,
@@ -358,9 +382,10 @@ async fn keep(
         };
         let run = proxy::run(
             tunnel,
-            listener,
+            source,
             shared.active.clone(),
             shared.bytes.clone(),
+            shared.dns.clone(),
             shutdown.as_mut(),
         );
         // Dropping `run` closes the tunnel and every stream in it.
@@ -374,20 +399,32 @@ async fn keep(
         let Err(lost) = ended else {
             return Ok(());
         };
-        if !reconnect {
+        eprintln!("kite: {} link lost: {lost}", stamp());
+        let unpaired = lost.kind() == io::ErrorKind::PermissionDenied;
+        if !reconnect && unpaired {
             return Err(lost);
         }
+        let give_up = (!reconnect).then(|| tokio::time::Instant::now() + GRACE);
+        let expired = async {
+            match give_up {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expired);
         shared.set(State::Reconnecting, Some(lost.to_string()));
         let mut delay = MIN_BACKOFF;
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                never = refuse(listener) => match never {},
+                () = &mut expired => return Err(lost),
+                never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                never = refuse(listener) => match never {},
+                () = &mut expired => return Err(lost),
+                never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,
                     Err(e) => shared.set(State::Reconnecting, Some(e.to_string())),
@@ -395,16 +432,7 @@ async fn keep(
             }
             delay = (delay * 2).min(MAX_BACKOFF);
         };
+        eprintln!("kite: {} link back", stamp());
         shared.live().reconnects += 1;
-    }
-}
-
-/// Closes local connections as they come, so programs fail at once while nothing carries them.
-async fn refuse(listener: &TcpListener) -> Infallible {
-    loop {
-        match listener.accept().await {
-            Ok((local, _)) => drop(local),
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
     }
 }

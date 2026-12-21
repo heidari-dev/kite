@@ -3,23 +3,24 @@
 # Usage: docs/docker.md.
 
 # The build stage runs on the build machine and cross-compiles, so an arm64 image needs no emulation.
-FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:e9d95b74296f7126a83ae3d041aeaba1ff4c478f13abc5cc034fcf7c131c3d4a AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
-# kite-cli has no C dependencies, so rust-lld links it against Rust's own musl without a C toolchain.
+# rust-lld links against Rust's own musl. The only C is ring's, which needs a compiler for the target but
+# nothing from its C library.
 # libloading (through tun2proxy) asks for libdl, which musl keeps in libc.a and ships as an empty
 # archive; Rust's copy of musl leaves that archive out, so an empty one stands in.
-# tun2proxy's build script sets GIT_HASH by running git, which this image lacks; outside a git
-# repository git prints nothing, so the empty value is what every other build gets too.
 RUN case "$TARGETARCH" in \
-        amd64) target=x86_64-unknown-linux-musl ;; \
-        arm64) target=aarch64-unknown-linux-musl ;; \
+        amd64) target=x86_64-unknown-linux-musl gcc=x86-64-linux-gnu ;; \
+        arm64) target=aarch64-unknown-linux-musl gcc=aarch64-linux-gnu ;; \
         *) echo "no Rust target for $TARGETARCH" >&2; exit 1 ;; \
     esac \
     && rustup target add "$target" \
+    && apt-get update && apt-get install -y "gcc-$gcc" \
+    && export "CC_$(echo "$target" | tr - _)=$(echo "$gcc" | sed s/x86-64/x86_64/)-gcc" \
     && mkdir /stub && printf '!<arch>\n' >/stub/libdl.a \
-    && GIT_HASH= cargo build --locked --release -p kite-cli --target "$target" \
+    && cargo build --locked --release -p kite-cli --target "$target" \
         --config "target.$target.linker='rust-lld'" \
         --config "target.$target.rustflags=['-L', '/stub']" \
     && install -D -m 0755 "target/$target/release/kite" /out/usr/local/bin/kite \

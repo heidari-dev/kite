@@ -8,9 +8,9 @@ address. Plain USB tethering is forwarded in the kernel and skips the VPN, which
 
 ```
  computer                                                       phone
- apps -> TUN (Linux tun / macOS utun / Wintun)
-      -> local SOCKS5 + UDP gateway on 127.0.0.1
-      -> each local TCP connection = one yamux stream
+ apps -> TUN (Linux tun / macOS utun / Wintun) -> tun2proxy, in memory
+      or the SOCKS5 port on 127.0.0.1 (proxy mode)
+      -> each flow or local connection = one yamux stream
       -> Noise-encrypted session
       -> one byte stream: ADB local socket | usbmux TCP (iPhone) | TCP over WiFi
                                                                 -> Noise -> yamux accept
@@ -27,8 +27,8 @@ address. Plain USB tethering is forwarded in the kernel and skips the VPN, which
 
 ## UDP
 
-tun2proxy's udpgw client does not dial the gateway directly. It opens a TCP connection through the
-same SOCKS5 proxy as everything else and sends a CONNECT for the gateway address it was given. So the
+tun2proxy's udpgw client does not dial the gateway directly. It opens a stream through the same
+SOCKS5 proxy as everything else and sends a CONNECT for the gateway address it was given. So the
 phone needs no second protocol on a yamux stream: its SOCKS5 handler treats a CONNECT to the reserved
 address `192.0.2.1:7300` as "speak udpgw on this stream" and serves it in-process. That address is in
 TEST-NET-1 (RFC 5737) and never routes; 198.18.0.0/15 was avoided because tun2proxy's virtual DNS
@@ -50,13 +50,32 @@ so replies come back as DATA frames with the same CONN_ID. A frame body is at mo
 fits the largest IPv4 datagram (65507 bytes).
 - A proxy-only mode stops at the local SOCKS5 listener and needs no administrator rights.
 
+## A program's connect
+
+tun2proxy's TCP stack completes every handshake at once, before anything was dialled. A program that
+connects to find out whether a server is there, or which of many is the fastest, would hear from Kite
+alone. So the packet layer between the adapter and the stack (`kite-link::connects`) keeps the stack's
+SYN-ACK back until the phone has answered the SOCKS request, which it does after its own connect:
+
+- reached: the SYN-ACK goes out, so the connect takes as long as the phone's;
+- refused, not allowed, or the flow ended for any other reason (the flow limit, a lost link): the
+  program gets a reset;
+- no answer within the phone's 10 s: nothing is sent, and the program times out by its own clock.
+
+Until then a repeated SYN stays the same flow, and the flow counts against the limit. Phones have always
+answered this way, so it works with every version of the app. A VPN or proxy on the phone that
+completes handshakes itself still answers for its servers.
+
 ## TUN mode on Linux
 
 `kite connect --tun` creates the TUN device `kite0` and runs tun2proxy on it as a library. tun2proxy
-turns each TCP connection into a SOCKS5 connection to kite's own proxy on 127.0.0.1, sends DNS over
-TCP, and carries other UDP through the relay's gateway. It drops AAAA answers: its TCP stack accepts
-every handshake before the relay connects, so an IPv6 target the phone cannot reach would look
-connected and then fail instead of falling back to IPv4. Routing follows wg-quick:
+turns each TCP connection into a SOCKS5 stream to kite's own proxy, sends DNS over TCP, and carries
+other UDP through the relay's gateway. The streams are in memory, with no port and no TCP of their
+own on every OS: some VPN clients close the TCP connections of all other programs when they connect,
+the loopback included, and flows over it would be cut too. When such a client closes a program's own
+connection, its flow ends at once, whatever the target does. This takes a small change to tun2proxy,
+whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: many
+phones have no IPv6, and every program would try such a target first and lose time. Routing follows wg-quick:
 
 ```
 pref 32760  ipproto udp dport 53 -> table 5300   every DNS query, even to a LAN resolver
@@ -78,8 +97,7 @@ rules left behind point at an empty table and fall through to the main table, so
 working. kite deletes them at the next start, on a clean exit, and with `kite restore`.
 
 With the kill switch the device and the rules also outlive a lost link, not only a clean exit: the
-proxy listener and tun2proxy keep running, the proxy refuses local connections while no tunnel is
-up, and kite dials the relay again with backoff (1 s up to 15 s). Everything that enters the device
+proxy and tun2proxy keep running, the proxy refuses flows while no tunnel is up, and kite dials the relay again with backoff (1 s up to 15 s). Everything that enters the device
 ends at a proxy with nothing behind it, so nothing leaves. A blackhole default route (metric 1) in
 table 5300 outlives the device and keeps traffic blocked if kite dies, until `kite restore`.
 
@@ -90,6 +108,21 @@ non-root kite needs a polkit rule for the user it runs as. The Linux packages in
 resolved (`set-dns-servers`, `set-domains`, `set-default-route`) and nothing else. polkit cannot
 name the link, so the rule covers any link, and the daemon only touches its own. Without it TUN mode
 stops with an error instead of running with DNS that could leak.
+
+### Encrypted DNS
+
+Off by default (`kite encrypted-dns on`). With it on, every flow to port 53 that comes out of the stack,
+which carries all lookups as DNS over TCP, ends in Kite's proxy instead of at the phone. `kite-link::dot`
+answers it over one DNS over TLS connection that all programs share. That connection is an ordinary stream
+of the tunnel: the phone opens it, so it takes the phone's VPN, and Kite opens no socket for it on the
+computer. A second VPN, its firewall or its kill switch finds nothing more than the link to the phone.
+Stepping aside for a second VPN's DNS works as without it, since it decides where programs send their
+lookups, not what happens to the ones that reach `kite0`.
+
+The next server is tried beside a slow one after 2 s, and at once after a failure. A server that owes an
+answer and says nothing for 5 s is left. Questions still open are asked again on the new connection, and
+one without an answer after 11 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
+that are still open when it is turned on are closed. What does not parse as a lookup is dropped, never passed on.
 
 ## A second VPN on the computer
 
@@ -105,7 +138,7 @@ pin to it:
 |--------|--------------------------|
 | WireGuard for Windows (wireguard-nt) | The routing table, its own adapter left out. Adds the AllowedIPs as routes (`0.0.0.0/0` as one route), interface metric 0. Its kill switch blocks everything outside its adapter, and DNS to any server but its own. |
 | OpenVPN | A host route to its server through the gateway of the route the server is reached by, then `0.0.0.0/1` and `128.0.0.0/1` (or `0.0.0.0/0`) through its adapter. `block-outside-dns` blocks DNS outside its adapter. |
-| sing-box (v2rayN and other v2ray/Xray clients in TUN mode) | The `0.0.0.0/0` route with the lowest metric, but it skips virtual adapters (`IF_TYPE_PROP_VIRTUAL`), and it binds its own sockets to the adapter it found. Kite's Wintun adapter is virtual, so it is never picked: set the outbound interface to `kite0` by hand. |
+| sing-box (v2rayN and other v2ray/Xray clients in TUN mode) | The `0.0.0.0/0` route with the lowest metric, but it skips virtual adapters (`IF_TYPE_PROP_VIRTUAL`), and it binds its own sockets to the adapter it found. Kite's Wintun adapter is virtual, so it never picks that; Kite has an Ethernet adapter for it (see below). Beside a network card with a default route it picks the card: set the outbound interface to `kite0` by hand. |
 | Windows IKEv2, SSTP, L2TP | The routing table; Windows raises the other adapters' metrics while the VPN is up. |
 | System proxy (v2ray/Xray, Psiphon) | No adapter: the proxy's own connections follow the routing table, so they enter Kite like any other. |
 
@@ -135,9 +168,19 @@ whether Kite runs or not.
   away from a second VPN; its kill switch then blocked it.
 - While a second VPN with DNS servers of its own carries the default route, `kite0` offers no DNS
   server, so names go only to that VPN's servers and not around it through the phone. Kite looks
-  every two seconds and gives 1.1.1.1 back when the VPN goes. A dial-up VPN (IKEv2, SSTP, L2TP) is
+  four times a second and gives 1.1.1.1 back when the VPN goes. A dial-up VPN (IKEv2, SSTP, L2TP) is
   a PPP adapter, the same type as PPPoE, so the guard lets its DNS through only while it carries the
   default route.
+- Some clients look for the computer's way out among the default routes and leave out every virtual
+  adapter, so also `kite0`: Proton VPN's current engine, Lantern and what is built on sing-tun
+  (sing-box, v2rayN, Hiddify, mihomo). For them the tunnel has a second adapter of Ethernet type, one of
+  Windows' own loopback adapters (`netloop.inf`), with 198.51.100.1/30 and a default route that loses
+  to `kite0` and every network card. A program that binds to it sends its packets there; the adapter
+  has no wire, and Kite reads them with a raw socket and feeds them to the same stack as `kite0`'s. The
+  answers come out of `kite0`, which for that takes packets for the second address (weak host
+  receive). Kite makes the adapter in the background once the tunnel is up and removes it when the
+  tunnel ends. If that fails, the log says so and everything else works. On a computer that also has a
+  network card with a default route, such a client takes the card.
 - The kill switch also permits virtual adapters (Wintun, WireGuard, TAP-Windows, OpenVPN DCO), so a
   VPN on top of the tunnel works with it on; the VPN's own connection to its server still has to go
   through `kite0` or the relay, since everything else on the network cards stays blocked. Dial-up
@@ -205,7 +248,19 @@ opens it:
 - **WiFi**: a TCP connection to the phone's port 47810, on the phone's WiFi, hotspot or ethernet
   address. It is off until the user turns on "Share over WiFi". `kite connect --wifi` finds the
   phone with one mDNS question (`_kite._tcp`); the answer only gives a port, and the Noise
-  handshake decides whether it is the right phone.
+  handshake decides whether it is the right phone. If nobody answers, it tries the gateways' addresses
+  and the phone's last one (`kite-link::knock`): with a VPN on, older Android routes its unicast
+  mDNS answer into the VPN.
+- **WiFi with a VPN on the phone**: replies are not the problem, Android keeps an accepted connection
+  on the interface it came in on. But from Android 10 (with Linux 4.9 or newer) an eBPF filter drops
+  everything that reaches an app covered by a VPN from any interface but the VPN's and the loopback, if
+  the VPN has the default route and does not call `allowBypass`. The app cannot turn it off. It detects
+  the case (`WifiShare.vpnBlocks`) and says what to switch on. USB arrives on the loopback and passes.
+- **WiFi with a VPN on a rooted phone**: system users are not filtered. If the user agrees, the app runs
+  `kite-gate` with `su` (`RootGate`), straight from the APK through the system's linker. It binds port
+  47810 on the WiFi and hotspot addresses in place of the app, becomes the shell user, and pipes every
+  connection to the abstract socket `kite-gate`, the computer's IPv4 address first, so the caps per
+  address still hold. The relay treats it as WiFi. It ends when the app closes its input or dies.
 - **iPhone over USB** (usbmux): the computer asks usbmuxd, the system service that owns the USB link
   to Apple devices, for a connection to TCP port 47810 of the iPhone, where the app listens on its
   loopback address while it shares (`kite-link::usbmux`). After the reply the socket is the byte
@@ -234,6 +289,7 @@ Where the code comes from, why a man in the middle cannot match it, and the limi
 | `kite-link` | Transports that yield one async byte stream: adb, TCP, and mDNS discovery of the phone |
 | `kite-ipc` | The local protocol between the daemon and its clients: request and response types, strict parser |
 | `kite-cli` | The `kite` binary: daemon, proxy mode, TUN mode, status |
+| `kite-gate` | On a rooted Android phone: takes computers on WiFi in while a VPN blocks the app |
 | `kite-ffi` | Bindings of the relay (UniFFI), which the Android app calls through JNA |
 
 Apps live under `apps/`: a Slint desktop app and a Kotlin Views Android app with a foreground

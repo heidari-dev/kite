@@ -163,6 +163,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="20dp"
+                    android:baselineAligned="false"
                     android:visibility="gone">
 
                     <Button
@@ -443,6 +444,12 @@
                     android:accessibilityLiveRegion="polite"
                     android:textColor="@color/kite_text_secondary"
                     android:textSize="14sp"
+                    android:visibility="gone" />
+
+                <Switch
+                    android:id="@+id/root_gate"
+                    style="@style/KiteToggle"
+                    android:text="@string/root_title"
                     android:visibility="gone" />
 
                 <Switch

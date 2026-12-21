@@ -55,7 +55,9 @@ impl Link {
             Self::UsbOffline => "Unplug the phone and plug it in again.",
             Self::UsbRelay => "Open Kite and start sharing on the phone.",
             Self::WifiAddress => "Use Auto or enter the phone's IP address.",
-            Self::WifiRelay => "Turn on Share over WiFi on the phone.",
+            Self::WifiRelay => {
+                "Turn on Share over WiFi on the phone. If it has a VPN on, allow LAN access in it."
+            }
         }
     }
 }
@@ -158,6 +160,11 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
 /// How long the user is told to look at the phone while connecting goes on.
 pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn Sharing on.";
 
+/// Encrypted DNS is on and no server answers. The connection itself is up.
+const DNS_DOWN: &str =
+    "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
+                        it off in Settings.";
+
 /// What to tell the user about an error text from the daemon or adb: a plain sentence, and the raw
 /// text when that says more than the sentence.
 pub fn explain(raw: &str) -> (String, String) {
@@ -167,6 +174,9 @@ pub fn explain(raw: &str) -> (String, String) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["not paired", "no paired"]) {
         "This computer is not paired with the phone yet."
+    } else if has(&["no phone answered"]) {
+        "The phone was not found on this network. Turn on Share over WiFi on it. If it has a VPN on, \
+         allow LAN access in it, or use USB."
     } else if has(&["not found", "no device", "no phone"]) {
         "The phone was not found. Check the cable and that USB debugging is on."
     } else if has(&["did not answer", "not listening"]) {
@@ -194,7 +204,12 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         label: "Disconnect",
         enabled: true,
     };
+    let dns_error = v.status.as_ref().and_then(|s| s.dns_error.clone());
     match v.state() {
+        Some(State::Connected) if dns_error.is_some() => Card {
+            details: dns_error.unwrap_or_default(),
+            ..busy("Connected", DNS_DOWN)
+        },
         // What runs is what the daemon says, which may have been started from the command line.
         Some(State::Connected) => busy(
             "Connected",
@@ -341,10 +356,25 @@ mod tests {
                 pairing: false,
                 auto_connect: false,
                 allow_phone_connect: true,
+                encrypted_dns: false,
+                dns_error: None,
             }),
             paired: 1,
             ..View::default()
         }
+    }
+
+    #[test]
+    fn a_silent_resolver_is_said_on_the_connected_card() {
+        let mut v = view(Some(State::Connected), None);
+        assert_eq!(card(&v, Mode::Tun, USB).details, "");
+        v.status.as_mut().unwrap().dns_error = Some("timed out".into());
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!((c.headline, c.action), ("Connected", Action::Disconnect));
+        assert_eq!(
+            (c.detail.as_str(), c.details.as_str()),
+            (DNS_DOWN, "timed out")
+        );
     }
 
     #[test]

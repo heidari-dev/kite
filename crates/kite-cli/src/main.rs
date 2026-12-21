@@ -60,8 +60,11 @@ const USAGE: &str = "usage:
       Connect by itself when a phone is plugged in by USB, repeating the last USB
       connection (mode, kill switch, phone). Off until turned on. Without an argument,
       show the setting.
+  kite encrypted-dns [on|off]
+      With --tun, look names up in DNS over TLS, through the phone like everything else. Off until
+      turned on; a change applies at once. Without an argument, show the setting.
   kite status
-      Show the running tunnel, and whether auto-connect is on.
+      Show the running tunnel, and whether auto-connect and encrypted DNS are on.
   kite restore
       Remove routes, rules and DNS settings left behind by a TUN mode run that was killed.
   kite allow USER
@@ -152,6 +155,7 @@ fn run(args: &[String], socket: &Path, foreground: bool) -> io::Result<()> {
         }
         Some("disconnect" | "devices") => daemon_only(args, socket),
         Some("auto-connect") => auto_connect(&args[1..], socket),
+        Some("encrypted-dns") => encrypted_dns(&args[1..], socket),
         Some("status") => block_on(status(socket), false),
         Some("restore") => block_on(restore(), false),
         Some("allow") => allow(&args[1..]),
@@ -291,21 +295,39 @@ fn daemon_only(args: &[String], socket: &Path) -> io::Result<()> {
 /// `auto-connect [on|off]`, which the daemon keeps.
 #[cfg(any(unix, windows))]
 fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
-    let on = match args {
-        [] => None,
-        [a] if a == "on" => Some(true),
-        [a] if a == "off" => Some(false),
-        _ => return Err(usage("auto-connect takes on or off")),
-    };
-    block_on(client::auto_connect(socket, on), false)
+    block_on(
+        client::auto_connect(socket, on_off("auto-connect", args)?),
+        false,
+    )
+}
+
+/// `encrypted-dns [on|off]`, which the daemon keeps.
+#[cfg(any(unix, windows))]
+fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
+    block_on(
+        client::encrypted_dns(socket, on_off("encrypted-dns", args)?),
+        false,
+    )
+}
+
+#[cfg(any(unix, windows))]
+fn on_off(command: &str, args: &[String]) -> io::Result<Option<bool>> {
+    match args {
+        [] => Ok(None),
+        [a] if a == "on" => Ok(Some(true)),
+        [a] if a == "off" => Ok(Some(false)),
+        _ => Err(usage(format!("{command} takes on or off"))),
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn auto_connect(_: &[String], _: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the daemon is only available on Linux and Windows",
-    ))
+fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -372,10 +394,10 @@ impl std::fmt::Display for Transport {
 /// An address that dials: a `Wifi` transport becomes the phone's `HOST:PORT`, found with mDNS if
 /// none was given. A name is looked up and an mDNS question is asked once, here, so a link that is
 /// down later (with the kill switch) never waits on either.
-async fn resolve(t: &Transport) -> io::Result<Transport> {
+async fn resolve(t: &Transport, store: &store::Store) -> io::Result<Transport> {
     Ok(match t {
         Transport::Wifi(Some(addr)) => Transport::Tcp(with_default_port(addr)),
-        Transport::Wifi(None) => Transport::Tcp(find_phone(None).await?.to_string()),
+        Transport::Wifi(None) => Transport::Tcp(find_phone(None, store).await?.to_string()),
         t => t.clone(),
     })
 }
@@ -393,8 +415,19 @@ fn with_default_port(addr: &str) -> String {
     }
 }
 
-async fn find_phone(mark: Option<u32>) -> io::Result<SocketAddr> {
-    let found = kite_link::mdns::discover(mark).await?;
+/// The phone on this network: whoever answers mDNS, or else whoever listens on the gateway's address
+/// or the phone's last one.
+async fn find_phone(mark: Option<u32>, store: &store::Store) -> io::Result<SocketAddr> {
+    let mut found = kite_link::mdns::discover(mark).await?;
+    if found.is_empty() {
+        let mut candidates: Vec<SocketAddr> = kite_link::knock::gateways()
+            .into_iter()
+            .map(|ip| (ip, kite_relay::wifi::PORT).into())
+            .collect();
+        // Asked once each: on the phone's hotspot both are the same, and it serves few strangers at once.
+        candidates.extend(store.last_wifi().filter(|at| !candidates.contains(at)));
+        found = kite_link::knock::knock(&candidates, mark).await;
+    }
     let list = || {
         found
             .iter()
@@ -407,6 +440,7 @@ async fn find_phone(mark: Option<u32>) -> io::Result<SocketAddr> {
         [] => Err(io::Error::new(
             io::ErrorKind::NotFound,
             "no phone answered on this network: is Share over WiFi on, and are both on the same WiFi? \
+             If the phone has a VPN on, allow local network (LAN) access in it, or use USB. \
              Or give the phone's address: --wifi ADDRESS",
         )),
         _ => Err(io::Error::other(format!(
@@ -510,6 +544,7 @@ fn parse_connect(args: &[String]) -> io::Result<Connect> {
 async fn connect(c: Connect) -> io::Result<()> {
     let store = store::Store::open()?;
     let shared = session::Shared::default();
+    shared.dns.set(store.encrypted_dns());
     let relay = c.transport.to_string();
     let params = session::Params {
         transport: c.transport,
@@ -537,8 +572,12 @@ async fn connect(c: Connect) -> io::Result<()> {
 }
 
 /// Connects to the relay. Over TCP, keepalive notices a peer that vanished without closing.
-async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<kite_link::Stream> {
-    let s = match &resolve(transport).await? {
+async fn dial(
+    transport: &Transport,
+    tun: bool,
+    store: &store::Store,
+) -> io::Result<kite_link::Stream> {
+    let s = match &resolve(transport, store).await? {
         Transport::Wifi(_) => return Err(io::Error::other("the WiFi address was not resolved")),
         Transport::Tcp(relay) => {
             let s = dial_tcp(relay, tun).await?;
@@ -551,7 +590,12 @@ async fn dial(transport: &Transport, tun: bool, adb_key: &Path) -> io::Result<ki
         // Over USB the stream is either in memory (direct USB / usbmuxd bridge) or on loopback
         // when talking to an external adb server, so no routing mark or TCP keepalive is needed.
         Transport::Usb(serial) => {
-            kite_link::open(serial.as_deref(), kite_relay::wifi::PORT, adb_key).await?
+            kite_link::open(
+                serial.as_deref(),
+                kite_relay::wifi::PORT,
+                &store.adb_key_path(),
+            )
+            .await?
         }
     };
     s.set_nodelay(true)?;
@@ -565,7 +609,7 @@ type Tunnel = kite_relay::noise::Session<kite_link::Stream>;
 async fn pair(transport: Transport) -> io::Result<()> {
     let store = store::Store::open()?;
     let key = store.key()?;
-    let attempt = pair::start(dial(&transport, false, &store.adb_key_path()).await?, &key).await?;
+    let attempt = pair::start(dial(&transport, false, &store).await?, &key).await?;
     let name = pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
     println!("This computer is {name}.");
     println!("Allow it on the phone, then type the 6-digit code the phone shows and press Enter:");

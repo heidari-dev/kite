@@ -10,6 +10,11 @@ main=apps/android/app/src/main
 # more per CPU second there, for about 95 KB more library. The desktop keeps the size profile.
 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 -o "$main/jniLibs" \
   build --release -p kite-ffi --lib
+# kite-gate is a program, but Android only installs lib*.so files; RootGate.kt runs it from the APK.
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release -p kite-gate
+for abi in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi x86_64:x86_64-linux-android; do
+  cp "target/${abi#*:}/release/kite-gate" "$main/jniLibs/${abi%%:*}/libkite_gate.so"
+done
 # The release libraries are stripped, which removes the metadata uniffi reads, so the bindings come
 # from a debug build for this machine. The interface is the same on every target.
 cargo build -q -p kite-ffi --lib

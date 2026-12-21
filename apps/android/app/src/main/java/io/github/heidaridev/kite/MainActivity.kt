@@ -30,6 +30,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
@@ -82,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var feedback: TextView
     private lateinit var need: TextView
     private lateinit var wifi: Switch
+    private lateinit var root: Switch
     private lateinit var background: Switch
     private lateinit var computers: LinearLayout
     private var listed: List<ByteArray> = emptyList()
@@ -106,6 +108,10 @@ class MainActivity : Activity() {
     private var actionId = 0
     private var usbPlugged = false
     private var needOpensDeveloperOptions = false
+    private var needOpensVpnHelp = false
+
+    /** When step 2 last asked whether a VPN blocks WiFi. */
+    private var vpnAskedAt = 0L
     private var secureClearing = false
     /** The configuration the views were built with; see [onConfigurationChanged]. */
     private lateinit var built: Configuration
@@ -161,6 +167,7 @@ class MainActivity : Activity() {
         feedback = findViewById(R.id.pairing_feedback)
         need = findViewById(R.id.need)
         wifi = findViewById(R.id.wifi)
+        root = findViewById(R.id.root_gate)
         background = findViewById(R.id.background)
         computers = findViewById(R.id.computers)
         savedInstanceState?.let {
@@ -179,13 +186,26 @@ class MainActivity : Activity() {
             RelayService.syncWifi(this)
             show()
         }
+        root.isChecked = WifiShare.rootEnabled(this)
+        root.setOnCheckedChangeListener { _, on ->
+            if (on == WifiShare.rootEnabled(this)) return@setOnCheckedChangeListener
+            WifiShare.setRootEnabled(this, on)
+            RelayService.syncWifi(this)
+            show()
+        }
         background.isChecked = keepsRunning()
         // The switch shows what Android allows; a change asks Android, and the answer shows on return.
         background.setOnCheckedChangeListener { _, on -> if (on != keepsRunning()) batterySettings(on) }
         kite.setOnClickListener { togglePower() }
         findViewById<View>(R.id.choose_usb).setOnClickListener { choose(Way.USB) }
         findViewById<View>(R.id.choose_wifi).setOnClickListener { choose(Way.WIFI) }
-        need.setOnClickListener { if (needOpensDeveloperOptions) openDeveloperOptions() }
+        need.setOnClickListener {
+            if (needOpensDeveloperOptions) openDeveloperOptions() else if (needOpensVpnHelp) showVpnHelp()
+        }
+        findViewById<View>(R.id.wifi_line).apply {
+            setOnClickListener { showVpnHelp() }
+            isClickable = false
+        }
         action.setOnClickListener { runAction() }
         input.onComplete = ::submitCode
         findViewById<View>(R.id.open_settings).setOnClickListener {
@@ -409,7 +429,9 @@ class MainActivity : Activity() {
         way = chosen
         step = 3
         if (chosen == Way.WIFI) {
-            if (!wifi.isChecked) wifi.isChecked = true
+            // The card said "Needs root": su asks now.
+            if (WifiShare.blockedByVpn && WifiShare.rootCanHelp) WifiShare.setRootEnabled(this, true)
+            if (!wifi.isChecked) wifi.isChecked = true else RelayService.syncWifi(this)
             addUntil = SystemClock.elapsedRealtime() + PAIRING_OPEN_MS
             openedOn = null
         }
@@ -494,6 +516,8 @@ class MainActivity : Activity() {
         val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
         val noWifi = wifi.isChecked && serving && WifiShare.synced && wifiError == null && WifiShare.listening.isEmpty()
+        val blocked = serving && WifiShare.blockedByVpn
+        val vpnBlocks = blocked && wifi.isChecked && WifiShare.listening.isNotEmpty()
 
         // Which step: the first run until a computer is paired, or "Add another computer".
         if (step == 0 && (relay != null || RelayService.loaded) && peers.isEmpty()) {
@@ -608,12 +632,21 @@ class MainActivity : Activity() {
                 error != null -> getString(R.string.error_plain)
                 step == 1 || stopping || !serving -> ""
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
+                vpnBlocks -> getString(R.string.wifi_blocked)
                 notice != 0 -> getString(notice)
                 relay != null -> getString(R.string.status_waiting)
                 else -> ""
             },
         )
         findViewById<View>(R.id.choices).visibility = if (step == 2) View.VISIBLE else View.GONE
+        if (step == 2) {
+            // With the switch off nothing else looks at the networks.
+            if (now - vpnAskedAt >= VPN_LOOK_MS) {
+                vpnAskedAt = now
+                RelayService.syncWifi(this)
+            }
+            noteOnWifi(if (!blocked) 0 else if (WifiShare.rootCanHelp) R.string.needs_root else R.string.blocked_by_vpn)
+        }
         input.visibility = if (pairing && code == null && !accepted) View.VISIBLE else View.GONE
         // After a code entry ended, its last word stays under the empty boxes until a new one starts.
         if (pairing && attempt == null) {
@@ -623,15 +656,19 @@ class MainActivity : Activity() {
 
         // At most one line, for something the chosen way still lacks.
         needOpensDeveloperOptions = !adb && (step == 2 || (pairing && way == Way.USB && attempt == null))
+        needOpensVpnHelp = !needOpensDeveloperOptions && if (step == 2) blocked else vpnBlocks && tunnels == 0 &&
+            (step == 0 && error == null || pairing && way == Way.WIFI)
         label(
             R.id.need,
             when {
                 needOpensDeveloperOptions -> getString(R.string.need_usb_debugging)
                 pairing && way == Way.WIFI && noWifi -> getString(R.string.need_wifi)
+                needOpensVpnHelp && pairing -> getString(R.string.wifi_blocked_fix)
+                needOpensVpnHelp -> getString(R.string.how_to_fix)
                 else -> ""
             },
         )
-        need.isClickable = needOpensDeveloperOptions
+        need.isClickable = needOpensDeveloperOptions || needOpensVpnHelp
 
         // The words of a failure are for a bug report: one plain sentence first, the rest on request.
         val diagnostics = error ?: wifiError
@@ -666,9 +703,21 @@ class MainActivity : Activity() {
                 when {
                     wifiError != null -> getString(R.string.wifi_error)
                     noWifi -> getString(R.string.need_wifi)
+                    vpnBlocks -> getString(R.string.wifi_blocked_fix)
+                    wifi.isChecked && serving && WifiShare.synced ->
+                        getString(R.string.wifi_address, WifiShare.listening.joinToString { it.substringBeforeLast(':') })
                     else -> ""
                 },
             )
+            findViewById<TextView>(R.id.wifi_line).takeIf { it.isClickable != vpnBlocks }?.apply {
+                isClickable = vpnBlocks
+                setTextColor(getColor(if (vpnBlocks) R.color.kite_button else R.color.kite_text_secondary))
+                minHeight = if (vpnBlocks) dp(48) else 0
+            }
+            val rooted = WifiShare.rootEnabled(this)
+            root.visibility = if (RootGate.available || rooted) View.VISIBLE else View.GONE
+            // Switched off again when su refuses.
+            if (root.isChecked != rooted) root.isChecked = rooted
             val keeps = keepsRunning()
             if (background.isChecked != keeps) background.isChecked = keeps
         }
@@ -932,6 +981,42 @@ class MainActivity : Activity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
     }
 
+    /** A faint line under "WiFi" on its card, or none for 0. The card keeps its height: the line takes padding. */
+    private fun noteOnWifi(note: Int) {
+        val card = findViewById<Button>(R.id.choose_wifi)
+        if ((card.tag ?: 0) == note) return
+        card.tag = note
+        val name = getString(R.string.wifi)
+        card.text = if (note == 0) name else SpannableString("$name\n${getString(note)}").apply {
+            setSpan(AbsoluteSizeSpan(12, true), name.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setSpan(TypefaceSpan(Typeface.DEFAULT), name.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            setSpan(ForegroundColorSpan(getColor(R.color.kite_text_secondary)), name.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        card.setPadding(card.paddingLeft, dp(if (note == 0) 24 else 14), card.paddingRight, dp(if (note == 0) 20 else 10))
+        card.compoundDrawableTintList = getColorStateList(if (note == 0) R.color.kite_text else R.color.kite_line)
+    }
+
+    /** What to switch on in the VPN app, by name for the ones that are installed and have such a setting. */
+    private fun showVpnHelp() {
+        val known = VPN_LAN_SETTINGS.mapNotNull { (id, setting) ->
+            try {
+                "${packageManager.getApplicationLabel(packageManager.getApplicationInfo(id, 0))}: $setting"
+            } catch (e: PackageManager.NameNotFoundException) {
+                null
+            }
+        }
+        val steps = getString(R.string.vpn_help)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vpn_help_title)
+            .setMessage(if (known.isEmpty()) steps else "$steps\n\n${known.joinToString("\n")}")
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
     private fun label(id: Int, value: CharSequence) = findViewById<TextView>(id).update(value)
 
     private fun keepsRunning() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
@@ -1086,5 +1171,20 @@ class MainActivity : Activity() {
         const val SCREEN_MS = 200L
         const val SCREEN_SHIFT_DP = 16
         const val SEMI_BOLD = 600
+        const val VPN_LOOK_MS = 4000L
+
+        /** What the setting that lets the local network through is called, for the packages in the manifest's queries. */
+        val VPN_LAN_SETTINGS = listOf(
+            "com.windscribe.vpn" to "Allow LAN traffic",
+            "net.mullvad.mullvadvpn" to "Local network sharing",
+            "ch.protonvpn.android" to "LAN connections (paid plans)",
+            "com.nordvpn.android" to "Local network discovery",
+            "com.surfshark.vpnclient.android" to "Discover on LAN",
+            "com.v2ray.ang" to "Bypass LAN in VPN mode",
+            "com.github.metacubex.clash.meta" to "Bypass Private Network",
+            "moe.nb4a" to "Bypass LAN",
+            "io.nekohasekai.sfa" to "Allow Bypass",
+            "app.hiddify.com" to "in Excluded ranges (from version 6.1), add 192.168.0.0/16, 10.0.0.0/8 and 172.16.0.0/12",
+        )
     }
 }

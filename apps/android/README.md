@@ -74,7 +74,8 @@ computer's fingerprint, then shows a code to type on the computer.
 
 Share over WiFi (Settings, off by default) also makes the relay listen on TCP port 47810 of the
 phone's WiFi, hotspot and ethernet addresses, and announce `_kite._tcp` while it does. It never
-listens on mobile data or a VPN interface. Computers
+listens on mobile data or a VPN interface. On a rooted phone, **Use root when a VPN blocks WiFi** lets
+`crates/kite-gate` listen there instead while Android keeps the app out. Computers
 still need to be paired, and a stranger on the network is dropped after the handshake unless
 pairing is open.
 

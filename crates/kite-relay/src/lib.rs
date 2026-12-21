@@ -4,12 +4,14 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::JoinSet;
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 // Entry points for the cargo-fuzz targets. Compiled only when fuzzing, never in a release build.
 #[cfg(any(test, fuzzing))]
@@ -21,10 +23,14 @@ pub mod socks5;
 pub mod udpgw;
 pub mod wifi;
 
-/// Most concurrent streams (TCP connections plus UDP gateways) per tunnel. Yamux closes the
-/// whole tunnel when the peer opens more, so the desktop side must stay below this. Each stream
-/// may buffer up to 256 KiB, so a tunnel holds at most 64 MiB in flight.
-pub const MAX_STREAMS: usize = 256;
+/// Most concurrent streams (TCP connections plus UDP gateways) per tunnel; one more is reset. A busy
+/// computer needs several hundred. Each stream may buffer up to 256 KiB, but only while its target
+/// takes no data, so a paired computer can make the phone hold at most 256 MiB.
+pub const MAX_STREAMS: usize = 1024;
+
+/// SOCKS5 CONNECT target that answers with the stream limit, as the port of the bound address. Phones
+/// from before it refuse the address like any other that does not route.
+pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7301);
 
 /// Serves one tunnel: a yamux server on `tunnel` where every inbound stream is a SOCKS5 session.
 /// Returns when the tunnel closes, fails or carries no session for the idle timeout; its sessions
@@ -34,10 +40,13 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let mut mux = yamux::Config::default();
-    mux.set_max_num_streams(MAX_STREAMS);
+    // Yamux closes the whole tunnel past its own limit. The computer cannot know how many of the
+    // streams it dropped are still open here, so that limit leaves room to refuse just the new one.
+    let mux_streams = 2 * cfg.max_streams;
+    mux.set_max_num_streams(mux_streams);
     // Streams start at yamux's fixed 256 KiB window. Capping the tunnel at exactly that per
     // stream leaves no budget for auto-tuning, so windows never grow.
-    mux.set_max_connection_receive_window(Some(MAX_STREAMS * yamux::DEFAULT_CREDIT as usize));
+    mux.set_max_connection_receive_window(Some(mux_streams * yamux::DEFAULT_CREDIT as usize));
     let mut conn = yamux::Connection::new(tunnel.compat(), mux, yamux::Mode::Server);
     let cfg = Arc::new(cfg);
     let mut sessions = JoinSet::new();
@@ -45,9 +54,17 @@ where
         tokio::select! {
             next = poll_fn(|cx| conn.poll_next_inbound(cx)) => match next {
                 Some(Ok(stream)) => {
+                    while sessions.try_join_next().is_some() {}
+                    if sessions.len() >= cfg.max_streams {
+                        continue; // Dropping a stream resets it.
+                    }
                     let cfg = cfg.clone();
+                    let stream = Client {
+                        inner: stream.compat(),
+                        ended: false,
+                    };
                     sessions.spawn(async move {
-                        let _ = socks5::serve(stream.compat(), &cfg).await;
+                        let _ = socks5::serve(stream, &cfg).await;
                     });
                 }
                 Some(Err(e)) => return Err(io::Error::other(e)),
@@ -59,6 +76,49 @@ where
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "idle tunnel"));
             }
         }
+    }
+}
+
+/// A stream from the computer. Yamux reads a reset like an orderly end; a session would then wait for
+/// a silent target until its idle timeout and hold a stream nobody is at the other end of.
+struct Client {
+    inner: Compat<yamux::Stream>,
+    /// This side sent its end of stream, so the stream may close in order.
+    ended: bool,
+}
+
+impl AsyncRead for Client {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        let end = buf.filled().len() == before && buf.remaining() > 0;
+        if end && !self.ended && self.inner.get_ref().is_closed() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Client {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.ended = true;
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -75,6 +135,8 @@ pub struct Config {
     /// tests that run the relay on the computer under test, where its own connections would
     /// otherwise enter that computer's tunnel and loop back to it.
     pub refuse_external: bool,
+    /// Most concurrent streams per tunnel, see [`MAX_STREAMS`].
+    pub max_streams: usize,
 }
 
 impl Default for Config {
@@ -84,6 +146,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(300),
             allow_loopback: false,
             refuse_external: false,
+            max_streams: MAX_STREAMS,
         }
     }
 }

@@ -41,5 +41,7 @@ tun = { version = "0.8.14", features = ["async", "verify_binary_signature"] }
 kite-win = { path = "../kite-win" }
 
 [dev-dependencies]
+# Already in the tree; builds the packets for the TUN tests.
+etherparse = "0.21"
 kite-relay = { path = "../kite-relay" }
 tokio = { version = "1.53", features = ["test-util"] }

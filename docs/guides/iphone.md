@@ -55,9 +55,11 @@ leave Kite and starts again when you return. The screen stays on while sharing.
 2. On the computer, in the same way for both transports, with `--usb` for the cable or `--wifi` for
    WiFi:
    - **Linux:** in a terminal, run `sudo kite pair --usb` (or `--wifi`).
-   - **Windows:** open Kite, choose USB or WiFi under Phone, click **Pair this phone** and say yes to
+   - **Windows:** open Kite, choose USB or WiFi under Transport in Settings (the gear), go
+     back, click **Pair this phone** and say yes to
      the permission question.
-   - **Mac:** open Kite, choose USB or WiFi under Phone and click **Pair this phone**.
+   - **Mac:** open Kite, choose USB or WiFi under Transport in Settings (the gear), go back and
+     click **Pair this phone**.
 3. The computer shows a short fingerprint, like `3F2A 91C0 77D4 0B1E`. The iPhone asks "Allow this
    computer?" with a fingerprint. If it is the same, tap **Allow**. If not, tap Don't allow:
    something else reached the iPhone first.
@@ -68,10 +70,10 @@ the pairing window open, so pair on a network you trust or use the cable.
 
 ## 6. Connect
 
-In the Kite window choose **USB** (or **WiFi**) under Phone, leave Share on **Full**, and press
-**Connect**. From a terminal, `kite connect --usb --tun` (or `kite connect --wifi --tun`). With the
-cable plugged in, `--usb` picks the iPhone by itself. If several phones are connected, `kite devices`
-lists them and `--serial` chooses one.
+Press **Connect** in the Kite window. USB or WiFi is under Transport in its Settings (the gear); leave
+Mode on **Full**. From a terminal, `kite connect --usb --tun` (or `kite connect --wifi --tun`). With
+the cable plugged in, `--usb` picks the iPhone by itself. If several phones are connected, `kite
+devices` lists them and `--serial` chooses one.
 
 Over WiFi, leave the address empty and Kite finds the iPhone itself. If it cannot, type the address
 the iPhone shows. On a Personal Hotspot it is usually `172.20.10.1`.

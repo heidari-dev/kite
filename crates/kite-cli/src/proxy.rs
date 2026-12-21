@@ -1,36 +1,93 @@
-//! Proxy mode: one yamux tunnel to the relay and a local listener whose every connection becomes a
-//! new stream. The relay speaks SOCKS5 on each stream, so this side never parses it.
+//! One yamux tunnel to the relay, in which every local connection becomes a new stream. In proxy mode
+//! they come to a local port; in TUN mode tun2proxy hands them over in memory. The relay speaks
+//! SOCKS5 on each stream, so this side never parses it.
 
+use kite_link::dot::{self, Question};
+use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
-/// Most concurrent streams. The relay closes the whole tunnel past 256 and may keep a stream for
-/// up to its connect timeout after this side dropped it, hence the headroom.
-pub const MAX_STREAMS: usize = 224;
+/// Most concurrent streams, with a phone that takes as many. The relay may keep a stream for a moment
+/// after this side dropped it, hence the headroom.
+pub const MAX_STREAMS: usize = kite_relay::MAX_STREAMS - HEADROOM;
+const HEADROOM: usize = 32;
 
-/// Copy buffer per direction per connection.
+/// The cap until the phone says what it takes: older ones close the whole tunnel past 256.
+const OLD_PHONE: usize = 256 - HEADROOM;
+
+/// Copy buffer per direction per connection, and what an in-memory flow holds per direction.
 const BUF: usize = 16 * 1024;
 
 /// A local client must send its first bytes within this time, or it gives up its slot.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What a program sent before it ended in order gets this long to reach the relay.
+const LINGER: Duration = Duration::from_secs(5);
+
 /// The relay closes a tunnel that carried no stream for 5 minutes (`kite_relay::Config`). An idle
 /// proxy would end that way, so a stream is opened and dropped well before then.
 const KEEPALIVE: Duration = Duration::from_secs(120);
 
+/// How long a program may hold a connection to port 53 without a question.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(30);
+
 type OpenRequest = oneshot::Sender<yamux::Stream>;
 
-/// Bytes carried since the session began, as seen at the local connections; clients turn the
+/// Encrypted DNS: whether it is on, and why it does not answer if it does not. While it is on, every
+/// flow to port 53 is answered by [`dot`] through the same tunnel, and none of them goes on as it is.
+pub struct Dns {
+    on: watch::Sender<bool>,
+    error: Mutex<Option<String>>,
+}
+
+impl Default for Dns {
+    fn default() -> Self {
+        Self {
+            on: watch::channel(false).0,
+            error: Mutex::default(),
+        }
+    }
+}
+
+impl Dns {
+    pub fn set(&self, on: bool) {
+        self.on.send_replace(on);
+        self.say(None);
+    }
+
+    fn on(&self) -> bool {
+        *self.on.borrow()
+    }
+
+    /// Completes once it is on.
+    async fn turned_on(&self) {
+        // The sender is in `self`, so this does not fail.
+        let _ = self.on.subscribe().wait_for(|on| *on).await;
+    }
+
+    /// Why no server answers, while it is on.
+    pub fn error(&self) -> Option<String> {
+        let error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
+        error.clone().filter(|_| self.on())
+    }
+
+    fn say(&self, error: Option<String>) {
+        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = error;
+    }
+}
+
+/// Bytes carried since the session began, as seen at the streams to the relay; clients turn the
 /// difference between two readings into a speed.
 #[derive(Default)]
 pub struct Bytes {
@@ -40,13 +97,105 @@ pub struct Bytes {
     pub down: AtomicU64,
 }
 
-/// A local connection that adds what passes through it to [`Bytes`].
-struct Counted {
-    inner: TcpStream,
-    bytes: Arc<Bytes>,
+/// Where local connections come from.
+pub enum Source {
+    /// Programs that connect to this port.
+    Port(TcpListener),
+    /// Flows from [`flow`], in memory.
+    Flows(mpsc::Receiver<Flow>),
 }
 
-impl AsyncRead for Counted {
+impl Source {
+    async fn accept(&mut self) -> io::Result<Local> {
+        match self {
+            Self::Port(listener) => {
+                let (stream, _) = listener.accept().await?;
+                let _ = stream.set_nodelay(true);
+                Ok(Local::Port(stream))
+            }
+            Self::Flows(flows) => match flows.recv().await {
+                Some(flow) => Ok(Local::Flow(flow)),
+                // The TUN side ended; the caller's shutdown follows.
+                None => std::future::pending().await,
+            },
+        }
+    }
+
+    /// Closes local connections as they come, so programs fail at once while nothing carries them.
+    pub async fn refuse(&mut self) -> Infallible {
+        loop {
+            match self.accept().await {
+                Ok(local) => drop(local),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+}
+
+enum Local {
+    Port(TcpStream),
+    Flow(Flow),
+}
+
+/// This side of an in-memory flow, for [`Source::Flows`].
+pub struct Flow {
+    pub stream: DuplexStream,
+    /// Completes when the other side is dropped.
+    pub gone: oneshot::Receiver<Infallible>,
+}
+
+/// The program's side of an in-memory flow. Dropped before the target's end of stream, it is a reset
+/// connection: the flow ends at once, whatever the target does.
+#[derive(Debug)]
+pub struct FlowStream {
+    inner: DuplexStream,
+    _gone: oneshot::Sender<Infallible>,
+}
+
+/// A new in-memory flow.
+pub fn flow() -> (FlowStream, Flow) {
+    let (inner, stream) = tokio::io::duplex(BUF);
+    let (_gone, gone) = oneshot::channel();
+    (FlowStream { inner, _gone }, Flow { stream, gone })
+}
+
+impl AsyncRead for FlowStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FlowStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A stream to the relay that adds what passes through it to [`Bytes`].
+struct Counted<T> {
+    inner: T,
+    bytes: Arc<Bytes>,
+    /// The target sent everything.
+    ended: Arc<AtomicBool>,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -56,13 +205,16 @@ impl AsyncRead for Counted {
         let r = Pin::new(&mut self.inner).poll_read(cx, buf);
         if r.is_ready() {
             let n = (buf.filled().len() - before) as u64;
-            self.bytes.up.fetch_add(n, Ordering::Relaxed);
+            self.bytes.down.fetch_add(n, Ordering::Relaxed);
+            if n == 0 && matches!(r, Poll::Ready(Ok(()))) {
+                self.ended.store(true, Ordering::Relaxed);
+            }
         }
         r
     }
 }
 
-impl AsyncWrite for Counted {
+impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -70,7 +222,7 @@ impl AsyncWrite for Counted {
     ) -> Poll<io::Result<usize>> {
         let r = Pin::new(&mut self.inner).poll_write(cx, data);
         if let Poll::Ready(Ok(n)) = r {
-            self.bytes.down.fetch_add(n as u64, Ordering::Relaxed);
+            self.bytes.up.fetch_add(n as u64, Ordering::Relaxed);
         }
         r
     }
@@ -84,15 +236,16 @@ impl AsyncWrite for Counted {
     }
 }
 
-/// Serves local connections from `listener` through a tunnel to the relay until the tunnel fails
+/// Serves local connections from `source` through a tunnel to the relay until the tunnel fails
 /// or `shutdown` completes (`Ok`). `active` tracks the number of open streams and `bytes` what
-/// they carry. The listener stays open when this returns, so the caller can serve it through a new
-/// tunnel.
+/// they carry. `dns` decides what happens to in-memory flows to port 53. The source stays open when
+/// this returns, so the caller can serve it through a new tunnel.
 pub async fn run<T>(
     tunnel: T,
-    listener: &TcpListener,
+    source: &mut Source,
     active: Arc<AtomicUsize>,
     bytes: Arc<Bytes>,
+    dns: Arc<Dns>,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()>
 where
@@ -102,15 +255,39 @@ where
     let driver = drive(tunnel, requests);
     tokio::pin!(driver, shutdown);
     let mut conns = JoinSet::new();
+    let cap = Arc::new(AtomicUsize::new(OLD_PHONE));
+    let (asker, answer) = (opener.clone(), cap.clone());
+    conns.spawn(async move {
+        if let Some(limit) = ask_limit(asker).await {
+            let limit = limit.saturating_sub(HEADROOM);
+            answer.store(limit.clamp(1, MAX_STREAMS), Ordering::Relaxed);
+        }
+    });
+    let (ask, questions) = mpsc::channel(32);
+    // Not among the connections: it is there all the time, and does nothing without a question.
+    let mut resolver = JoinSet::new();
+    resolver.spawn(resolve(
+        questions,
+        opener.clone(),
+        bytes.clone(),
+        dns.clone(),
+    ));
     loop {
         active.store(conns.len(), Ordering::Relaxed);
         tokio::select! {
             r = &mut driver => return r,
             Some(_) = conns.join_next() => {}
-            // At the cap new connections wait in the kernel's accept queue.
-            accepted = listener.accept(), if conns.len() < MAX_STREAMS => match accepted {
-                Ok((local, _)) => {
-                    conns.spawn(pipe(local, opener.clone(), bytes.clone()));
+            // At the cap new connections wait: in the kernel's accept queue, or in tun2proxy.
+            accepted = source.accept(), if conns.len() < cap.load(Ordering::Relaxed) => match accepted {
+                Ok(local) => {
+                    let (opener, bytes) = (opener.clone(), bytes.clone());
+                    match local {
+                        Local::Port(s) => conns.spawn(pipe(s, None, None, opener, bytes)),
+                        Local::Flow(f) => {
+                            let dns = Some((dns.clone(), ask.clone()));
+                            conns.spawn(pipe(f.stream, Some(f.gone), dns, opener, bytes))
+                        }
+                    };
                 }
                 Err(e) => {
                     eprintln!("kite: accept: {e}");
@@ -119,6 +296,7 @@ where
             },
             () = &mut shutdown => {
                 conns.shutdown().await;
+                resolver.shutdown().await;
                 drop(opener);
                 // The relay gets a clean close unless it stopped answering.
                 let _ = tokio::time::timeout(Duration::from_secs(2), driver).await;
@@ -128,26 +306,229 @@ where
     }
 }
 
-/// Pipes one local connection into a new stream until both sides are done.
-async fn pipe(local: TcpStream, opener: mpsc::Sender<OpenRequest>, bytes: Arc<Bytes>) {
-    let _ = local.set_nodelay(true);
-    // No stream is opened before the client speaks, so idle connections cannot hold slots forever.
-    let mut first = [0u8; 1];
-    match tokio::time::timeout(FIRST_BYTE_TIMEOUT, local.peek(&mut first)).await {
-        Ok(Ok(n)) if n > 0 => {}
-        _ => return,
-    }
+/// A new stream to the relay; `None` once the tunnel is gone.
+async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Compat<yamux::Stream>> {
     let (tx, rx) = oneshot::channel();
-    if opener.send(tx).await.is_err() {
-        return;
-    }
-    let Ok(stream) = rx.await else { return };
-    let mut stream = stream.compat();
-    let mut local = Counted {
-        inner: local,
-        bytes,
+    opener.send(tx).await.ok()?;
+    Some(rx.await.ok()?.compat())
+}
+
+/// Asks the phone how many streams it takes; `None` from one that does not know the question.
+async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
+    let ask = async {
+        let mut s = open(&opener).await?;
+        let SocketAddr::V4(to) = kite_relay::LIMIT_ADDR else {
+            return None;
+        };
+        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+        request.extend_from_slice(&to.ip().octets());
+        request.extend_from_slice(&to.port().to_be_bytes());
+        s.write_all(&request).await.ok()?;
+        let mut reply = [0; 12];
+        s.read_exact(&mut reply).await.ok()?;
+        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
+            .then(|| usize::from(u16::from_be_bytes([reply[10], reply[11]])))
     };
-    let _ = tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF).await;
+    tokio::time::timeout(Duration::from_secs(15), ask)
+        .await
+        .ok()?
+}
+
+/// Answers questions with [`dot`], whose only way to a server is a stream of this tunnel: the phone
+/// connects, as for any program.
+async fn resolve(
+    questions: mpsc::Receiver<Question>,
+    opener: mpsc::Sender<OpenRequest>,
+    bytes: Arc<Bytes>,
+    dns: Arc<Dns>,
+) {
+    let dial = |to: SocketAddr| {
+        let (opener, bytes) = (opener.clone(), bytes.clone());
+        async move {
+            let inner = open(&opener).await.ok_or(io::ErrorKind::NotConnected)?;
+            let mut stream = Counted {
+                inner,
+                bytes,
+                ended: Arc::default(),
+            };
+            connect(&mut stream, to).await?;
+            Ok(stream)
+        }
+    };
+    dot::run(questions, dot::public_tls, dial, |error| {
+        if let Some(e) = &error {
+            let now = crate::session::stamp();
+            eprintln!("kite: {now} encrypted DNS: no server answers: {e}");
+        }
+        dns.say(error.map(|e| e.to_string()));
+    })
+    .await;
+}
+
+/// Asks the relay at the other end of `s` to connect to `to`.
+async fn connect<S>(s: &mut S, to: SocketAddr) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let SocketAddr::V4(to) = to else {
+        return Err(io::ErrorKind::Unsupported.into());
+    };
+    let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+    request.extend_from_slice(&to.ip().octets());
+    request.extend_from_slice(&to.port().to_be_bytes());
+    s.write_all(&request).await?;
+    s.flush().await?;
+    let mut reply = [0; 6];
+    s.read_exact(&mut reply).await?;
+    let address = match (reply[3], reply[5]) {
+        (0, 1) => 6,
+        (0, 4) => 18,
+        (5, _) => return Err(io::ErrorKind::ConnectionRefused.into()),
+        (4, _) => return Err(io::ErrorKind::TimedOut.into()),
+        _ => return Err(io::Error::other("the phone could not connect")),
+    };
+    s.read_exact(&mut [0; 18][..address]).await?;
+    Ok(())
+}
+
+/// Whether what tun2proxy sends first, its SOCKS5 greeting and request in one piece, asks for port 53.
+/// `None` for anything else.
+fn asks_dns(first: &[u8]) -> Option<bool> {
+    let [5, methods, rest @ ..] = first else {
+        return None;
+    };
+    match rest.get(usize::from(*methods)..)? {
+        [5, 1, 0, 1, _, _, _, _, port @ ..]
+        | [5, 1, 0, 4, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, port @ ..]
+            if port.len() == 2 =>
+        {
+            Some(port == [0, 53])
+        }
+        _ => None,
+    }
+}
+
+/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
+async fn lookups<L>(mut local: L, ask: mpsc::Sender<Question>) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    // The greeting's answer, then the request's: connected.
+    local
+        .write_all(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await?;
+    let (mut r, mut w) = tokio::io::split(local);
+    let (answer, mut answers) = mpsc::channel::<Vec<u8>>(16);
+    let asked = async move {
+        loop {
+            let read = async {
+                let len = usize::from(r.read_u16().await?);
+                // One byte too long is refused below.
+                let mut message = vec![0; len.min(dot::MAX_QUESTION + 1)];
+                r.read_exact(&mut message).await?;
+                io::Result::Ok(message)
+            };
+            let Ok(Ok(message)) = tokio::time::timeout(QUESTION_TIMEOUT, read).await else {
+                return;
+            };
+            // Not DNS: it must not go out as it is, and no resolver can answer it.
+            let Some(question) = Question::new(message, answer.clone()) else {
+                return;
+            };
+            if ask.send(question).await.is_err() {
+                return;
+            }
+        }
+    };
+    // Ends when every question is answered or dropped, and `asked` is done.
+    let told = async {
+        while let Some(message) = answers.recv().await {
+            // It came with a 2-byte length.
+            let mut framed = (message.len() as u16).to_be_bytes().to_vec();
+            framed.extend_from_slice(&message);
+            w.write_all(&framed).await?;
+        }
+        io::Result::Ok(())
+    };
+    tokio::join!(asked, told).1
+}
+
+/// Pipes one local connection into a new stream until both sides are done, or the program is `gone`.
+/// With `dns`, the flow comes from tun2proxy, and one to port 53 is answered there while that is on.
+async fn pipe<L>(
+    mut local: L,
+    gone: Option<oneshot::Receiver<Infallible>>,
+    dns: Option<(Arc<Dns>, mpsc::Sender<Question>)>,
+    opener: mpsc::Sender<OpenRequest>,
+    bytes: Arc<Bytes>,
+) where
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    // No stream is opened before the client speaks, so idle connections cannot hold slots forever.
+    let mut first = [0u8; 512];
+    let n = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, local.read(&mut first)).await {
+        Ok(Ok(n)) if n > 0 => n,
+        _ => return,
+    };
+    let gone = async {
+        match gone {
+            Some(gone) => drop(gone.await),
+            // A TCP connection reports its own end.
+            None => std::future::pending().await,
+        }
+    };
+    // Set for a plain lookup, which ends when encrypted DNS is turned on.
+    let mut plain = None;
+    if let Some((dns, ask)) = dns {
+        match asks_dns(&first[..n]) {
+            Some(false) => {}
+            Some(true) if dns.on() => {
+                tokio::select! {
+                    () = gone => {}
+                    _ = lookups(local, ask) => {}
+                }
+                return;
+            }
+            Some(true) => plain = Some(dns),
+            // What cannot be told apart from a lookup does not go on.
+            None if dns.on() => return,
+            None => {}
+        }
+    }
+    let encrypted = async {
+        match &plain {
+            Some(dns) => dns.turned_on().await,
+            None => std::future::pending().await,
+        }
+    };
+    let Some(stream) = open(&opener).await else {
+        return;
+    };
+    let ended = Arc::new(AtomicBool::new(false));
+    let mut stream = Counted {
+        inner: stream,
+        bytes,
+        ended: ended.clone(),
+    };
+    let copy = async {
+        stream.write_all(&first[..n]).await?;
+        stream.flush().await?;
+        tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF).await
+    };
+    tokio::pin!(copy);
+    tokio::select! {
+        // First: a reset also ends the program's data. If `copy` saw that end before, it would pass on
+        // an orderly one, and the phone would keep the connection for a target that says nothing.
+        biased;
+        () = encrypted => return,
+        () = gone => {}
+        _ = &mut copy => return,
+    }
+    // A program that ends in order stays for the target's end of stream. After that it may leave with
+    // data still on its way; before that it was reset, and nothing of it goes on.
+    if ended.load(Ordering::Relaxed) {
+        let _ = tokio::time::timeout(LINGER, copy).await;
+    }
 }
 
 /// Runs the yamux client on `tunnel` and opens a stream for each request. Closes the tunnel cleanly
@@ -157,9 +538,12 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let mut cfg = yamux::Config::default();
-    cfg.set_max_num_streams(MAX_STREAMS);
+    // The headroom is for what is not counted as a connection: the resolver's streams and the keepalive.
+    cfg.set_max_num_streams(MAX_STREAMS + HEADROOM);
     // Same per-tunnel limit as the relay: every stream keeps yamux's fixed 256 KiB window.
-    cfg.set_max_connection_receive_window(Some(MAX_STREAMS * yamux::DEFAULT_CREDIT as usize));
+    cfg.set_max_connection_receive_window(Some(
+        (MAX_STREAMS + HEADROOM) * yamux::DEFAULT_CREDIT as usize,
+    ));
     let mut conn = yamux::Connection::new(tunnel.compat(), cfg, yamux::Mode::Client);
     let mut waiting: Option<OpenRequest> = None;
     let mut keepalive =
@@ -227,10 +611,12 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::net::SocketAddr;
-    use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+    /// What a phone that takes 256 leaves.
+    const CAP: usize = 224;
+    use tokio::io::duplex;
     use tokio::task::JoinHandle;
 
     async fn echo_server() -> SocketAddr {
@@ -252,6 +638,7 @@ mod tests {
         let (client, server) = duplex(64 * 1024);
         let cfg = kite_relay::Config {
             allow_loopback: true,
+            max_streams: CAP + HEADROOM,
             ..kite_relay::Config::default()
         };
         (client, tokio::spawn(kite_relay::serve(server, cfg)))
@@ -261,6 +648,7 @@ mod tests {
         addr: SocketAddr,
         active: Arc<AtomicUsize>,
         bytes: Arc<Bytes>,
+        dns: Arc<Dns>,
         stop: oneshot::Sender<()>,
         task: JoinHandle<io::Result<()>>,
     }
@@ -271,12 +659,30 @@ mod tests {
     {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        serve(tunnel, Source::Port(listener), addr)
+    }
+
+    /// TUN mode's proxy, and where its flows go in.
+    fn flow_proxy<T>(tunnel: T) -> (Proxy, mpsc::Sender<Flow>)
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel(1);
+        let nowhere = SocketAddr::from(([0, 0, 0, 0], 0));
+        (serve(tunnel, Source::Flows(rx), nowhere), tx)
+    }
+
+    fn serve<T>(tunnel: T, mut source: Source, addr: SocketAddr) -> Proxy
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let active = Arc::new(AtomicUsize::new(0));
         let bytes = Arc::new(Bytes::default());
         let (stop, stopped) = oneshot::channel::<()>();
-        let (a, b) = (active.clone(), bytes.clone());
+        let dns = Arc::new(Dns::default());
+        let (a, b, d) = (active.clone(), bytes.clone(), dns.clone());
         let task = tokio::spawn(async move {
-            run(tunnel, &listener, a, b, async {
+            run(tunnel, &mut source, a, b, d, async {
                 let _ = stopped.await;
             })
             .await
@@ -285,13 +691,17 @@ mod tests {
             addr,
             active,
             bytes,
+            dns,
             stop,
             task,
         }
     }
 
     /// SOCKS5 greeting and CONNECT to `to` in one write; returns the reply code.
-    async fn socks_connect(s: &mut TcpStream, to: SocketAddr) -> u8 {
+    async fn socks_connect<S>(s: &mut S, to: SocketAddr) -> u8
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let SocketAddr::V4(to) = to else {
             panic!("IPv4 only")
         };
@@ -304,11 +714,136 @@ mod tests {
         resp[1]
     }
 
-    async fn echoes(s: &mut TcpStream, msg: &[u8]) {
+    async fn echoes<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, msg: &[u8]) {
         s.write_all(msg).await.unwrap();
         let mut back = vec![0u8; msg.len()];
         s.read_exact(&mut back).await.unwrap();
         assert_eq!(back, msg);
+    }
+
+    /// Where a phone was asked to connect to, and what was sent there.
+    pub type Noted = Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>>;
+
+    /// A phone that notes what it is asked to connect to and everything sent there. It says yes to all
+    /// but its own limit, takes `TAKEN` bytes and closes.
+    pub fn noting_phone(tunnel: DuplexStream) -> Noted {
+        const TAKEN: usize = 48;
+        let noted = Noted::default();
+        let notes = noted.clone();
+        tokio::spawn(async move {
+            let cfg = yamux::Config::default();
+            let mut conn = yamux::Connection::new(tunnel.compat(), cfg, yamux::Mode::Server);
+            while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+                let notes = notes.clone();
+                tokio::spawn(async move {
+                    let mut s = stream.compat();
+                    let mut greeting = [0; 2];
+                    s.read_exact(&mut greeting).await.unwrap();
+                    let mut request = vec![0; usize::from(greeting[1]) + 4];
+                    s.read_exact(&mut request).await.unwrap();
+                    let to = if request.ends_with(&[5, 1, 0, 1]) {
+                        let mut ip = [0; 4];
+                        s.read_exact(&mut ip).await.unwrap();
+                        SocketAddr::from((ip, s.read_u16().await.unwrap()))
+                    } else {
+                        let mut ip = [0; 16];
+                        s.read_exact(&mut ip).await.unwrap();
+                        SocketAddr::from((ip, s.read_u16().await.unwrap()))
+                    };
+                    if to == kite_relay::LIMIT_ADDR {
+                        return;
+                    }
+                    let granted = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+                    s.write_all(&granted).await.unwrap();
+                    let mut sent = vec![0; TAKEN];
+                    let _ = s.read_exact(&mut sent).await;
+                    notes.lock().unwrap().push((to, sent));
+                });
+            }
+        });
+        noted
+    }
+
+    /// "secret" with the type A, as DNS over TCP.
+    pub const LOOKUP: &[u8] = b"\0\x18\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x06secret\0\0\x01\0\x01";
+
+    /// With encrypted DNS on nothing asks the phone for port 53, whatever server the program chose, and
+    /// the name is in nothing that goes to the phone. The phone's connections to the resolvers are the
+    /// only way out: they come to nothing here, and the lookup fails instead of going out plain.
+    #[tokio::test]
+    async fn encrypted_lookups_leave_through_the_phone_and_never_plain() {
+        let (tunnel, phone) = duplex(64 * 1024);
+        let noted = noting_phone(phone);
+        let (p, flows) = flow_proxy(tunnel);
+        p.dns.set(true);
+        for server in ["1.1.1.1:53", "192.0.2.9:53"] {
+            let mut s = open_flow(&flows, server.parse().unwrap()).await;
+            s.write_all(LOOKUP).await.unwrap();
+            let mut answer = vec![0; LOOKUP.len()];
+            s.read_exact(&mut answer).await.unwrap();
+            // The same question, as an answer that says the server failed.
+            assert_eq!(answer[..4], LOOKUP[..4]);
+            assert_eq!(answer[4..6], [0x81, 0x82]);
+            assert_eq!(answer[6..], LOOKUP[6..]);
+        }
+        assert!(p.dns.error().is_some());
+        let seen = std::mem::take(&mut *noted.lock().unwrap());
+        assert!(seen.len() >= 3);
+        for (to, sent) in seen {
+            assert!(to.port() == 853 && dot::SERVERS.iter().any(|(ip, _)| to.ip() == *ip));
+            // A TLS handshake record.
+            assert_eq!(sent[..2], [0x16, 3]);
+            assert!(!sent.windows(6).any(|w| w == b"secret"));
+        }
+
+        // Other traffic is not touched.
+        let web = "192.0.2.9:443".parse().unwrap();
+        let mut s = open_flow(&flows, web).await;
+        s.write_all(LOOKUP).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        // Off, for the running tunnel: as before.
+        p.dns.set(false);
+        assert_eq!(p.dns.error(), None);
+        let plain = "192.0.2.9:53".parse().unwrap();
+        let mut s = open_flow(&flows, plain).await;
+        s.write_all(LOOKUP).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        // One that is open when it is turned on again ends, and other traffic does not.
+        let mut old = open_flow(&flows, plain).await;
+        let mut other = open_flow(&flows, web).await;
+        p.dns.set(true);
+        assert_eq!(old.read(&mut [0; 1]).await.unwrap(), 0);
+        let mut byte = [0; 1];
+        let open = tokio::time::timeout(Duration::from_millis(200), other.read(&mut byte));
+        assert!(open.await.is_err());
+        let to: Vec<_> = noted.lock().unwrap().iter().map(|(to, _)| *to).collect();
+        assert_eq!(to[..2], [web, plain]);
+    }
+
+    /// With encrypted DNS on, a flow that does not say where it goes, or that is not DNS on port 53,
+    /// ends here.
+    #[tokio::test]
+    async fn what_could_be_a_plain_lookup_does_not_go_on() {
+        let (tunnel, phone) = duplex(64 * 1024);
+        let noted = noting_phone(phone);
+        let (p, flows) = flow_proxy(tunnel);
+        p.dns.set(true);
+        let name = [5, 1, 0, 5, 1, 0, 3, 1, b'x', 0, 53];
+        let long = [5, 1, 0, 5, 1, 0, 1, 192, 0, 2, 9, 0, 80, 0];
+        for first in [&[5, 1, 0][..], &[5, 255], &[4, 1], &name, &long] {
+            let (mut s, ours) = flow();
+            s.write_all(first).await.unwrap();
+            flows.send(ours).await.ok().unwrap();
+            assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        }
+        let mut s = open_flow(&flows, "192.0.2.9:53".parse().unwrap()).await;
+        s.write_all(&[0, 14, 0x38, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        assert!(noted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -339,12 +874,12 @@ mod tests {
         let (tunnel, relay) = relay();
         let p = proxy(tunnel).await;
         let mut open = Vec::new();
-        for _ in 0..MAX_STREAMS {
+        for _ in 0..CAP {
             let mut s = TcpStream::connect(p.addr).await.unwrap();
             assert_eq!(socks_connect(&mut s, echo).await, 0);
             open.push(s);
         }
-        assert_eq!(p.active.load(Ordering::Relaxed), MAX_STREAMS);
+        assert_eq!(p.active.load(Ordering::Relaxed), CAP);
 
         // One more connects in the kernel but gets no stream yet.
         let mut extra = TcpStream::connect(p.addr).await.unwrap();
@@ -419,7 +954,259 @@ mod tests {
         assert!(matches!(s.read(&mut buf).await, Ok(0) | Err(_)));
     }
 
-    /// Throughput of the whole pipeline on loopback, with no phone: client -> proxy -> yamux ->
+    /// Opens an in-memory flow to `to`.
+    async fn open_flow(flows: &mpsc::Sender<Flow>, to: SocketAddr) -> FlowStream {
+        let (mut s, ours) = flow();
+        flows.send(ours).await.unwrap();
+        assert_eq!(socks_connect(&mut s, to).await, 0);
+        s
+    }
+
+    async fn until_idle(p: &Proxy, within: Duration) {
+        let idle = async {
+            while p.active.load(Ordering::Relaxed) != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let r = tokio::time::timeout(within, idle).await;
+        assert!(r.is_ok(), "a flow is still open");
+    }
+
+    #[tokio::test]
+    async fn carries_a_flow_in_memory() {
+        let echo = echo_server().await;
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let s = open_flow(&flows, echo).await;
+        let data: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let (mut r, mut w) = tokio::io::split(s);
+        let sent = data.clone();
+        let writer = tokio::spawn(async move { w.write_all(&sent).await.unwrap() });
+        let mut back = vec![0u8; data.len()];
+        r.read_exact(&mut back).await.unwrap();
+        writer.await.unwrap();
+        assert!(back == data, "echoed bytes differ");
+        for counter in [&p.bytes.up, &p.bytes.down] {
+            let n = counter.load(Ordering::Relaxed);
+            assert!((300_000..300_100).contains(&n), "{n}");
+        }
+    }
+
+    /// A VPN client closes a program's connection so that nothing of it goes on outside the VPN.
+    #[tokio::test]
+    async fn a_dropped_flow_ends_at_once_while_the_target_is_silent() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, to).await;
+        s.write_all(b"hello").await.unwrap();
+        let (mut remote, _) = target.accept().await.unwrap();
+        let mut buf = [0u8; 5];
+        remote.read_exact(&mut buf).await.unwrap();
+
+        drop(s);
+        until_idle(&p, Duration::from_secs(1)).await;
+        let end = tokio::time::timeout(Duration::from_secs(1), remote.read(&mut buf)).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "the target was not told");
+    }
+
+    /// The same while the target reads nothing, so data is stuck on the way to it.
+    #[tokio::test]
+    async fn a_dropped_flow_ends_at_once_while_its_data_is_stuck() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, to).await;
+        let _remote = target.accept().await.unwrap();
+        let chunk = [0u8; 16 * 1024];
+        while tokio::time::timeout(Duration::from_millis(300), s.write_all(&chunk))
+            .await
+            .is_ok()
+        {}
+        drop(s);
+        until_idle(&p, Duration::from_secs(1)).await;
+    }
+
+    /// The target ends first, reads slowly, and the program leaves as soon as it sent everything.
+    #[tokio::test]
+    async fn an_orderly_end_delivers_everything() {
+        const SIZE: usize = 1 << 20;
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, to).await;
+        let (mut remote, _) = target.accept().await.unwrap();
+        remote.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        let program = tokio::spawn(async move {
+            s.write_all(&vec![7; SIZE]).await.unwrap();
+            s.shutdown().await.unwrap();
+        });
+        let mut got = 0;
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            match remote.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => got += n,
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        program.await.unwrap();
+        assert_eq!(got, SIZE);
+        until_idle(&p, Duration::from_secs(1)).await;
+    }
+
+    /// tun2proxy ends the program's data also when the connection was reset, and then drops the flow.
+    #[tokio::test]
+    async fn a_shut_down_flow_that_is_dropped_ends_at_once() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        // A silent target, with nothing on its way and with data stuck on it.
+        for stuck in [false, true] {
+            let mut s = open_flow(&flows, to).await;
+            let _remote = target.accept().await.unwrap();
+            let chunk = [0u8; 16 * 1024];
+            while stuck
+                && tokio::time::timeout(Duration::from_millis(300), s.write_all(&chunk))
+                    .await
+                    .is_ok()
+            {}
+            s.shutdown().await.unwrap();
+            drop(s);
+            until_idle(&p, Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Browsers and VPN clients reset connections all the time, often while the target says nothing.
+    /// The phone must not keep them, or it runs into its stream limit and ends the whole tunnel.
+    #[tokio::test]
+    async fn resets_do_not_use_up_the_phones_streams() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut remotes = Vec::new();
+        for i in 0..400 {
+            let (mut s, ours) = flow();
+            flows.send(ours).await.unwrap();
+            let open = tokio::time::timeout(Duration::from_secs(5), async {
+                s.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]).await?;
+                s.write_all(&to.port().to_be_bytes()).await?;
+                s.read_exact(&mut [0; 12]).await
+            });
+            assert!(
+                matches!(open.await, Ok(Ok(_))),
+                "the tunnel ended after {i} resets"
+            );
+            remotes.push(target.accept().await.unwrap().0);
+            drop(s);
+        }
+        // The phone let go of every target, though none of them said anything.
+        for mut r in remotes {
+            let end = tokio::time::timeout(Duration::from_secs(5), r.read(&mut [0; 1])).await;
+            assert!(
+                matches!(end, Ok(Ok(0) | Err(_))),
+                "a reset connection is still open"
+            );
+        }
+        assert!(!p.task.is_finished());
+    }
+
+    #[tokio::test]
+    async fn a_program_that_stops_reading_holds_back_only_its_own_flow() {
+        let echo = echo_server().await;
+        let (tunnel, _relay) = relay();
+        let (_p, flows) = flow_proxy(tunnel);
+        // It writes but never reads, until nothing more is taken from it.
+        let mut stuck = open_flow(&flows, echo).await;
+        let chunk = [0u8; 16 * 1024];
+        while tokio::time::timeout(Duration::from_millis(300), stuck.write_all(&chunk))
+            .await
+            .is_ok()
+        {}
+        let mut other = open_flow(&flows, echo).await;
+        let other = tokio::time::timeout(Duration::from_secs(5), echoes(&mut other, &[1; 100_000]));
+        assert!(other.await.is_ok(), "a stuck flow blocked another one");
+    }
+
+    /// A browser and a VPN client together open more than the 224 that older phones allow.
+    #[tokio::test]
+    async fn a_phone_that_takes_more_gets_more() {
+        let echo = echo_server().await;
+        let (client, server) = duplex(64 * 1024);
+        let cfg = kite_relay::Config {
+            allow_loopback: true,
+            max_streams: 300 + HEADROOM,
+            ..kite_relay::Config::default()
+        };
+        tokio::spawn(kite_relay::serve(server, cfg));
+        let (_p, flows) = flow_proxy(client);
+        let mut open = Vec::new();
+        for i in 0..300 {
+            let s = tokio::time::timeout(Duration::from_secs(5), open_flow(&flows, echo)).await;
+            open.push(s.unwrap_or_else(|_| panic!("connection {i} was not taken")));
+        }
+    }
+
+    #[tokio::test]
+    async fn flows_past_the_cap_wait_outside() {
+        let echo = echo_server().await;
+        let (tunnel, _relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut open = Vec::new();
+        for _ in 0..CAP {
+            open.push(open_flow(&flows, echo).await);
+        }
+        assert_eq!(p.active.load(Ordering::Relaxed), CAP);
+        let extra = tokio::spawn(async move { open_flow(&flows, echo).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!extra.is_finished(), "served past the cap");
+        open.pop();
+        let mut extra = extra.await.unwrap();
+        echoes(&mut extra, b"after the cap").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drops_a_silent_flow() {
+        let (tunnel, _relay) = relay();
+        let (_p, flows) = flow_proxy(tunnel);
+        let (mut s, ours) = flow();
+        flows.send(ours).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(matches!(s.read(&mut [0u8; 1]).await, Ok(0) | Err(_)));
+        assert!(start.elapsed() >= FIRST_BYTE_TIMEOUT);
+    }
+
+    /// With the link gone nothing carries a flow, and nothing else may.
+    #[tokio::test]
+    async fn flows_fail_closed_without_a_link() {
+        let echo = echo_server().await;
+        let (tunnel, relay) = relay();
+        let (p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, echo).await;
+        relay.abort();
+        assert!(p.task.await.unwrap().is_err());
+        let end = tokio::time::timeout(Duration::from_secs(1), s.read(&mut [0u8; 1])).await;
+        assert!(
+            matches!(end, Ok(Ok(0) | Err(_))),
+            "an open flow outlived the link"
+        );
+        assert!(s.write_all(b"x").await.is_err());
+        // Between two tunnels.
+        let (tx, rx) = mpsc::channel(1);
+        tokio::spawn(async move { Source::Flows(rx).refuse().await });
+        let (mut s, ours) = flow();
+        tx.send(ours).await.unwrap();
+        assert!(matches!(s.read(&mut [0u8; 1]).await, Ok(0) | Err(_)));
+    }
+
+    /// Throughput of the whole pipeline on loopback, with no phone: client (over
+    /// a local port, then in memory) -> proxy -> yamux ->
     /// Noise -> TCP (as adb forward) -> Noise -> relay -> SOCKS5 -> a local source or sink. The
     /// relay and the targets each get their own thread, as the phone and the internet would.
     /// `cargo test --release -p kite-cli bench_pipeline -- --ignored --nocapture`
@@ -470,57 +1257,79 @@ mod tests {
         thread(async move {
             let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send(l.local_addr().unwrap()).unwrap();
-            let (s, _) = l.accept().await.unwrap();
-            s.set_nodelay(true).unwrap();
             let key = StaticKey::generate().unwrap();
-            let (session, _) = noise::accept(s, &key).await.unwrap();
-            let cfg = kite_relay::Config {
-                allow_loopback: true,
-                ..kite_relay::Config::default()
-            };
-            let _ = kite_relay::serve(session, cfg).await;
+            while let Ok((s, _)) = l.accept().await {
+                s.set_nodelay(true).unwrap();
+                let (session, _) = noise::accept(s, &key).await.unwrap();
+                let cfg = kite_relay::Config {
+                    allow_loopback: true,
+                    ..kite_relay::Config::default()
+                };
+                let _ = kite_relay::serve(session, cfg).await;
+            }
         });
         let phone = rx.recv().unwrap();
 
-        rt().block_on(async move {
-            let s = TcpStream::connect(phone).await.unwrap();
-            s.set_nodelay(true).unwrap();
-            let key = StaticKey::generate().unwrap();
-            let (session, _) = noise::connect(s, &key, |_| true).await.unwrap();
-            let p = proxy(session).await;
-            for (name, conns) in [("1 connection", 1), ("4 connections", 4)] {
-                for down in [true, false] {
-                    let each = TOTAL / conns;
-                    let start = Instant::now();
-                    let mut set = JoinSet::new();
-                    for _ in 0..conns {
-                        let addr = p.addr;
-                        set.spawn(async move {
-                            let mut s = TcpStream::connect(addr).await.unwrap();
-                            assert_eq!(
-                                socks_connect(&mut s, if down { source } else { sink }).await,
-                                0
-                            );
-                            let mut buf = vec![0u8; 64 * 1024];
-                            let mut n = 0;
-                            while n < each {
-                                let k = buf.len().min(each - n);
-                                if down {
-                                    n += s.read(&mut buf[..k]).await.unwrap();
-                                } else {
-                                    s.write_all(&buf[..k]).await.unwrap();
-                                    n += k;
+        for memory in [false, true] {
+            rt().block_on(async move {
+                let s = TcpStream::connect(phone).await.unwrap();
+                s.set_nodelay(true).unwrap();
+                let key = StaticKey::generate().unwrap();
+                let (session, _) = noise::connect(s, &key, |_| true).await.unwrap();
+                let (p, flows) = if memory {
+                    let (p, flows) = flow_proxy(session);
+                    (p, Some(flows))
+                } else {
+                    (proxy(session).await, None)
+                };
+                let way = if memory { "memory" } else { "port" };
+                for (name, conns) in [("1 connection", 1), ("4 connections", 4)] {
+                    for down in [true, false] {
+                        let each = TOTAL / conns;
+                        let start = Instant::now();
+                        let mut set = JoinSet::new();
+                        for _ in 0..conns {
+                            let (addr, flows) = (p.addr, flows.clone());
+                            let to = if down { source } else { sink };
+                            set.spawn(async move {
+                                match flows {
+                                    Some(flows) => {
+                                        let s = open_flow(&flows, to).await;
+                                        transfer(s, down, each).await;
+                                    }
+                                    None => {
+                                        let mut s = TcpStream::connect(addr).await.unwrap();
+                                        assert_eq!(socks_connect(&mut s, to).await, 0);
+                                        transfer(s, down, each).await;
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
+                        while set.join_next().await.is_some() {}
+                        let secs = start.elapsed().as_secs_f64();
+                        let mbps = (each * conns) as f64 * 8.0 / secs / 1e6;
+                        let dir = if down { "down" } else { "up" };
+                        println!("{way:>6} {name:>14} {dir:>4}: {mbps:8.0} Mbit/s");
                     }
-                    while set.join_next().await.is_some() {}
-                    let secs = start.elapsed().as_secs_f64();
-                    let mbps = (each * conns) as f64 * 8.0 / secs / 1e6;
-                    let dir = if down { "down" } else { "up" };
-                    println!("{name:>14} {dir:>4}: {mbps:8.0} Mbit/s");
                 }
+            });
+        }
+    }
+
+    async fn transfer<S>(mut s: S, down: bool, each: usize)
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut n = 0;
+        while n < each {
+            let k = buf.len().min(each - n);
+            if down {
+                n += s.read(&mut buf[..k]).await.unwrap();
+            } else {
+                s.write_all(&buf[..k]).await.unwrap();
+                n += k;
             }
-        });
+        }
     }
 }

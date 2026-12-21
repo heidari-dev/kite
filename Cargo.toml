@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "apps/desktop"]
+exclude = ["vendor"]
+
+# tun2proxy with a way to hand it streams instead of a proxy address; see vendor/tun2proxy/KITE.md.
+[patch.crates-io]
+tun2proxy = { path = "vendor/tun2proxy" }
 
 [workspace.package]
 version = "0.1.0-rc.2"

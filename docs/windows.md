@@ -52,8 +52,8 @@ Installing again over an older version upgrades it and keeps your key and the pa
    adb that comes with it when the phone's driver does not allow that, see below; the phone asks once
    to allow this computer ("Allow USB debugging?").
 3. Click **Pair this phone**. Pairing decides where all of your traffic may go, so only an administrator
-   may do it: Windows asks for permission, and a window opens in which you allow this computer on the
-   phone and type the 6-digit code. Do this once per phone.
+   may do it, and Windows asks for permission. The window shows a 6-digit code: type it into Kite on
+   the phone, and click **Done** once the phone says Code accepted. Do this once per phone.
 4. Click **Connect**. All of this computer's traffic and DNS go through the phone.
 
 From a terminal the same things are `kite pair --usb` (in an administrator prompt), `kite connect --usb
@@ -115,8 +115,9 @@ sc start Kite
   left when it starts again, or run `kite restore` as an administrator.
 - A VPN on the computer on top of Full mode: start it after Kite is connected. See the
   [architecture](architecture.md#a-second-vpn-on-the-computer) for which VPNs find Kite by
-  themselves; v2ray or Xray clients in TUN mode (sing-box) need their outbound interface set to
-  `kite0`.
+  themselves. Some (Proton VPN, Lantern, sing-box and what is built on it) use the "Kite Ethernet
+  adapter" that shows up while Full mode runs. If the computer also has Internet without the phone,
+  they may take that instead: set their outbound interface to `kite0`, or turn the other one off.
 
 ## Remove
 

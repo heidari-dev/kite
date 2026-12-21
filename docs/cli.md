@@ -13,6 +13,7 @@ kite connect (--tcp HOST:PORT | --wifi [ADDR[:PORT]] | --usb [--serial SERIAL]) 
 kite disconnect
 kite devices
 kite auto-connect [on|off]
+kite encrypted-dns [on|off]
 kite status
 kite restore
 kite allow USER
@@ -21,7 +22,7 @@ kite --help | -h | help
 ```
 
 On Linux, macOS and Windows the tunnel is owned by the [daemon](#kite-daemon) (a systemd unit, a launchd daemon, a Windows
-service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect` and `status` talk to it. `pair`,
+service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns` and `status` talk to it. `pair`,
 `peers` and `connect` also take `--foreground`: they then run in the `kite` process itself, with the
 key and the paired phones of the user who runs it, and need no daemon. Every command takes `--socket
 PATH` to reach a daemon that listens somewhere other than `/run/kite/kite.sock` (`/var/run/kite/kite.sock` on macOS; on Windows the pipe
@@ -217,9 +218,12 @@ kite connect --wifi 192.168.43.1 --tun --kill-switch
 The phone listens on port 47810, so `--wifi ADDR` is `--tcp ADDR:47810`. Without an address kite
 sends one mDNS question for `_kite._tcp.local` from an ephemeral port and waits 3 s for answers;
 the phone's address is the one the answer came from. If several phones answer, kite lists them
-and asks for `--wifi ADDRESS`; if none does, check that the switch is on and that both devices are
-on the same network (some routers block multicast between clients; give the address then). The
-question leaves on the default route's interface only. The address is looked up once, when the
+and asks for `--wifi ADDRESS`. If none does, it tries port 47810 on the gateway of each network it
+is on (a phone's hotspot is its own gateway; not on macOS) and on the address where it last reached a
+phone over WiFi: a phone with a VPN on often cannot answer mDNS. If that finds nothing either, check
+that the switch is on, that both devices are on the same network and that a VPN on the phone allows the
+local network (see [Troubleshooting](guides/troubleshooting.md#the-computer-does-not-find-the-phone)).
+The question leaves on every interface that has a private IPv4 address. The address is looked up once, when the
 tunnel starts, so the kill switch never waits for a lookup; if the phone's address changes
 while connected, run `kite connect` again.
 
@@ -300,20 +304,28 @@ What it changes on the system, and nothing else:
   `--tcp` address on the Internet), with the next hop it had, so the connection to the phone does
   not enter its own tunnel. A phone on the same WiFi or on its hotspot needs none. USB needs none:
   adb is on the loopback address.
+- A second adapter, "Kite Ethernet adapter" (198.51.100.1/30, a default route that loses to all
+  others), for VPN clients that do not accept a virtual adapter as the computer's way out (see
+  [A second VPN](architecture.md#a-second-vpn-on-the-computer)). It appears a few seconds after the
+  tunnel. It is one of Windows' own loopback adapters, without a wire. While it is there `kite0` takes
+  packets for its address too.
 - The DNS guard: Windows Filtering Platform filters (`Kite DNS guard`) that block DNS on every
-  adapter but the loopback, `kite0` and other virtual adapters (a VPN's). Windows asks the DNS
+  adapter but the loopback, `kite0`, the Ethernet adapter and other virtual adapters (a VPN's). Windows asks the DNS
   servers of all its adapters at once; with the guard only `kite0`'s 1.1.1.1 answers, and the
   tunnel carries it to the phone as DNS over TCP. Names that only the local network knows (a
   router's `.lan` name) stop resolving while the tunnel is up. While a second VPN with its own DNS
   servers carries the default route, `kite0` offers no DNS server, so names go to that VPN; a
   dial-up VPN (IKEv2) gets its DNS through the guard while it carries the default route.
-- `tun.lock` and `tunnel.state` in `%ProgramData%\Kite`: the first keeps two kites from setting up
-  at once, the second remembers the relay's host route.
+- `tun.lock`, `tunnel.state` and `adapter.luid` in `%ProgramData%\Kite`: the first keeps two kites
+  from setting up at once, the second remembers the relay's host route, the third the number Windows
+  gave `kite0` last time, so the adapter comes back as the same network. It stays until Kite is
+  uninstalled.
 
 How it is undone: a normal stop (Ctrl+C, `kite disconnect`, the link lost, an error) removes the
-routes, the DNS guard and the state file. If kite was killed, the adapter goes away with the process
-and takes its routes with it; the DNS guard and the host route stay until the next TUN start or
-`kite restore` (names do not resolve meanwhile). Nothing else is touched. Versions up to 0.1.0-rc.2
+routes, the DNS guard, the state file and the Ethernet adapter. If kite was killed, `kite0` goes away
+with the process and takes its routes with it; the DNS guard, the host route and the Ethernet adapter
+stay until the service starts again, the next TUN start or `kite restore` (names do not resolve
+meanwhile). What is sent on the Ethernet adapter then goes nowhere. Nothing else is touched. Versions up to 0.1.0-rc.2
 added a catch-all DNS rule (NRPT, comment `kite`) instead of the guard; the next start or
 `kite restore` removes one they left.
 
@@ -396,12 +408,40 @@ When you press Disconnect while the phone stays plugged in, the daemon does not 
 the phone has been unplugged and plugged in again. USB only: there is no automatic connection over
 WiFi. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
 
+## kite encrypted-dns
+
+```
+kite encrypted-dns [on|off]
+```
+
+With `on`, names that programs look up through the tunnel go to the resolver in DNS over TLS instead
+of plain DNS over TCP. Only TUN mode: in proxy mode the phone looks names up. It is off until you turn
+it on. The daemon keeps the choice, and a change applies to the running tunnel at once. Without an
+argument the command shows the setting. The desktop app has the same switch in Settings.
+
+- The connection to the resolver goes through the phone like everything else, so through the phone's
+  VPN if it has one on, and over the phone's plain connection if not.
+- The servers are 1.1.1.1 (Cloudflare), 9.9.9.9 (Quad9) and 8.8.8.8 (Google), port 853. The first one
+  that answers is kept; another is used only when it stops answering. A server that a program or the
+  system asks for by itself is not used, as in plain mode for a server on the local network.
+- Their certificates are always checked, against the public authorities built into Kite.
+- If none of them answers, lookups fail, `kite status` says so, and nothing goes out plain. Some
+  networks block port 853: turn the switch off there, or turn the phone's VPN on.
+- A connection to TCP port 53 that is not DNS, such as a VPN server that listens there, does not work
+  while it is on.
+
+**What it does not hide.** The phone's VPN, or the mobile network without one, no longer reads your
+lookups. It still sees the address of every site you open, and for most sites the name too, which
+browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
+both from it.
+
 ## kite status
 
 Prints the tunnel of the daemon:
 
 ```
 auto-connect: off
+encrypted DNS: off
 state: connected
 relay: 192.168.1.50:7000
 mode: SOCKS5 proxy
@@ -410,7 +450,8 @@ reconnects: 0
 uptime: 42s
 ```
 
-`auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect). `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
+`auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
+`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns). `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
 `last error` says why. `mode` is `all traffic through the tunnel` in TUN mode. With no daemon, it
 shows a tunnel started with `--foreground` instead: that kite listens on
 `$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`

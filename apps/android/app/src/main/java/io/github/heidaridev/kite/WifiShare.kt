@@ -3,10 +3,16 @@ package io.github.heidaridev.kite
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.RouteInfo
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.heidaridev.kite.ffi.Relay
 import io.github.heidaridev.kite.ffi.RelayException
+import java.io.IOException
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -19,6 +25,10 @@ internal object WifiShare {
 
     private const val PREFS = "wifi"
     private const val KEY = "share"
+    private const val ROOT = "root"
+
+    /** Starts of the root gate that fail one after another before it is given up. */
+    private const val MAX_GATE_FAILURES = 3
 
     /** The `address:port` pairs the relay listens on now. */
     @Volatile
@@ -30,6 +40,17 @@ internal object WifiShare {
     var error: String? = null
         private set
 
+    /** A VPN on this phone keeps computers on WiFi and the hotspot from reaching the relay. */
+    @Volatile
+    var blockedByVpn = false
+        private set
+
+    /** Root could take them in, and the user has not refused it. */
+    val rootCanHelp: Boolean get() = RootGate.available && !refused
+
+    @Volatile
+    private var refused = false
+
     /** False from the switch being turned until the relay has answered, so the screen shows no stale line. */
     @Volatile
     var synced = false
@@ -38,10 +59,15 @@ internal object WifiShare {
     // The two below belong to the service's worker thread.
     private var wanted: List<String>? = null
     private var advert: Advert? = null
+    private var gate: RootGate? = null
+    private var gateFailures = 0
 
     // Read from the main thread every second; the file is read once.
     @Volatile
     private var cached: Boolean? = null
+
+    @Volatile
+    private var cachedRoot: Boolean? = null
 
     fun enabled(context: Context): Boolean =
         cached ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
@@ -53,12 +79,32 @@ internal object WifiShare {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
     }
 
+    /** Whether to use root when a VPN blocks WiFi; off until the user asks for it. */
+    fun rootEnabled(context: Context): Boolean =
+        cachedRoot ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ROOT, false)
+            .also { cachedRoot = it }
+
+    fun setRootEnabled(context: Context, on: Boolean) {
+        cachedRoot = on
+        if (on) refused = false
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ROOT, on).apply()
+    }
+
     /**
      * Makes the relay listen on the current addresses, or on none when sharing is off or `relay` is
      * null. Cheap when nothing changed, so it can run every few seconds. Worker thread only.
      */
     fun sync(context: Context, relay: Relay?) {
+        val blocked = relay != null && vpnBlocks(context)
         val want = if (relay != null && enabled(context)) addresses(context) else emptyList()
+        try {
+            if (syncGate(context, relay, want, blocked)) return
+        } catch (e: Exception) {
+            // Its socket is taken, for one. The relay's own listeners take over, and the screen says what blocks them.
+            dropGate(context)
+        }
+        // Also while the switch is off: the first steps say it before WiFi is chosen.
+        blockedByVpn = blocked
         if (relay == null) {
             wanted = null
             synced = false
@@ -89,6 +135,101 @@ internal object WifiShare {
             advert = null
         }
         synced = relay != null
+    }
+
+    /**
+     * Runs the root gate while it is needed, and says whether it carries WiFi now. Once up it stays
+     * until the addresses change or sharing ends, so a VPN that reconnects does not cut anyone off.
+     */
+    private fun syncGate(context: Context, relay: Relay?, want: List<String>, blocked: Boolean): Boolean {
+        val running = gate
+        val use = relay != null && want.isNotEmpty() && rootEnabled(context) && (blocked || running != null)
+        if (running != null && (!use || running.addresses != want || running.state == RootGate.State.FAILED)) {
+            running.stop()
+            gate = null
+            relay?.shareGate(null)
+            // The relay's own listeners are set up from scratch below.
+            wanted = null
+            if (running.state == RootGate.State.FAILED && use) {
+                gateFailures++
+                if (!running.ran || gateFailures >= MAX_GATE_FAILURES) {
+                    dropGate(context)
+                    return false
+                }
+            }
+        }
+        if (!use || relay == null) return false
+        if (gate == null) {
+            synced = false
+            listening = emptyList()
+            // The gate needs the relay's port.
+            relay.shareWifi(emptyList())
+            relay.shareGate(RootGate.SOCKET)
+            val app = context.applicationContext
+            gate = RootGate(app, want) { RelayService.syncWifi(app) }
+        }
+        blockedByVpn = false
+        error = null
+        if (gate?.state == RootGate.State.UP) {
+            gateFailures = 0
+            listening = want.map { "$it:47810" }
+            if (advert == null) advert = Advert(context, 47810)
+            synced = true
+        }
+        return true
+    }
+
+    /** Root is not asked for again until the user switches it on again. */
+    private fun dropGate(context: Context) {
+        gate?.stop()
+        gate = null
+        gateFailures = 0
+        wanted = null
+        refused = true
+        setRootEnabled(context, false)
+    }
+
+    /**
+     * Android 10 and newer drop every packet that reaches an app from outside a VPN, if the VPN
+     * covers the app, takes all traffic and does not let apps bypass it. The app cannot see those
+     * packets go, but it can see all three conditions. Loopback, so USB, is not affected. All
+     * traffic means a default route for IPv4 or IPv6 on Android 10, and for both from 11 on, where a
+     * family the VPN leaves unreachable counts too.
+     */
+    private fun vpnBlocks(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !filtersPackets()) return false
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") // there is no other list of every network
+        val networks = connectivity.allNetworks.mapNotNull { network ->
+            connectivity.getNetworkCapabilities(network)?.let { network to it }
+        }
+        val takesAll = networks.any { (network, caps) ->
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@any false
+            val routes = connectivity.getLinkProperties(network)?.routes.orEmpty()
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) return@any routes.any { it.isDefaultRoute }
+            routes.filter { it.destination.prefixLength == 0 }.distinctBy { it.destination.address.javaClass }.size == 2 &&
+                // A VPN that leaves some addresses out is not filtered.
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || routes.none { it.type == RouteInfo.RTN_THROW })
+        }
+        if (!takesAll) return false
+        val other = networks.firstOrNull { (_, caps) ->
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+        }?.first ?: return false
+        return try {
+            // Nothing is sent: choosing a network is what such a VPN forbids.
+            DatagramSocket().use { other.bindSocket(it) }
+            false
+        } catch (e: IOException) {
+            (e.cause as? ErrnoException)?.errno == OsConstants.EPERM
+        }
+    }
+
+    /** The filter needs eBPF, which Android uses from Linux 4.9 on; phones from before 2018 often have an older one. */
+    private fun filtersPackets(): Boolean {
+        val version = System.getProperty("os.version").orEmpty().split('.', '-').mapNotNull { it.toIntOrNull() }
+        val major = version.getOrNull(0) ?: return true
+        return major > 4 || major == 4 && (version.getOrNull(1) ?: 0) >= 9
     }
 
     /**

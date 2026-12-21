@@ -14,7 +14,32 @@ on the phone receives each request from the computer and opens a real connection
 connection is treated like one from any other app on the phone. If the phone's VPN is on, the
 website sees the VPN's address. Names are looked up on the phone too, so DNS follows the VPN.
 
+The phone's VPN can read which names you look up. [Encrypted DNS](../cli.md#kite-encrypted-dns) stops
+that, but the VPN still sees which sites you open.
+
 If you do not want that, turn the VPN off on the phone. Kite then uses the mobile network.
+
+The same happens when the VPN drops by itself: until it is back, the computer's traffic leaves through
+the plain mobile network, and Kite does not say so. To prevent that, open Android's VPN settings and
+turn on **Always-on VPN** and **Block connections without VPN** for your VPN app. If that app chooses
+which apps use the VPN, make sure Kite is one of them.
+
+## Can I use a VPN or proxy on the computer too?
+
+Yes. Start it after Kite. Its connection to its server then goes through the phone, and websites see
+the second VPN's address.
+
+- WireGuard, OpenVPN and most VPN apps work as they are. So do programs that set the system proxy, such
+  as v2rayN without its TUN mode.
+- On Windows, dial-up VPNs (IKEv2, SSTP, L2TP) need Kite's kill switch off.
+- If the computer also has WiFi or a cable with Internet of its own, a program built on sing-box in TUN
+  mode (v2rayN, for one) may leave through that and around the phone. Disconnect the other network, or
+  set its outbound interface to `kite0`.
+- A VPN server that listens on port 53 does not work over Kite. Choose another port.
+- Over WiFi, a kill switch in the second VPN also blocks Kite's link to the phone unless it allows the
+  local network. Over USB it does not.
+
+[The details](../architecture.md#a-second-vpn-on-the-computer).
 
 ## Does it need root on the phone?
 
@@ -27,7 +52,8 @@ Short version: only a phone and a computer that you paired can talk to each othe
 encrypted, and the computer cannot reach the phone's own files or apps.
 
 - **Pairing.** You pair once, with a 6-digit code that both sides compute from the encrypted
-  connection itself. The phone shows a fingerprint of the computer first and you compare it to the
+  connection itself. With an Android phone the computer shows the code and you type it on the phone;
+  an iPhone, and pairing in a terminal, show a fingerprint of the computer first, to compare with the
   one on the computer. Over WiFi, open pairing by picking **WiFi** in Kite's first steps or **Add another computer**
   in Settings on Android, or **Pair a computer** on iPhone. Pairing stays open for two minutes, and five wrong tries lock it
   for a minute.
@@ -48,6 +74,13 @@ encrypted, and the computer cannot reach the phone's own files or apps.
 
 Kite is early software. The [threat model](../threat-model.md) lists what is done and a section of
 known gaps, including the ones that matter on a shared network.
+
+## USB or WiFi?
+
+Use the cable when you can. It works with every VPN on the phone, and nobody else on the network sees
+it. WiFi and the hotspot are for when a cable is not practical, and the phone's VPN app then usually
+has to allow the local network (see
+[Troubleshooting](troubleshooting.md#the-computer-does-not-find-the-phone)).
 
 ## Why is the installer not signed?
 
@@ -99,7 +132,7 @@ Yes, once each is paired. A phone serves up to four computers at a time.
 
 ## Is there a kill switch?
 
-Yes, on Linux, Windows and macOS: **Block traffic if the phone disconnects**, off until you turn it
+Yes, on Linux, Windows and macOS: **Kill switch** in the window's Settings, off until you turn it
 on. Without it, when the link to the phone drops, the computer goes back to its own connection.
 
 ## Why must Kite stay open on an iPhone?

@@ -54,6 +54,7 @@ struct State {
     /// Switches shown as clicked until the daemon has answered every change sent.
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
+    encrypted_dns: Option<bool>,
     settings_sent: u64,
     kite: Kite,
     cloud_ms: f32,
@@ -119,6 +120,11 @@ fn pace(ui: &AppWindow) {
             });
         }
     });
+}
+
+/// Draws the whole window again, for when the system dropped what it showed.
+fn repaint(ui: &AppWindow) {
+    ui.set_repaint(!ui.get_repaint());
 }
 
 fn draw_kite(ui: &AppWindow) {
@@ -304,6 +310,7 @@ fn main() -> Result<(), slint::PlatformError> {
         paired_phones: paired_phones.clone(),
         auto_connect: None,
         allow_phone_connect: None,
+        encrypted_dns: None,
         settings_sent: 0,
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
@@ -361,6 +368,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if view.setting_answers == s.settings_sent || view.unreachable.is_some() {
                             s.auto_connect = None;
                             s.allow_phone_connect = None;
+                            s.encrypted_dns = None;
                         }
                         s.view = view;
                         show_kite(s, previous, stopping);
@@ -575,7 +583,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             match event {
                 WindowEvent::Occluded(occluded) => {
                     with_state(|s| s.occluded = *occluded);
+                    if !occluded {
+                        repaint(&ui);
+                    }
                     pace(&ui);
+                }
+                #[cfg(windows)]
+                WindowEvent::RedrawRequested
+                    if kite_win::prefs::lost_content(&ui.window().window_handle()) =>
+                {
+                    repaint(&ui);
                 }
                 WindowEvent::Focused(_) | WindowEvent::Resized(_) => pace(&ui),
                 _ => {}
@@ -686,6 +703,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_encrypted_dns(move |on| {
+        with_state(|s| {
+            if c.send(Cmd::SetEncryptedDns { on }).is_ok() {
+                s.encrypted_dns = Some(on);
+                s.settings_sent = s.settings_sent.wrapping_add(1);
+            }
+        });
+        r();
+    });
     let handle = ui.as_weak();
     ui.on_set_dark(move |dark| {
         let pick = if dark {
@@ -764,6 +791,45 @@ fn the_pair_code_must_match_the_field_exactly() {
     assert!(valid_pair_code("012345"));
     for code in ["12345", "1234567", "12 3456", "123456a", "12345\u{0666}"] {
         assert!(!valid_pair_code(code));
+    }
+}
+
+/// What the system dropped comes back only if the whole window is drawn, not just what changed.
+#[cfg(test)]
+#[test]
+fn a_repaint_covers_the_whole_window() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::{PhysicalSize, Rgb8Pixel};
+
+    struct Screen(std::rc::Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Screen {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let size = PhysicalSize::new(396, 524);
+    screen.set_size(size);
+    ui.show().unwrap();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    let mut drawn = || {
+        let mut area = 0;
+        screen.draw_if_needed(|r| {
+            let region = r.render(&mut pixels, size.width as usize);
+            area = region.iter().map(|(_, s)| s.width * s.height).sum();
+        });
+        area
+    };
+    let all = size.width * size.height;
+    assert_eq!(drawn(), all);
+    assert!(drawn() < all, "nothing changed");
+    for _ in 0..2 {
+        repaint(&ui);
+        assert_eq!(drawn(), all);
     }
 }
 
@@ -1026,6 +1092,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
             s.allow_phone_connect
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.allow_phone_connect)),
         );
+        ui.set_encrypted_dns(
+            s.encrypted_dns
+                .unwrap_or(v.status.as_ref().is_some_and(|st| st.encrypted_dns)),
+        );
         ui.set_settings_note(
             v.setting_refused
                 .as_deref()
@@ -1085,7 +1155,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
 
         tray.set_kind(kind);
         let tip = if v.unreachable.is_some() {
-            "Kite: the daemon is not available"
+            "the service is not available"
         } else {
             card.headline
         };

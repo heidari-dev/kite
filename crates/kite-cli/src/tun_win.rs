@@ -1,6 +1,6 @@
 //! TUN mode on Windows: every connection and DNS query of this computer goes through the relay.
-//! A Wintun adapter feeds tun2proxy, which turns its packets into connections to the local proxy
-//! from proxy mode, as on Linux.
+//! A Wintun adapter feeds tun2proxy, which turns its packets into streams to the proxy,
+//! as on Linux.
 //!
 //! The adapter is set up the way a network card with the best metric would be, so that a second VPN
 //! started on top of it treats it as the computer's way out and sends its own connection to its
@@ -8,8 +8,15 @@
 //! all of it back:
 //!
 //! - The adapter `kite0` (198.18.0.1/30, interface metric 3, DNS 1.1.1.1). It goes away with the
-//!   process, or stays without routes until `restore`.
-//! - Default routes on that adapter, `0.0.0.0/0` through 198.18.0.2 (an address in its /30, so a
+//!   process, or stays without routes until `restore`. Its LUID is kept in `adapter.luid`, for the
+//!   GUID of the next one.
+//! - A second adapter, of Ethernet type, for VPN clients that leave out virtual ones when they look for
+//!   the computer's way out: `kite_win::ethernet`. It has 198.51.100.1/30 and a default route that
+//!   loses to every other, so only a program that binds to it sends anything on it. That enters the
+//!   tunnel beside the packets of `kite0`, which brings the answers, and for that takes packets for
+//!   the second address. The adapter is made in the background once the tunnel is up, and goes when
+//!   it ends. Without it the tunnel works the same for everybody else.
+//! - Default routes on `kite0`, `0.0.0.0/0` through 198.18.0.2 (an address in its /30, so a
 //!   VPN that copies the default gateway gets one) and `::/0`, metric 0. With the interface metric of
 //!   3 they win over every network card (automatic metrics start at 5) and lose to a second VPN that
 //!   sets less, as WireGuard (0) and Windows' IKEv2 (1) do; LAN and other specific routes stay as they
@@ -38,22 +45,32 @@
 //! Every filter Kite adds only blocks or softly permits, so a second VPN's kill switch keeps
 //! blocking whatever it blocks, whether Kite runs or not.
 
-use kite_link::ipfrag::{Device, STACK_MTU};
-use kite_win::firewall;
+use kite_link::ipfrag::{is_for, sent_from, Device, STACK_MTU};
 use kite_win::route::{self, Route};
+use kite_win::{ethernet, firewall};
 use std::future::Future;
-use std::io;
+use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc;
 use tun::AbstractDevice;
-use tun2proxy::{ArgDns, Args, CancellationToken, ProxyParameters};
+use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
 pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
 const ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
+/// The Ethernet adapter's address and its gateway, in TEST-NET-2 (RFC 5737): programs that make up
+/// addresses take them from 198.18.0.0/15, where `kite0` is.
+const ETHERNET: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+const ETHERNET_GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
+/// Packets from the Ethernet adapter that wait for the stack; past it they wait in the socket.
+const ETHERNET_QUEUE: usize = 64;
 /// The relay serves udpgw on this reserved address (see docs/architecture.md).
 const UDPGW: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7300);
 /// The adapter's interface metric: below every network card's automatic metric (5 and up), above
@@ -63,8 +80,11 @@ const METRIC: u16 = 3;
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 /// DNS queries go here, as DNS over TCP through the relay.
 const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
-/// The adapter's identity, fixed so Windows keeps one network profile for it across runs.
-const GUID: u128 = 0x6b69_7465_0000_4000_8000_0a11_2233_4455;
+/// The LUID the adapter had last time, for the next one's GUID. Only a hint: Windows assigns the LUID
+/// when it creates the adapter. It stays after `undo`, and is used under the TUN lock.
+const LUID: &str = "adapter.luid";
+/// How often the adapter is created again because it got another LUID than its GUID was made for.
+const REOPENS: usize = 2;
 /// The comment of the catch-all DNS rule that versions up to 0.1.0-rc.2 added.
 const RULE: &str = "kite";
 /// What `undo` needs to know: the host route for the relay.
@@ -77,8 +97,11 @@ const PROBES: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
 ];
-/// How often the adapter's DNS server follows a second VPN coming and going.
-const FOLLOW: Duration = Duration::from_secs(2);
+/// How often the adapter's DNS server follows a second VPN coming and going. Most looks only ask for
+/// the best route, which takes microseconds.
+const FOLLOW: Duration = Duration::from_millis(250);
+/// How often a VPN that has DNS servers is asked again whether it still does, which takes milliseconds.
+const FOLLOW_SERVERS: Duration = Duration::from_secs(2);
 /// Longest wait for PowerShell: DnsClient can take over 15 s to load, and Disconnect has 30 s.
 const POWERSHELL_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long the tunnel's tasks get to finish once the tunnel is told to end. Past it they are
@@ -114,13 +137,13 @@ pub async fn allow(relay: Option<SocketAddr>, discovery: bool) -> io::Result<()>
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
-/// that reaches the proxy at `proxy` through a tunnel to the relay, until the token it is given is
+/// that comes out of `flows` through a tunnel to the relay, until the token it is given is
 /// cancelled. `relay` is the address that tunnel connects to, so it can stay out of the tunnel.
 ///
 /// With `kill_switch`, everything but the tunnel is blocked, and stays so when this ends for any
 /// reason but `shutdown`, until `restore`.
 pub async fn run<F, Fut>(
-    proxy: SocketAddr,
+    flows: Connector,
     relay: Option<SocketAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -133,24 +156,166 @@ where
     // A dual-stack connection reports the relay as ::ffff:a.b.c.d; it is a.b.c.d to routes and filters.
     let relay = relay.map(|a| a.ip().to_canonical());
     let _lock = lock()?;
+    // tun opens and sets up whatever adapter has the name, before its identity can be checked.
+    if let Some(luid) = route::luid_of_alias(NAME)? {
+        if !is_kites(route::guid_of_luid(luid)?) {
+            return Err(io::Error::other(format!(
+                "another program has an adapter named {NAME}; rename or remove it"
+            )));
+        }
+    }
     // Whatever a kite that was killed left behind. A block stays for the kill switch to replace
     // atomically; without the kill switch it goes.
     undo(!kill_switch).await?;
-    let device = create()?;
-    serve(device, proxy, relay, kill_switch, serve_link, shutdown).await
+    // An Ethernet adapter that was left goes when the new one is made, so that a slow driver does not
+    // hold up the tunnel.
+    let dir = dir()?;
+    let last = last_luid(&dir);
+    let device = create(last, open_device)?;
+    if device.1.luid != last {
+        // Without it the next start only creates the adapter once more.
+        if let Err(e) =
+            crate::store::write_private(&dir.join(LUID), device.1.luid.to_string().as_bytes())
+        {
+            eprintln!("kite: {NAME} is not remembered: {e}");
+        }
+    }
+    serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
 pub async fn restore() -> io::Result<()> {
     let _lock = lock()?;
-    undo(true).await
+    undo(true).await.and(remove_ethernet().await)
 }
 
 /// As `restore`, but a kill switch's block stays: for the service that starts again after a crash,
 /// which must not lift what the crashed run put up for the user.
 pub async fn restore_keeping_block() -> io::Result<()> {
     let _lock = lock()?;
-    undo(false).await
+    undo(false).await.and(remove_ethernet().await)
+}
+
+/// Takes the Ethernet adapter away, whoever left it. It has no wire, so nothing leaks while it is
+/// there, and it goes last. Another adapter may get its LUID, so it stays if the permit for it cannot
+/// be taken back.
+async fn remove_ethernet() -> io::Result<()> {
+    tokio::task::spawn_blocking(|| {
+        firewall::permit_ethernet(None)?;
+        ethernet::remove()
+    })
+    .await?
+}
+
+/// `kite0`, with what programs send on the Ethernet adapter. Answers go to `kite0` alone.
+struct Adapters<D> {
+    kite0: D,
+    ethernet: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Whose turn it is when both have packets.
+    ethernet_first: bool,
+}
+
+impl<D> Adapters<D> {
+    fn poll_ethernet(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<()> {
+        while let Some(packets) = &mut self.ethernet {
+            match ready!(packets.poll_recv(cx)) {
+                Some(p) if p.len() <= buf.remaining() => {
+                    buf.put_slice(&p);
+                    return Poll::Ready(());
+                }
+                Some(_) => {}
+                None => self.ethernet = None,
+            }
+        }
+        Poll::Pending
+    }
+}
+
+impl<D: AsyncRead + Unpin> AsyncRead for Adapters<D> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        this.ethernet_first = !this.ethernet_first;
+        if this.ethernet_first && this.poll_ethernet(cx, buf).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        if let Poll::Ready(r) = Pin::new(&mut this.kite0).poll_read(cx, buf) {
+            return Poll::Ready(r);
+        }
+        if !this.ethernet_first && this.poll_ethernet(cx, buf).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    }
+}
+
+impl<D: AsyncWrite + Unpin> AsyncWrite for Adapters<D> {
+    /// `kite0` may take packets for other addresses of the computer, so nothing but answers to the
+    /// two adapters is written to it.
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if !is_for(buf, &[ADDR, ETHERNET]) {
+            return Poll::Ready(Ok(buf.len()));
+        }
+        Pin::new(&mut self.kite0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.kite0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.kite0).poll_shutdown(cx)
+    }
+}
+
+/// Makes the Ethernet adapter and hands what programs send on it to `packets`, until `token` is
+/// cancelled. Whoever cancels it removes the adapter after. A failure is said once, and the tunnel
+/// goes on without.
+async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: CancellationToken) {
+    let stop = token.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        ethernet::create(ETHERNET, ETHERNET_GATEWAY, || stop.is_cancelled())
+    });
+    let served = async {
+        let luid = made.await??;
+        let tap = ethernet::Tap::open(ETHERNET)?;
+        firewall::permit_ethernet(Some(luid))?;
+        route::set_weak_receive(kite0, true)?;
+        tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0; usize::from(STACK_MTU)];
+            while !packets.is_closed() {
+                let Some(n) = tap.recv(&mut buf)? else {
+                    continue;
+                };
+                if let Some(packet) = sent_from(&mut buf[..n], ETHERNET) {
+                    // An error is the end of the tunnel.
+                    let _ = packets.blocking_send(packet.to_vec());
+                }
+            }
+            Ok(())
+        })
+        .await?
+    };
+    let ended: io::Result<()> = tokio::select! {
+        biased;
+        () = token.cancelled() => return,
+        r = served => r,
+    };
+    if let Err(e) = ended {
+        eprintln!(
+            "kite: no Ethernet adapter, so VPN clients that need one do not see the tunnel: {e}"
+        );
+    }
+    // Nobody reads it any more.
+    let _ = route::set_weak_receive(kite0, false);
+    let _ = remove_ethernet().await;
 }
 
 /// Where the lock and the state live: the daemon's private directory.
@@ -195,8 +360,66 @@ fn dll() -> io::Result<PathBuf> {
     }
 }
 
-/// The Wintun adapter. It is created already holding its address and DNS server.
-fn create() -> io::Result<tun::AsyncDevice> {
+// Reusing a GUID on a different LUID can leave Windows reporting NoTraffic after a successful
+// Internet probe. NET_LUID stores the type and index above 24 reserved bits.
+fn adapter_guid(luid: u64) -> u128 {
+    0x6b69_7465_0000_4000_8000_0000_0000_0000 | u128::from(luid >> 24)
+}
+
+/// Whether an adapter with this GUID was made by Kite, this version or an earlier one.
+fn is_kites(guid: u128) -> bool {
+    guid >> 48 == adapter_guid(0) >> 48
+}
+
+#[derive(Clone, Copy)]
+struct Interface {
+    luid: u64,
+    guid: u128,
+}
+
+/// The LUID in the file [`LUID`], or 0 if there is none that a Wintun adapter could have.
+fn last_luid(dir: &Path) -> u64 {
+    let mut text = String::new();
+    let read =
+        std::fs::File::open(dir.join(LUID)).and_then(|f| f.take(21).read_to_string(&mut text));
+    if read.is_err() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return 0;
+    }
+    // Type 53 (proprietary virtual) in the top 16 bits, and nothing in the 24 reserved ones.
+    let luid = text.parse().unwrap_or(0);
+    if luid >> 48 == 53 && luid & 0xff_ffff == 0 {
+        luid
+    } else {
+        0
+    }
+}
+
+/// Opens the adapter with the GUID for the LUID it gets, `last` being the first guess. A GUID that no
+/// longer fits is tried again before any route or DNS setting, at most [`REOPENS`] times: another
+/// program may take the slot in between.
+fn create<T>(
+    last: u64,
+    mut open: impl FnMut(u128) -> io::Result<(T, u64)>,
+) -> io::Result<(T, Interface)> {
+    let mut guid = adapter_guid(last);
+    let mut reopens = 0;
+    loop {
+        let (device, luid) = open(guid)?;
+        let wanted = adapter_guid(luid);
+        if guid != wanted && reopens < REOPENS {
+            drop(device);
+            guid = wanted;
+            reopens += 1;
+            continue;
+        }
+        if guid != wanted {
+            eprintln!("kite: {NAME} keeps moving; Windows may show it without Internet until the next connection");
+        }
+        return Ok((device, Interface { luid, guid }));
+    }
+}
+
+fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
     let dll = dll()?;
     let mut cfg = tun::Configuration::default();
     cfg.tun_name(NAME)
@@ -208,14 +431,23 @@ fn create() -> io::Result<tun::AsyncDevice> {
     // No DNS server yet: it is set after the DNS guard is up.
     cfg.platform_config(|p| {
         p.wintun_file(dll.as_os_str());
-        p.device_guid(GUID);
+        p.device_guid(guid);
     });
-    tun::create_as_async(&cfg).map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))
+    let device = tun::create_as_async(&cfg)
+        .map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))?;
+    let index =
+        u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
+    let luid = route::luid_of_index(index)?;
+    // tun can open an existing adapter by name instead of creating one with the requested GUID.
+    if route::luid_of_guid(guid)? != luid {
+        return Err(io::Error::other("unexpected Wintun adapter identity"));
+    }
+    Ok((device, luid))
 }
 
 async fn serve<F, Fut>(
-    device: tun::AsyncDevice,
-    proxy: SocketAddr,
+    (device, interface): (tun::AsyncDevice, Interface),
+    flows: Connector,
     relay: Option<IpAddr>,
     kill_switch: bool,
     serve_link: F,
@@ -225,13 +457,10 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
-    let index =
-        u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
-    let luid = route::luid_of_index(index)?;
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {
-        r = setup(luid, relay, kill_switch) => {
+        r = setup(interface, relay, kill_switch) => {
             if let Err(e) = r {
                 // A failed start, not a lost tunnel: it restores as usual.
                 let _ = undo(true).await;
@@ -243,30 +472,42 @@ where
     // Set when the user ends the tunnel; any other end leaves the kill switch's block up.
     let stopped = std::cell::Cell::new(false);
 
-    let proxy_url = format!("socks5://{proxy}");
     let mut args = Args::default();
-    args.proxy(ProxyParameters::try_from(proxy_url.as_str()).map_err(io::Error::other)?)
-        .dns(ArgDns::OverTcp)
+    args.dns(ArgDns::OverTcp)
         .dns_addr(DNS)
         .udpgw_server(UDPGW)
-        // As on Linux: an IPv6 target the phone cannot reach would look connected and then fail.
+        // As on Linux: many phones have no IPv6, and programs try such a target first.
         // IPv6 still enters the tunnel; it just does not leak.
         .ipv6_enabled(false);
     // Without an MSS option in the stack's SYN-ACK the computer sends 536-byte segments.
     args.tcp_mss = Some(MTU - 40);
-    crate::flows::limit(&mut args);
+    crate::flows::limit(&mut args)?;
+    let connects = std::sync::Arc::<kite_link::connects::Connects>::default();
 
+    let (packets, ethernet) = mpsc::channel(ETHERNET_QUEUE);
+    let device = Adapters {
+        kite0: device,
+        ethernet: Some(ethernet),
+        ethernet_first: false,
+    };
     let token = CancellationToken::new();
     let work = async {
-        let (proxied, tunneled, (), ()) = tokio::join!(
+        let (proxied, tunneled, (), (), ()) = tokio::join!(
             async {
                 let r = serve_link(token.clone()).await;
                 token.cancel();
                 r
             },
             async {
-                let r =
-                    tun2proxy::run(Device::new(device, MTU), STACK_MTU, args, token.clone()).await;
+                let r = tun2proxy::run_with(
+                    Device::new(device, MTU, connects.clone()),
+                    STACK_MTU,
+                    args,
+                    Some(flows),
+                    Some(crate::flows::answers(connects)),
+                    token.clone(),
+                )
+                .await;
                 token.cancel();
                 r
             },
@@ -281,10 +522,11 @@ where
             },
             async {
                 tokio::select! {
-                    () = follow_dns(luid) => {}
+                    () = follow_dns(interface) => {}
                     () = token.cancelled() => {}
                 }
             },
+            serve_ethernet(interface.luid, packets, token.clone()),
         );
         proxied.and(tunneled.map(drop).map_err(io::Error::from))
     };
@@ -304,7 +546,13 @@ where
         },
         async {
             token.cancelled().await;
-            undo(stopped.get() || !kill_switch).await
+            let undone = undo(stopped.get() || !kill_switch).await;
+            // The network is back by now, so a slow driver is not waited for: the removal goes on by
+            // itself, and whatever it leaves goes at the next start.
+            if let Ok(Err(e)) = tokio::time::timeout(TEARDOWN, remove_ethernet()).await {
+                eprintln!("kite: {e}");
+            }
+            undone
         },
     );
     if kill_switch && !stopped.get() {
@@ -339,7 +587,11 @@ fn legacy_routes(luid: u64) -> impl Iterator<Item = Route> {
     })
 }
 
-async fn setup(luid: u64, relay: Option<IpAddr>, kill_switch: bool) -> io::Result<()> {
+async fn setup(
+    Interface { luid, guid }: Interface,
+    relay: Option<IpAddr>,
+    kill_switch: bool,
+) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
         firewall::engage(luid, relay, false)?;
@@ -393,7 +645,7 @@ async fn setup(luid: u64, relay: Option<IpAddr>, kill_switch: bool) -> io::Resul
             )));
         }
     }
-    route::set_dns(GUID, &DNS.to_string())
+    route::set_dns(guid, &DNS.to_string())
 }
 
 /// Whether the interface is a network card; one that went away is not.
@@ -441,15 +693,23 @@ impl Carrier {
 /// of its own carries the default route, so that names go to that VPN's servers, not around it; a
 /// dial-up VPN's DNS passes the DNS guard while it carries the default route. A failure to look
 /// leaves the settings as they are, and is said once.
-async fn follow_dns(luid: u64) {
+async fn follow_dns(Interface { luid, guid }: Interface) {
     let mut now = Carrier::Tunnel;
+    // The adapter last seen to have DNS servers, and when.
+    let mut served: Option<(u64, tokio::time::Instant)> = None;
     let mut said = false;
     loop {
         tokio::time::sleep(FOLLOW).await;
         let next = route::best_to(PROBES[0]).and_then(|best| {
             let kind = route::if_type(best.luid)?;
-            let has_dns = best.luid != luid && route::has_dns_servers(best.luid)?;
-            Ok(Carrier::of(luid, best.luid, kind, has_dns))
+            if best.luid == luid || kind.is_none_or(|t| route::CARDS.contains(&t)) {
+                served = None;
+            } else if !served.is_some_and(|(l, at)| l == best.luid && at.elapsed() < FOLLOW_SERVERS)
+            {
+                served = route::has_dns_servers(best.luid)?
+                    .then(|| (best.luid, tokio::time::Instant::now()));
+            }
+            Ok(Carrier::of(luid, best.luid, kind, served.is_some()))
         });
         let r = match next {
             Ok(next) if next == now => continue,
@@ -465,7 +725,7 @@ async fn follow_dns(luid: u64) {
                     } else {
                         String::new()
                     };
-                    r = route::set_dns(GUID, &servers);
+                    r = route::set_dns(guid, &servers);
                 }
                 if r.is_ok() {
                     now = next;
@@ -522,6 +782,7 @@ async fn undo(lift: bool) -> io::Result<()> {
             .await,
         );
     }
+    note(firewall::permit_ethernet(None));
     note(firewall::unguard_dns());
     if lift {
         note(firewall::lift());
@@ -632,6 +893,218 @@ async fn powershell(script: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An adapter that has `left` packets and keeps what is written.
+    struct Fake {
+        left: usize,
+        written: Vec<Vec<u8>>,
+    }
+
+    impl AsyncRead for Fake {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.left == 0 {
+                return Poll::Pending;
+            }
+            self.left -= 1;
+            buf.put_slice(b"kite0");
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Fake {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.written.push(buf.to_vec());
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn both_adapters_are_read_in_turn_and_either_alone() {
+        let (packets, ethernet) = mpsc::channel(8);
+        let mut both = Adapters {
+            kite0: Fake {
+                left: 4,
+                written: Vec::new(),
+            },
+            ethernet: Some(ethernet),
+            ethernet_first: false,
+        };
+        for _ in 0..4 {
+            packets.send(b"ether".to_vec()).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            let mut buf = [0; 5];
+            both.read_exact(&mut buf).await.unwrap();
+            seen.push(buf);
+        }
+        for pair in seen.chunks(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+        // The Ethernet adapter went away: that is not the end of the tunnel.
+        drop(packets);
+        both.kite0.left = 1;
+        let mut buf = [0; 5];
+        both.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"kite0");
+        let more = tokio::time::timeout(Duration::from_millis(50), both.read(&mut buf));
+        assert!(more.await.is_err(), "an end of stream");
+    }
+
+    #[tokio::test]
+    async fn only_answers_to_the_two_adapters_are_written() {
+        let mut both = Adapters {
+            kite0: Fake {
+                left: 0,
+                written: Vec::new(),
+            },
+            ethernet: None,
+            ethernet_first: false,
+        };
+        let to = |ip: [u8; 4]| {
+            let mut p = [0u8; 20];
+            p[0] = 0x45;
+            p[16..].copy_from_slice(&ip);
+            p
+        };
+        for ip in [[192, 168, 1, 5], [127, 0, 0, 1], [198, 51, 100, 2], [0; 4]] {
+            both.write_all(&to(ip)).await.unwrap();
+        }
+        assert!(both.kite0.written.is_empty());
+        both.write_all(&to(ADDR.octets())).await.unwrap();
+        both.write_all(&to(ETHERNET.octets())).await.unwrap();
+        assert_eq!(both.kite0.written.len(), 2);
+    }
+
+    const A: u64 = 0x0035_0080_0400_0000;
+    const B: u64 = 0x0035_0080_0300_0000;
+    const C: u64 = 0x0035_0080_0200_0000;
+
+    /// Creates the adapter while Windows hands out `slots`; the GUIDs asked for, and the result.
+    fn created(last: u64, slots: &[u64]) -> (Vec<u128>, Interface) {
+        let mut asked = Vec::new();
+        let mut slots = slots.iter();
+        let (device, interface) = create(last, |guid| {
+            asked.push(guid);
+            Ok((guid, *slots.next().expect("one open too many")))
+        })
+        .unwrap();
+        assert!(slots.next().is_none());
+        // DNS goes to the adapter that is open.
+        assert_eq!(interface.guid, device);
+        (asked, interface)
+    }
+
+    #[test]
+    fn a_foreign_adapter_is_not_taken_for_kites() {
+        assert!(is_kites(adapter_guid(A)) && is_kites(adapter_guid(u64::MAX)));
+        // The one GUID of versions up to 0.1.0-rc.2.
+        assert!(is_kites(0x6b69_7465_0000_4000_8000_0a11_2233_4455));
+        for other in [0, 0x6b69_7465_0000_4000_8001_0000_3500_8004, u128::MAX] {
+            assert!(!is_kites(other), "{other:x}");
+        }
+    }
+
+    #[test]
+    fn the_guid_follows_the_slot_the_adapter_gets() {
+        let (none, a, b, c) = (
+            adapter_guid(0),
+            adapter_guid(A),
+            adapter_guid(B),
+            adapter_guid(C),
+        );
+        assert!(none != a && a != b && b != c);
+        for (last, slots, guids) in [
+            // The first start, and one where the slot was remembered.
+            (0, &[A, A][..], &[none, a][..]),
+            (A, &[A], &[a]),
+            // The slot moved once, and twice.
+            (A, &[B, B], &[a, b]),
+            (A, &[B, C, C], &[a, b, c]),
+        ] {
+            let (asked, interface) = created(last, slots);
+            assert_eq!(asked, guids);
+            assert_eq!(interface.luid, *slots.last().unwrap());
+            assert_eq!(interface.guid, adapter_guid(interface.luid));
+        }
+    }
+
+    #[test]
+    fn an_adapter_that_keeps_moving_is_used_as_it_is() {
+        let (asked, interface) = created(A, &[B, C, A]);
+        assert_eq!(asked.len(), 1 + REOPENS);
+        assert_eq!((interface.luid, interface.guid), (A, adapter_guid(C)));
+    }
+
+    #[test]
+    fn a_failed_reopen_is_an_error() {
+        let mut opens = 0;
+        let result = create(0, |_| {
+            opens += 1;
+            if opens == 1 {
+                Ok(((), A))
+            } else {
+                Err(io::Error::other("adapter unavailable"))
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(opens, 2);
+    }
+
+    #[test]
+    fn only_a_wintun_luid_is_taken_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("kite-luid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(LUID);
+        assert_eq!(last_luid(&dir), 0, "no file");
+        crate::store::write_private(&file, A.to_string().as_bytes()).unwrap();
+        assert_eq!(last_luid(&dir), A, "kept across a restart");
+        crate::store::write_private(&file, B.to_string().as_bytes()).unwrap();
+        assert_eq!(last_luid(&dir), B, "replaced");
+        let wifi = (71u64 << 48).to_string();
+        let reserved = (A | 1).to_string();
+        let huge = "9".repeat(1 << 20);
+        let padded = format!("{A}\n");
+        let signed = format!("+{A}");
+        for bad in [
+            "",
+            "0",
+            "1",
+            "x",
+            " ",
+            "99999999999999999999",
+            "-1",
+            &wifi,
+            &reserved,
+            &huge,
+            &padded,
+            &signed,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(last_luid(&dir), 0, "{:.30}", bad);
+        }
+        std::fs::write(&file, [0xff; 8]).unwrap();
+        assert_eq!(last_luid(&dir), 0, "not text");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(last_luid(&dir), 0, "a directory");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_state_survives_a_round_trip() {
