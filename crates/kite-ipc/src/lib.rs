@@ -260,6 +260,9 @@ pub struct Status {
     /// Encrypted DNS is on and no server answers, and why; names do not resolve then.
     #[serde(default)]
     pub dns_error: Option<String>,
+    /// Proxy mode: where the proxy listens.
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +569,7 @@ mod tests {
                 allow_phone_connect: true,
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
+                listen: None,
             }),
             ..Response::default()
         };

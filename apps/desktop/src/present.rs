@@ -2,7 +2,7 @@
 
 use crate::kite::Show;
 use crate::worker::{Discovery, Icon, View};
-use kite_ipc::{Device, Mode, State};
+use kite_ipc::{Device, Mode, State, Transport};
 
 /// Phones listed at most; the daemon's answer is bounded but a window is not a log.
 pub const MAX_PHONES: usize = 8;
@@ -49,11 +49,11 @@ impl Link {
     fn hint(self) -> &'static str {
         match self {
             Self::Ready => "",
-            Self::UsbMissing => "Use a data cable to connect your phone.",
+            Self::UsbMissing => "Use a data cable, and turn on USB debugging on the phone.",
             Self::UsbNoAdb | Self::UsbNotReady => "Turn it on in Developer options.",
             Self::UsbUnauthorized => "Unlock the phone and approve the prompt.",
             Self::UsbOffline => "Unplug the phone and plug it in again.",
-            Self::UsbRelay => "Open Kite and start sharing on the phone.",
+            Self::UsbRelay => "Open Kite on the phone and turn it on.",
             Self::WifiAddress => "Use Auto or enter the phone's IP address.",
             Self::WifiRelay => {
                 "Turn on Share over WiFi on the phone. If it has a VPN on, allow LAN access in it."
@@ -158,7 +158,7 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
 }
 
 /// How long the user is told to look at the phone while connecting goes on.
-pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn Sharing on.";
+pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn it on.";
 
 /// Encrypted DNS is on and no server answers. The connection itself is up.
 const DNS_DOWN: &str =
@@ -180,7 +180,7 @@ pub fn explain(raw: &str) -> (String, String) {
     } else if has(&["not found", "no device", "no phone"]) {
         "The phone was not found. Check the cable and that USB debugging is on."
     } else if has(&["did not answer", "not listening"]) {
-        "The phone did not answer. Open Kite on the phone and turn Sharing on."
+        "The phone did not answer. Open Kite on the phone and turn it on."
     } else if raw.chars().count() <= 80 {
         // Already a short sentence of ours, in the daemon's lower case.
         let mut c = raw.chars();
@@ -189,7 +189,7 @@ pub fn explain(raw: &str) -> (String, String) {
             .map(|f| f.to_uppercase().chain(c).collect::<String>());
         return (first.unwrap_or_default(), String::new());
     } else {
-        "Something went wrong. See Error details in Settings."
+        "Something went wrong."
     };
     (plain.into(), raw.into())
 }
@@ -204,6 +204,13 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         label: "Disconnect",
         enabled: true,
     };
+    let proxy = v
+        .status
+        .as_ref()
+        .and_then(|s| s.listen)
+        .map_or_else(String::new, |at| {
+            format!("Set your browser's SOCKS5 proxy to {at}.")
+        });
     let dns_error = v.status.as_ref().and_then(|s| s.dns_error.clone());
     match v.state() {
         Some(State::Connected) if dns_error.is_some() => Card {
@@ -215,16 +222,17 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             "Connected",
             match v.status.as_ref().and_then(|s| s.mode).unwrap_or(mode) {
                 Mode::Tun => "All traffic goes through the phone.",
-                Mode::Proxy => "SOCKS5 proxy is running locally.",
+                Mode::Proxy => &proxy,
             },
         ),
         Some(State::Connecting) => Card {
             label: "Cancel",
             ..busy("Connecting", if v.slow { SLOW_HINT } else { "" })
         },
-        Some(State::Reconnecting) => {
-            busy("Phone disconnected", "Trying to reconnect to your phone.")
-        }
+        Some(State::Reconnecting) => Card {
+            label: "Stop",
+            ..busy("Reconnecting", "The phone dropped out. Trying again.")
+        },
         _ => {
             let (detail, details) = if let Some(raw) = v.message.as_deref().or(v.failure()) {
                 explain(raw)
@@ -251,7 +259,11 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 detail,
                 details,
                 action: Action::Connect,
-                label: "Connect",
+                label: if v.failure().is_some() {
+                    "Try again"
+                } else {
+                    "Connect"
+                },
                 enabled: link.ready() && v.paired > 0,
             }
         }
@@ -270,6 +282,13 @@ pub fn for_phone(view: &View, found: Option<Discovery>) -> View {
         }
     }
     view
+}
+
+/// Whether pairing goes over a cable, where nobody else can answer for the phone. A phone that adb
+/// reaches over the network has its address or a service name as its serial.
+pub fn by_cable(transport: &Transport) -> bool {
+    matches!(transport, Transport::Usb { serial: Some(s) }
+        if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 pub fn pair_ready(view: &View, link: Link) -> bool {
@@ -306,7 +325,7 @@ pub fn link_name(v: &View, serial: Option<&str>) -> String {
 /// The first line of the tray menu: the state, without opening the window.
 pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
     if v.unreachable.is_some() {
-        return "Daemon not available".into();
+        return "Kite service not available".into();
     }
     match v.state() {
         Some(State::Connected) => rate.map_or_else(
@@ -314,7 +333,7 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
             |r| format!("Connected \u{b7} {}", crate::worker::format_rate(r)),
         ),
         Some(State::Connecting) => "Connecting".into(),
-        Some(State::Reconnecting) => "Phone disconnected".into(),
+        Some(State::Reconnecting) => "Reconnecting".into(),
         _ if v.failure().is_some() => "Not connected".into(),
         _ => match link {
             Link::UsbMissing => "USB phone not found".into(),
@@ -358,6 +377,7 @@ mod tests {
                 allow_phone_connect: true,
                 encrypted_dns: false,
                 dns_error: None,
+                listen: None,
             }),
             paired: 1,
             ..View::default()
@@ -432,8 +452,41 @@ mod tests {
             Mode::Tun,
             USB,
         );
-        assert_eq!(c.headline, "Phone disconnected");
+        assert_eq!((c.headline, c.label), ("Reconnecting", "Stop"));
         assert_eq!(c.action, Action::Disconnect);
+
+        let failed = card(&view(Some(State::Idle), Some("x")), Mode::Tun, USB);
+        assert_eq!(failed.label, "Try again");
+    }
+
+    #[test]
+    fn proxy_mode_says_where_the_proxy_is() {
+        let mut v = view(Some(State::Connected), None);
+        let s = v.status.as_mut().unwrap();
+        s.mode = Some(Mode::Proxy);
+        s.listen = Some("127.0.0.1:1080".parse().unwrap());
+        assert!(card(&v, Mode::Proxy, USB).detail.contains("127.0.0.1:1080"));
+    }
+
+    /// Only then does Done click itself.
+    #[test]
+    fn a_phone_that_adb_reaches_over_the_network_is_not_on_a_cable() {
+        let usb = |s: Option<&str>| {
+            by_cable(&Transport::Usb {
+                serial: s.map(Into::into),
+            })
+        };
+        assert!(usb(Some("52001234abcdef")) && usb(Some("emulator-5554")));
+        for serial in [
+            None,
+            Some("192.168.1.20:5555"),
+            Some("phone.local:5555"),
+            Some("adb-R5CT1234-AbCdEf._adb-tls-connect._tcp"),
+        ] {
+            assert!(!usb(serial), "{serial:?}");
+        }
+        assert!(!by_cable(&Transport::Wifi { addr: None }));
+        assert!(!by_cable(&Transport::Tcp { addr: "a:1".into() }));
     }
 
     #[test]
@@ -545,7 +598,7 @@ mod tests {
     fn a_long_error_is_cut_to_a_sentence_and_kept_whole() {
         let raw = "could not open the phone: adb failed with a very long message from the platform tools that nobody can act on";
         let (plain, whole) = explain(raw);
-        assert!(plain.len() < 60 && plain.contains("Error details"));
+        assert!(plain == "Something went wrong.");
         assert_eq!(whole, raw);
         let (plain, whole) = explain("error: device 'R58M1234ABC' not found");
         assert!(plain.contains("USB debugging"));
@@ -638,7 +691,7 @@ mod tests {
             unreachable: Some("gone".into()),
             ..View::default()
         };
-        assert_eq!(tray_line(&down, USB, None), "Daemon not available");
+        assert_eq!(tray_line(&down, USB, None), "Kite service not available");
     }
 
     #[test]

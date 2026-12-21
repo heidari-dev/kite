@@ -38,7 +38,7 @@ export global Theme {
     out property <color> on-primary: dark ? #161B22 : #FFFFFF;
     out property <color> focus: dark ? #F6F1E7 : #1F2630;
     out property <color> kite-ink: dark ? #FF9B7C : #9C3417;
-    out property <color> kite-face: dark ? #E4572E : #B63E1C;
+    out property <color> kite-face: #B63E1C;
     out property <color> overcast-top: dark ? #202A37 : #C7D0D9;
     out property <color> overcast-bottom: dark ? #354455 : #E4E8EB;
     out property <color> clear-top: dark ? #101F3E : #78B9EB;
@@ -229,6 +229,71 @@ component Btn inherits Rectangle {
         border-radius: root.border-radius + 3px;
         border-width: 2px;
         border-color: Theme.focus;
+    }
+}
+
+/// Ends a pairing over the cable: it fills from left to right and clicks itself when it is full.
+component DoneSoon inherits Btn {
+    /// Seconds until then.
+    property <int> steps: 7;
+    property <int> step;
+    property <float> filled: min(root.step / root.steps, 1);
+    animate filled { duration: Theme.reduced-motion ? 0ms : 1s; }
+
+    text: "Done";
+    description: "Clicks itself in " + root.steps + " seconds. Cancel stops it.";
+    Timer {
+        interval: 1s;
+        running: root.enabled && root.step <= root.steps;
+        triggered => {
+            root.step += 1;
+            if root.step > root.steps { root.clicked(); }
+        }
+    }
+    // The renderer does not clip to round corners, so the fill has its own.
+    Rectangle {
+        x: 0px;
+        width: root.width * root.filled;
+        clip: true;
+        border-top-left-radius: 8px;
+        border-bottom-left-radius: 8px;
+        border-top-right-radius: root.filled > 0.98 ? 8px : 0px;
+        border-bottom-right-radius: self.border-top-right-radius;
+        background: Theme.primary;
+        // The label again, in the colour that reads on the fill.
+        Text {
+            x: 0px;
+            width: root.width;
+            height: root.height;
+            text: root.text;
+            accessible-role: AccessibleRole.none;
+            font-size: 14px * Theme.text-scale;
+            font-weight: 500;
+            color: Theme.on-primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    init => { self.step = 1; }
+}
+
+/// A number with its unit under the kite.
+component Stat inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    horizontal-stretch: 1;
+    min-height: 36px * Theme.text-scale;
+    border-radius: 6px;
+    background: Theme.text.with-alpha(0.07);
+    Text {
+        text: root.text;
+        accessible-label: root.label;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 13px * Theme.text-scale;
+        font-weight: 600;
+        color: Theme.text;
+        overflow: elide;
     }
 }
 
@@ -791,6 +856,12 @@ export component AppWindow inherits Window {
     callback pair-submit(string);
     callback pair-cancel();
     callback pair-confirm();
+    /// The phone being paired is on the cable, so nobody else can answer for it.
+    in property <bool> pair-by-cable;
+    /// The button only ends what goes on.
+    in property <bool> stops;
+    /// The connected or failed page has more to say in "Error details".
+    in property <bool> more-details;
 
     property <bool> settings-page: false;
     /// The key of the paired phone whose removal is being asked about.
@@ -801,6 +872,8 @@ export component AppWindow inherits Window {
     property <bool> overflow: Theme.text-scale > 1.25;
     /// Settings was closed, so the keyboard goes back to its button.
     property <bool> settings-closed;
+    /// "Error details" was opened from the first page, so Back goes there.
+    property <bool> details-from-home;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
@@ -875,7 +948,7 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Rectangle {
-                    height: 28px;
+                    height: 28px * min(Theme.text-scale, 1.5);
                     width: min(192px, link-label.preferred-width + 18px);
                     y: (parent.height - self.height) / 2;
                     border-radius: 14px;
@@ -939,6 +1012,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.blocker != "" ? "Kite is not available"
                         : root.pair-step == 2 ? "Phone paired"
+                        : root.pair-phone-fingerprint != "" ? (root.pair-by-cable ? "Code accepted" : "Code accepted?")
                         : root.pairing ? "Pair a phone" : root.headline;
                     accessible-live-region: AccessibleLiveness.polite;
                     color: Theme.text;
@@ -954,6 +1028,18 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
+            }
+
+            if !root.settings-page && root.blocker == "" && !root.pairing && root.more-details: Btn {
+                quiet: true;
+                text: "Show details";
+                clicked => {
+                    content.content-y = 0px;
+                    root.details-from-home = true;
+                    root.show-details = true;
+                    root.settings-page = true;
+                }
+                revealed(y, h) => { root.reveal(y, h); }
             }
 
             if !root.settings-page && root.blocker == "" && root.pair-elevating && root.pair-display-code == "": Note {
@@ -1016,12 +1102,9 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
                 spacing: 6px;
                 Note {
-                    text: "When Kite on your phone says Code accepted, click Done. If it does not, click Cancel.";
+                    text: root.pair-by-cable ? "Finishing by itself. Click Cancel if this was not you."
+                        : "Click Done only if your phone says Code accepted.";
                     accessible-live-region: AccessibleLiveness.polite;
-                    horizontal-alignment: center;
-                }
-                Note {
-                    text: "Phone fingerprint " + root.pair-phone-fingerprint;
                     horizontal-alignment: center;
                 }
             }
@@ -1063,30 +1146,29 @@ export component AppWindow inherits Window {
                     wrap: no-wrap;
                     overflow: elide;
                 }
-                HorizontalLayout {
+                // Side by side while the text fits, below each other with large text.
+                if Theme.text-scale <= 1.4: HorizontalLayout {
                     spacing: 8px;
-                    for stat[i] in ["↓ " + root.speed-down, "↑ " + root.speed-up, root.uptime]: Rectangle {
-                        horizontal-stretch: 1;
-                        height: 36px;
-                        border-radius: 6px;
-                        background: Theme.text.with-alpha(0.07);
-                        Text {
-                            text: stat;
-                            accessible-label: i == 0 ? "Download " + root.speed-down
-                                : i == 1 ? "Upload " + root.speed-up : "Connected for " + root.uptime;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            font-size: 13px * Theme.text-scale;
-                            font-weight: 600;
-                            color: Theme.text;
-                            overflow: elide;
-                        }
-                    }
+                    Stat { text: "↓ " + root.speed-down; label: "Download " + root.speed-down; }
+                    Stat { text: "↑ " + root.speed-up; label: "Upload " + root.speed-up; }
+                    Stat { text: root.uptime; label: "Connected for " + root.uptime; }
+                }
+                if Theme.text-scale > 1.4: VerticalLayout {
+                    spacing: 6px;
+                    Stat { text: "↓ " + root.speed-down; label: "Download " + root.speed-down; }
+                    Stat { text: "↑ " + root.speed-up; label: "Upload " + root.speed-up; }
+                    Stat { text: root.uptime; label: "Connected for " + root.uptime; }
                 }
             }
             if !root.settings-page: Rectangle { vertical-stretch: 1; }
             // Before the Cancel row, so the keyboard reaches Done first.
-            if !root.settings-page && root.pair-phone-fingerprint != "": Btn {
+            if !root.settings-page && root.pair-phone-fingerprint != "" && root.pair-by-cable: DoneSoon {
+                min-height: 48px;
+                enabled: !root.pair-canceling && !root.pair-pending;
+                clicked => { root.pair-confirm(); }
+                revealed(y, h) => { root.reveal(y, h); }
+            }
+            if !root.settings-page && root.pair-phone-fingerprint != "" && !root.pair-by-cable: Btn {
                 min-height: 48px;
                 text: "Done";
                 primary: true;
@@ -1100,8 +1182,8 @@ export component AppWindow inherits Window {
                 Btn {
                     min-height: 48px;
                     horizontal-stretch: 1;
-                    // Cancel steps back while the Done button above is the one to press.
-                    primary: root.pair-phone-fingerprint == "";
+                    // Orange is for what moves on, not for Cancel and Stop.
+                    primary: !root.stops && (!root.pairing || root.pair-step == 2);
                     property <int> pairing-step: root.pair-step;
                     changed pairing-step => {
                         if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {
@@ -1125,14 +1207,17 @@ export component AppWindow inherits Window {
                 Btn {
                     horizontal-stretch: 0;
                     text: "← Back";
-                    accessible-description: root.show-details ? "Back to settings" : "Back to the connection page";
+                    accessible-description: root.show-details && !root.details-from-home ? "Back to settings"
+                        : "Back to the connection page";
                     quiet: true;
                     init => { self.take-focus(); }
                     clicked => {
                         content.content-y = 0px;
-                        if root.show-details {
+                        if root.show-details && !root.details-from-home {
                             root.show-details = false;
                         } else {
+                            root.show-details = false;
+                            root.details-from-home = false;
                             root.settings-closed = true;
                             root.settings-page = false;
                         }
