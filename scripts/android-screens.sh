@@ -109,6 +109,10 @@ screens() {
   wait_for "Waiting for a computer"; settle; shot "$1-5-waiting"
   echo >&3 # look for the phone
   wait_for "Ready to connect"; settle; shot "$1-5-ready"
+  # Where a keyboard is, on one button after another.
+  if [ "$1" = light ]; then
+    for n in 1 2 3; do adb shell input keyevent KEYCODE_TAB; shot "$1-5-keyboard-$n"; done
+  fi
   # The arc turns only with animations on. Two looks at it, less than half a turn apart.
   adb shell settings put global animator_duration_scale 1
   tap action

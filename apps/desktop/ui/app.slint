@@ -159,6 +159,8 @@ component Btn inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> selected: false;
     in property <bool> quiet: false;
+    /// In the accent colour without its fill: a way out beside what moves on, or a link when `quiet`.
+    in property <bool> accent: false;
     /// Read after the label when the button gets focus.
     in property <string> description;
     callback clicked();
@@ -166,12 +168,12 @@ component Btn inherits Rectangle {
     public function take-focus() { fs.focus(); }
     /// The label's colour, for an icon drawn inside the button.
     out property <color> ink: !root.enabled ? (root.quiet ? Theme.muted.with-alpha(0.5) : Theme.muted)
-        : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
+        : root.primary ? Theme.on-primary : root.accent ? Theme.primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
 
     min-height: 44px;
     border-radius: 8px;
-    border-width: root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px);
-    border-color: root.selected ? Theme.primary : Theme.line;
+    border-width: root.primary || root.quiet ? 0px : (root.selected || root.accent ? 2px : 1px);
+    border-color: root.selected || (root.accent && root.enabled) ? Theme.primary : Theme.line;
     background: !root.enabled ? (root.quiet ? transparent : Theme.line.with-alpha(0.2))
         : ta.pressed ? (root.primary ? Theme.primary-hover : Theme.text.with-alpha(0.12))
         : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
@@ -213,8 +215,8 @@ component Btn inherits Rectangle {
         Text {
             text: root.text;
             accessible-role: AccessibleRole.none;
-            font-size: (root.primary ? 16px : 14px) * Theme.text-scale;
-            font-weight: root.primary || root.selected ? 700 : 500;
+            font-size: (root.primary || (root.accent && !root.quiet) ? 16px : 14px) * Theme.text-scale;
+            font-weight: root.primary || root.accent || root.selected ? 700 : 500;
             color: root.ink;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -1060,6 +1062,7 @@ export component AppWindow inherits Window {
 
             if !root.settings-page && root.blocker == "" && !root.pairing && root.more-details: Btn {
                 quiet: true;
+                accent: true;
                 text: "Show details";
                 clicked => {
                     content.content-y = 0px;
@@ -1206,6 +1209,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     // Orange is for what moves on, not for Cancel and Stop.
                     primary: !root.stops && (!root.pairing || root.pair-step == 2);
+                    accent: !self.primary;
                     property <int> pairing-step: root.pair-step;
                     changed pairing-step => {
                         if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {
