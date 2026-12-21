@@ -69,7 +69,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
                 paired: r.probe_paired.unwrap_or(false),
                 pair_requested,
             })
-            .ok_or_else(|| "The daemon did not report phone readiness.".into()),
+            .ok_or_else(|| "The Kite service did not report phone readiness.".into()),
         Err(CallError::Refused(why))
             if why == "the phone is already in use"
                 || why == "discovery is already in progress" =>
@@ -81,7 +81,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
 }
 
 pub(crate) const NO_FINGERPRINT: &str =
-    "The daemon did not say which computer this is, so the phone's \
+    "The Kite service did not say which computer this is, so the phone's \
      fingerprint cannot be checked. Update Kite and try again.";
 
 #[cfg(any(test, target_os = "linux"))]
@@ -631,7 +631,8 @@ impl Worker {
                                 if let Some(attempt) = r.display_pairing {
                                     if !crate::valid_pair_code(&attempt.code) {
                                         self.view.pair = Pair::Failed(
-                                            "The daemon returned an invalid pairing code.".into(),
+                                            "The Kite service returned an invalid pairing code."
+                                                .into(),
                                         );
                                         return;
                                     }
@@ -767,7 +768,9 @@ impl Worker {
                         fingerprint,
                         attempt,
                     },
-                    _ => Pair::Failed("The daemon did not confirm pairing. Try again.".into()),
+                    _ => {
+                        Pair::Failed("The Kite service did not confirm pairing. Try again.".into())
+                    }
                 },
                 Ok(Err(CallError::Refused(why) | CallError::Unreachable(why))) => Pair::Failed(why),
                 Err(_) => Pair::Failed("Pairing stopped. Try again.".into()),
@@ -970,6 +973,7 @@ mod tests {
             allow_phone_connect: true,
             encrypted_dns: false,
             dns_error: None,
+            listen: None,
         }
     }
 
@@ -1492,6 +1496,7 @@ mod recovery_tests {
                 allow_phone_connect: true,
                 encrypted_dns: false,
                 dns_error: None,
+                listen: None,
             }),
             ..Response::ok()
         }

@@ -207,6 +207,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
         active.replace(Some(cancel));
         let (clicked, confirmed) = oneshot::channel();
         done.replace(Some(clicked));
+        ui.set_pair_by_cable(crate::present::by_cable(&transport));
         ui.set_pair_elevation_note("Approve the Windows administrator prompt.".into());
         clear(&ui);
         ui.set_pair_elevating(true);

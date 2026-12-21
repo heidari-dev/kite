@@ -745,6 +745,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
                 .then(|| transport(s, false))
                 .flatten()
         }) {
+            ui.set_pair_by_cable(present::by_cable(&transport));
             ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
@@ -991,6 +992,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let link_status = match card.icon {
             Icon::Connected => "Connected",
             Icon::Connecting => "Connecting",
+            _ if v.state() == Some(Tunnel::Reconnecting) => "Reconnecting",
             _ if current_link.ready() => "Ready",
             _ => "Waiting",
         };
@@ -1021,6 +1023,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
             details
         };
         ui.set_details(raw.into());
+        ui.set_more_details(!card.details.is_empty());
+        ui.set_stops(v.state() == Some(Tunnel::Reconnecting));
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(

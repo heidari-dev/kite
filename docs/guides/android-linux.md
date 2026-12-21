@@ -50,7 +50,8 @@ Pairing tells each side which device to trust. On packaged Linux it needs admini
 3. Choose USB in the desktop app and click **Pair this phone**. The window shows a 6-digit code: type
    it into Kite on the phone. When the phone says Code accepted, click **Done** on the computer;
    the phone then shows Paired. Click **Cancel** if the phone does not accept the code: the
-   computer trusts the phone only after Done.
+   computer trusts the phone only after Done. Over the cable Done fills up and clicks itself after 7
+   seconds; over WiFi you click it.
 
 If the app asks you to use a terminal, click **Copy pairing command** and run the copied command.
 For terminal-only pairing, run:

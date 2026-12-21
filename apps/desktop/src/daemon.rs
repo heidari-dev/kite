@@ -1,4 +1,4 @@
-//! One request to the Kite daemon (protocol in `kite-ipc`), over its Unix socket or, on Windows,
+//! One request to the Kite service (protocol in `kite-ipc`), over its Unix socket or, on Windows,
 //! its named pipe, with errors that say what to do.
 //!
 //! Every answer is untrusted: one line of at most `MAX_RESPONSE` bytes, parsed strictly, and the
@@ -12,15 +12,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 #[cfg(target_os = "linux")]
 pub const NOT_RUNNING: &str =
-    "The Kite daemon is not running. Start it with: sudo systemctl start kite";
+    "The Kite service is not running. Start it with: sudo systemctl start kite";
 #[cfg(target_os = "macos")]
-pub const NOT_RUNNING: &str = "The Kite daemon is not running. Start it with: sudo launchctl \
+pub const NOT_RUNNING: &str = "The Kite service is not running. Start it with: sudo launchctl \
      kickstart system/io.github.heidari-dev.kite";
 #[cfg(target_os = "macos")]
-pub const NO_PERMISSION: &str = "You are not allowed to use the Kite daemon. Only administrator \
+pub const NO_PERMISSION: &str = "You are not allowed to use the Kite service. Only administrator \
      accounts may use it; ask an administrator to make your account one.";
 #[cfg(target_os = "linux")]
-pub const NO_PERMISSION: &str = "You are not allowed to use the Kite daemon. Add yourself to the \
+pub const NO_PERMISSION: &str = "You are not allowed to use the Kite service. Add yourself to the \
      kite group with: sudo usermod -aG kite $USER, then log out and in again.";
 #[cfg(windows)]
 pub const NOT_RUNNING: &str =
@@ -65,7 +65,7 @@ pub async fn call(socket: &Path, req: &Request, wait: Duration) -> Result<Respon
     };
     let response = tokio::time::timeout(wait, exchange)
         .await
-        .map_err(|_| CallError::Unreachable("The Kite daemon did not answer in time.".into()))?
+        .map_err(|_| CallError::Unreachable("The Kite service did not answer in time.".into()))?
         .map_err(unreachable)?;
     let response = clean(response);
     if response.ok {
@@ -74,7 +74,7 @@ pub async fn call(socket: &Path, req: &Request, wait: Duration) -> Result<Respon
         Err(CallError::Refused(
             response
                 .error
-                .unwrap_or_else(|| "The daemon refused.".into()),
+                .unwrap_or_else(|| "The Kite service refused.".into()),
         ))
     }
 }
@@ -122,7 +122,7 @@ fn unreachable(e: io::Error) -> CallError {
     CallError::Unreachable(match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => NOT_RUNNING.into(),
         io::ErrorKind::PermissionDenied => NO_PERMISSION.into(),
-        _ => format!("Cannot talk to the Kite daemon: {e}"),
+        _ => format!("Cannot talk to the Kite service: {e}"),
     })
 }
 
@@ -217,6 +217,7 @@ pub(crate) mod tests {
                 allow_phone_connect: true,
                 encrypted_dns: false,
                 dns_error: None,
+                listen: None,
             }),
             ..Response::ok()
         }

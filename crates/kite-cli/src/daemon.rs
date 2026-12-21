@@ -287,6 +287,7 @@ struct Active {
     transport: String,
     mode: Mode,
     kill_switch: bool,
+    listen: SocketAddr,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -448,6 +449,7 @@ impl Daemon {
                 allow_phone_connect: self.store.allow_phone_connect(),
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
+                listen: None,
             },
             Some(a) => {
                 let s = a.shared.snapshot();
@@ -462,6 +464,7 @@ impl Daemon {
                     allow_phone_connect: self.store.allow_phone_connect(),
                     encrypted_dns: self.store.encrypted_dns(),
                     dns_error: a.shared.dns.error(),
+                    listen: (a.mode == Mode::Proxy).then_some(a.listen),
                 }
             }
         };
@@ -552,6 +555,7 @@ impl Daemon {
             kill_switch,
         };
         let shown = params.transport.to_string();
+        let listen = params.listen;
         let tun = params.tun;
         let shared = Arc::new(Shared::default());
         shared.dns.set(self.store.encrypted_dns());
@@ -574,6 +578,7 @@ impl Daemon {
                     transport: shown,
                     mode,
                     kill_switch,
+                    listen,
                     stop: Some(stop),
                     thread: Some(thread),
                 });
