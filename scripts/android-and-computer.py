@@ -285,6 +285,7 @@ try:
         until("the computer is told", is_state("idle"), 5)
         until("the phone is off", is_off, 10)
         tap("kite")
+    until("the phone is on", lambda: shows("Ready to connect"))
 
     # Removed on the computer only: the phone knows it already when they pair again.
     ask("remove_peer", key=ask("peers")["peers"][0])
