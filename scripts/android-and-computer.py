@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from xml.etree import ElementTree
 
 PKG = "io.github.heidaridev.kite"
 apk, kite, out = sys.argv[1:]
@@ -73,10 +74,12 @@ def adb(*args):
 def screen():
     """What the phone shows: a list of (id, text, middle)."""
     subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True, timeout=60)
-    xml = adb("exec-out", "cat", "/sdcard/ui.xml").decode("utf-8", "replace")
+    try:
+        root = ElementTree.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml"))
+    except ElementTree.ParseError:
+        return []  # half written; the callers look again
     nodes = []
-    for node in re.findall(r"<node [^>]*>", xml):
-        got = dict(re.findall(r'([\w-]+)="([^"]*)"', node))
+    for got in (node.attrib for node in root.iter("node")):
         x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", got["bounds"]))
         nodes.append((got["resource-id"].split("/")[-1], got["text"], ((x1 + x2) // 2, (y1 + y2) // 2)))
     return nodes
