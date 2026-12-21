@@ -38,9 +38,11 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioGroup
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -76,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var settings: View
     private lateinit var content: View
     private lateinit var kite: KiteView
+    private lateinit var ring: RingView
     private lateinit var tapHint: TextView
     private lateinit var bar: View
     private lateinit var action: Button
@@ -148,6 +151,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Theme.override(base)?.let(::applyOverrideConfiguration)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // A debuggable build started with this extra (scripts/android-screens.sh) skips FLAG_SECURE on
@@ -160,6 +168,7 @@ class MainActivity : Activity() {
         settings = findViewById(R.id.settings_view)
         content = findViewById(R.id.home_content)
         kite = findViewById(R.id.kite)
+        ring = findViewById(R.id.ring)
         tapHint = findViewById(R.id.tap_hint)
         bar = findViewById(R.id.bar)
         action = findViewById(R.id.action)
@@ -176,6 +185,7 @@ class MainActivity : Activity() {
             way = Way.entries[it.getInt("way")]
             peersAtStart = it.getInt("peersAtStart")
             chooseByHand = it.getBoolean("chooseByHand")
+            connectUntil = it.getLong("connectUntil")
         }
         showSettings(savedInstanceState?.getBoolean("settings") == true)
         fitToScreen()
@@ -196,6 +206,9 @@ class MainActivity : Activity() {
         background.isChecked = keepsRunning()
         // The switch shows what Android allows; a change asks Android, and the answer shows on return.
         background.setOnCheckedChangeListener { _, on -> if (on != keepsRunning()) batterySettings(on) }
+        findViewById<RadioGroup>(R.id.theme).check(if (Theme.dark(this)) R.id.theme_dark else R.id.theme_light)
+        findViewById<View>(R.id.theme_light).setOnClickListener { pickTheme(false) }
+        findViewById<View>(R.id.theme_dark).setOnClickListener { pickTheme(true) }
         kite.setOnClickListener { togglePower() }
         findViewById<View>(R.id.choose_usb).setOnClickListener { choose(Way.USB) }
         findViewById<View>(R.id.choose_wifi).setOnClickListener { choose(Way.WIFI) }
@@ -263,13 +276,20 @@ class MainActivity : Activity() {
                     view.layoutParams = view.layoutParams.apply { this.width = column }
                 }
             }
-            val side = minOf((height * .3f).toInt(), column - (40 * dp).toInt())
+            // The margins, and the ring around it.
+            val side = minOf((height * .3f).toInt(), column - (60 * dp).toInt())
                 .coerceIn((116 * dp).toInt(), (236 * dp).toInt())
             kite.layoutParams = kite.layoutParams.apply {
                 this.width = side
                 this.height = side
             }
         }
+    }
+
+    /** Also keeps a pick of what already shows, so the system no longer changes it. */
+    private fun pickTheme(dark: Boolean) {
+        Theme.pick(this, dark)
+        if (Theme.dark(this) != dark) recreate()
     }
 
     /**
@@ -294,6 +314,8 @@ class MainActivity : Activity() {
         outState.putInt("way", way.ordinal)
         outState.putInt("peersAtStart", peersAtStart)
         outState.putBoolean("chooseByHand", chooseByHand)
+        // Counted from boot; after a restart of the phone nothing is saved here.
+        outState.putLong("connectUntil", connectUntil)
     }
 
     override fun onResume() {
@@ -301,6 +323,7 @@ class MainActivity : Activity() {
         resumed = true
         lastAt = 0L // the time since the last look is not a measuring window
         kite.resume()
+        ring.setActive(true)
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val battery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(power, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -316,6 +339,7 @@ class MainActivity : Activity() {
         resumed = false
         unregisterReceiver(power)
         kite.pause()
+        ring.setActive(false)
         // The relay ends a code entry that is not in front of the user, unless the code already matched.
         RelayService.relay?.setUsbPairingForeground(false)
         val current = attempt
@@ -591,7 +615,16 @@ class MainActivity : Activity() {
         if (dropped) notice = R.string.link_lost
         if (tunnels > 0 && step == 0) notice = 0
         val connecting = connectUntil != 0L
-        kite.visibility = if (step <= 1) View.VISIBLE else View.GONE
+        ring.visibility = if (step <= 1) View.VISIBLE else View.GONE
+        ring.show(
+            when {
+                error != null -> RingView.State.ERROR
+                stopping || !serving -> RingView.State.OFF
+                tunnels > 0 -> RingView.State.CONNECTED
+                connecting -> RingView.State.CONNECTING
+                else -> RingView.State.WAITING
+            },
+        )
         kite.setTarget(
             when {
                 error != null -> KiteView.State.ERROR
@@ -619,7 +652,9 @@ class MainActivity : Activity() {
                 !serving || stopping -> getString(R.string.status_stopped)
                 connecting -> getString(R.string.connecting)
                 relay == null -> getString(R.string.status_starting)
-                else -> getString(R.string.sharing)
+                tunnels > 0 -> getString(R.string.status_connected)
+                discovered == true -> getString(R.string.status_ready)
+                else -> getString(R.string.status_waiting)
             },
         )
         label(
@@ -630,12 +665,14 @@ class MainActivity : Activity() {
                 pairing && code != null -> getString(R.string.pairing_type)
                 pairing -> emphasized(R.string.open_kite_hint, R.string.pair_this_phone)
                 error != null -> getString(R.string.error_plain)
-                step == 1 || stopping || !serving -> ""
+                step == 1 -> ""
+                stopping || !serving -> getString(R.string.off_hint)
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
                 vpnBlocks -> getString(R.string.wifi_blocked)
                 notice != 0 -> getString(notice)
-                relay != null -> getString(R.string.status_waiting)
-                else -> ""
+                connecting || relay == null -> ""
+                discovered == true -> getString(R.string.usb)
+                else -> getString(R.string.open_kite)
             },
         )
         findViewById<View>(R.id.choices).visibility = if (step == 2) View.VISIBLE else View.GONE
@@ -677,8 +714,14 @@ class MainActivity : Activity() {
         label(R.id.error_details, if (showDetails) error.orEmpty() else "")
         label(R.id.diagnostics_text, diagnostics.orEmpty())
         findViewById<View>(R.id.diagnostics).visibility = if (diagnostics == null) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.stop_hint).visibility =
-            if (step == 0 && serving && !stopping && error == null) View.VISIBLE else View.GONE
+        label(
+            R.id.stop_hint,
+            when {
+                step != 0 || !serving || stopping || error != null || connecting -> ""
+                tunnels > 0 -> getString(R.string.disconnect_hint)
+                else -> getString(R.string.stop_hint)
+            },
+        )
 
         actionId = when {
             stopping -> 0
@@ -724,7 +767,7 @@ class MainActivity : Activity() {
         syncBack()
     }
 
-    /** "Connected · USB · 12 min": the way and how long, from the first computer of this run. */
+    /** "USB · 12 min": the way and how long, from the first computer of this run. */
     private fun connectedLine(tunnels: Int, usbTunnels: Int, now: Long): String {
         val via = getString(
             when {
@@ -933,13 +976,15 @@ class MainActivity : Activity() {
                     feedback.setTextColor(getColor(R.color.kite_error))
                     feedback.update(resources.getQuantityString(R.plurals.usb_code_retries, current.triesLeft, current.triesLeft))
                     current.retrying = true
+                    // Going back to the boxes is spoken too, over the tries that are left.
+                    val spoken = getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
                     handler.postDelayed({
                         if (attempt === current && current.closeAt == 0L) {
                             current.retrying = false
                             input.clear()
                             input.focusEditor()
                         }
-                    }, RETRY_MS)
+                    }, if (spoken) RETRY_SPOKEN_MS else RETRY_MS)
                 }
             }
             null -> closeAttempt(current, R.string.pairing_ended)
@@ -1162,6 +1207,7 @@ class MainActivity : Activity() {
         const val RELAY_START_MS = 5000L
         const val REFRESH_MS = 500L
         const val RETRY_MS = 250L
+        const val RETRY_SPOKEN_MS = 2500L
         const val ENDED_MS = 2500L
         const val STEP_FADE_MS = 160L
         /** Half a blink of "Tap the kite": down to [BLINK_LOW] and back takes twice this. */

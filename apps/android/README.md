@@ -55,7 +55,9 @@ Install the APK and open Kite. Until a computer is paired, three steps show, one
    click **Done** there, then goes home. A wrong code costs one of three tries; Cancel, or the
    code's two minutes running out, ends the attempt. The screen stays on meanwhile.
 
-Home shows the kite and, while connected, the way and how long, as in "Connected · USB · 12 min".
+Home says the state in words (Off, Waiting for a computer, Ready to connect, Connecting, Connected) and
+in the ring around the kite: grey, amber, or green once connected. Under "Connected" it shows the way and
+how long, as in "USB · 12 min". Settings has light and dark; until you pick one, the phone decides.
 To pair another computer, open Settings and tap **Add another computer**: steps 2 and 3 again.
 Remove a computer there to require pairing again.
 
@@ -107,7 +109,7 @@ To check first run on a test phone:
    the phone shows "Code accepted" and stays on with the screen on, then click Done and check that
    it goes home. Repeat with Cancel on the computer instead of Done and check that the phone says
    pairing ended.
-3. Check home: "Connected · USB" and the minutes. Stop and start sharing with the kite, then
+3. Check home: "Connected", USB and the minutes. Turn Kite off and on with the kite, then
    reconnect from the same computer without pairing again. Check that **Share over WiFi** persists.
 
 ## Screenshots

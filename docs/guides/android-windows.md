@@ -34,8 +34,8 @@ Kite is now in the Start menu and starts hidden in the tray when you sign in.
 
 ## 4. Share from the phone
 
-Open Kite on the phone and tap the kite to start sharing. In its Settings (the gear), turn on
-**Keep sharing in the background**: without it, Android can stop Kite when the screen is off.
+Open Kite on the phone and tap the kite to turn it on. In its Settings (the gear), turn on
+**Keep running in the background**: without it, Android can stop Kite when the screen is off.
 
 ## 5. Pair, once
 
@@ -68,7 +68,7 @@ Click **Cancel** to dismiss the offer. Disconnect before pairing while a connect
 
 Click **Connect** in the Kite window. USB or WiFi is under Transport in its Settings (the gear); leave
 Mode on **Full**.
-The phone says it is sharing with one computer.
+The phone says Connected.
 
 Check it: before and after clicking Connect, open <https://ifconfig.me>. After, the address is the
 one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
