@@ -236,8 +236,9 @@ struct Daemon {
 struct Inner {
     session: Option<Active>,
     pairing: Pairing,
-    /// The user disconnected on this computer: a phone's request does not connect again until
-    /// the phone is unplugged or the user connects. See [`auto::pick`].
+    /// The user ended a connection here before it was up: the phone's request for it may still stand
+    /// and is not followed. Over once the phone is asked and has none, is unplugged, or the user
+    /// connects here.
     phone_held: bool,
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
@@ -339,7 +340,12 @@ impl Daemon {
                 {
                     let mut inner = self.inner();
                     inner.auto.held = true;
-                    inner.phone_held = true;
+                    // A phone forgets its request once a tunnel is up, so after one every request is a
+                    // new tap. Before that, the request this ends would start it again.
+                    inner.phone_held = !inner
+                        .session
+                        .as_ref()
+                        .is_some_and(|a| a.shared.snapshot().state == State::Connected);
                 }
                 self.disconnect().await
             }
@@ -715,12 +721,21 @@ impl Daemon {
             return None;
         };
         let probe = self.probe(transport.clone().into()).await;
-        (probe.connect_requested == Some(true)).then_some(request)
+        self.follows(probe.connect_requested).then_some(request)
+    }
+
+    /// Whether to follow a phone that was just asked if it wants to connect; `None` is no answer. A
+    /// request from before a Disconnect here is not followed. It is over once the phone says no.
+    fn follows(&self, wants: Option<bool>) -> bool {
+        let mut inner = self.inner();
+        if wants == Some(false) {
+            inner.phone_held = false;
+        }
+        wants == Some(true) && !inner.phone_held
     }
 
     /// The connection a phone's request would start, on one of the `plugged` USB phones: the
-    /// last one used, else the only one. None while a tunnel is up or after the user
-    /// disconnected here, until no phone is plugged in (see [`auto::pick`]).
+    /// last one used, else the only one. None while a tunnel is up.
     fn phone_connect_target(&self, plugged: &[String]) -> Option<Request> {
         let (mode, kill_switch, listen) = match self.store.last_connection() {
             Some(Request::Connect {
@@ -738,7 +753,10 @@ impl Daemon {
         };
         let mut inner = self.inner();
         let busy = inner.closing || inner.session.as_ref().is_some_and(|a| !a.idle());
-        let serial = auto::pick(true, busy, Some(&last), plugged, &mut inner.phone_held)?;
+        if plugged.is_empty() {
+            inner.phone_held = false;
+        }
+        let serial = auto::pick(true, busy, Some(&last), plugged, &mut false)?;
         Some(Request::Connect {
             transport: kite_ipc::Transport::Usb {
                 serial: Some(serial),
@@ -1141,10 +1159,14 @@ mod tests {
         };
         assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
 
-        // A Disconnect here holds the phone back until it is unplugged.
+        // A Disconnect here before the tunnel is up ends the phone's request too, until the phone says
+        // that it is over.
         // Lifting a leftover firewall block may fail here without admin rights; that is not tested.
         daemon.handle(Request::Disconnect {}, false).await;
-        assert_eq!(daemon.phone_connect_target(&plugged), None);
+        assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
+        assert!(
+            !daemon.follows(Some(true)) && !daemon.follows(None) && !daemon.follows(Some(true))
+        );
         let refused = daemon.start_connection(
             kite_ipc::Transport::Usb { serial: None },
             Mode::Tun,
@@ -1153,8 +1175,12 @@ mod tests {
             true,
         );
         assert!(!refused.ok);
+        assert!(!daemon.follows(Some(false)));
+        assert!(daemon.follows(Some(true)));
+        // Or it is unplugged.
+        daemon.handle(Request::Disconnect {}, false).await;
         assert_eq!(daemon.phone_connect_target(&[]), None);
-        assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
+        assert!(daemon.follows(Some(true)));
         // Or until the user connects on this computer.
         daemon.handle(Request::Disconnect {}, false).await;
         assert!(daemon.inner().phone_held);
