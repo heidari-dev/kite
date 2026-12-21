@@ -928,6 +928,15 @@ fn remember(s: &State) {
     }
 }
 
+/// The last look at the phone was before it was paired; until the next one the window would offer to pair
+/// it again.
+fn found_is_paired(s: &mut State) {
+    if let Some((_, Ok(found))) = &mut s.found {
+        found.paired = true;
+        found.pair_requested = false;
+    }
+}
+
 /// Leaves the page of a finished pairing and connects to that phone.
 #[cfg(not(windows))]
 fn connect_after_pairing(s: &mut State) {
@@ -941,6 +950,7 @@ fn connect_after_pairing(s: &mut State) {
         mode: s.settings.mode,
         kill_switch: s.settings.kill_switch,
     };
+    found_is_paired(s);
     if s.action_pending.is_none() && s.cmds.send(connect).is_ok() {
         s.action_pending = Some(Action::Connect);
     }

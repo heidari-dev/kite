@@ -313,7 +313,10 @@ fn finish(
                 });
                 ui.set_pair_elevation_note("".into());
                 if cmds.send(command).is_ok() {
-                    crate::with_state(|s| s.action_pending = Some(crate::Action::Connect));
+                    crate::with_state(|s| {
+                        crate::found_is_paired(s);
+                        s.action_pending = Some(crate::Action::Connect);
+                    });
                     ui.set_action_pending("Connecting".into());
                 }
                 return;
