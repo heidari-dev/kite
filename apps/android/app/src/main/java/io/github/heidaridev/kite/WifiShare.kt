@@ -95,6 +95,8 @@ internal object WifiShare {
      * null. Cheap when nothing changed, so it can run every few seconds. Worker thread only.
      */
     fun sync(context: Context, relay: Relay?) {
+        // The user's choice, unlike a network that went away: those computers must not dial again.
+        if (relay != null && listening.isNotEmpty() && !enabled(context)) relay.leaveWifi()
         val blocked = relay != null && vpnBlocks(context)
         val want = if (relay != null && enabled(context)) addresses(context) else emptyList()
         try {

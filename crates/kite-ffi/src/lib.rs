@@ -156,6 +156,11 @@ impl Relay {
         self.pairing.discovery()
     }
 
+    /// Whether a paired computer looked for this phone in the last 15 s, over USB or WiFi.
+    pub fn paired_computer_nearby(&self) -> bool {
+        self.pairing.paired_nearby()
+    }
+
     /// Whether that computer connects when [`Relay::request_connect`] asks it to.
     pub fn computer_takes_requests(&self) -> bool {
         self.pairing.takes_requests()
@@ -228,12 +233,17 @@ impl Relay {
     /// tunnels run through goes away; [`Relay::stop`] does it too.
     pub fn leave(&self) {
         self.pairing.leave();
-        let deadline = std::time::Instant::now() + Duration::from_millis(1200);
-        while self.counters.tunnels.load(Ordering::Relaxed) > 0
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        self.wait_for(|c| c.tunnels.load(Ordering::Relaxed) == 0);
+    }
+
+    /// [`Relay::leave`] for the computers on WiFi alone: the user turned sharing over WiFi off.
+    /// Those that come later are served again.
+    pub fn leave_wifi(&self) {
+        self.shared.wifi_off.send_replace(());
+        self.pairing.forget_nearby();
+        self.wait_for(|c| {
+            c.tunnels.load(Ordering::Relaxed) <= c.usb_tunnels.load(Ordering::Relaxed)
+        });
     }
 
     /// Stops the relay and waits up to a few seconds for it. Call it off the UI thread.
@@ -328,6 +338,8 @@ struct Shared {
     pairing: Arc<Pairing>,
     counters: Arc<Counters>,
     admission: Admission,
+    /// Ends the tunnels over WiFi, see [`Relay::leave_wifi`].
+    wifi_off: Arc<tokio::sync::watch::Sender<()>>,
 }
 
 impl Shared {
@@ -342,6 +354,8 @@ impl Shared {
             inner: stream,
             counters: self.counters.clone(),
         };
+        // From before the handshake, so a computer that is still in it hears of the switch too.
+        let mut off = self.wifi_off.subscribe();
         // Unknown computers stop here, unless pairing is open.
         let session = if self.android {
             kite_relay::pair::accept_android(stream, &self.key, &self.pairing).await
@@ -355,8 +369,11 @@ impl Shared {
         let Some(_slot) = self.counters.admit() else {
             return;
         };
-        let _ =
-            kite_relay::pair::serve(session, kite_relay::Config::default(), &self.pairing).await;
+        let off = async {
+            let _ = off.changed().await;
+        };
+        let cfg = kite_relay::Config::default();
+        let _ = kite_relay::pair::serve_until(session, cfg, &self.pairing, off).await;
     }
 }
 
@@ -401,6 +418,14 @@ impl Shared {
 }
 
 impl Relay {
+    /// Waits for tunnels that were told to end, a little longer than their goodbye may take.
+    fn wait_for(&self, done: impl Fn(&Counters) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(1200);
+        while !done(&self.counters) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn run(
         socket_name: Option<String>,
         mut key: Vec<u8>,
@@ -445,6 +470,7 @@ impl Relay {
             pairing: pairing.clone(),
             counters: counters.clone(),
             admission: Admission::default(),
+            wifi_off: Arc::new(tokio::sync::watch::channel(()).0),
         };
         let handle = rt.handle().clone();
         let thread = {

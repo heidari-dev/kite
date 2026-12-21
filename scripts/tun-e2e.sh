@@ -702,6 +702,34 @@ pc dig +short +time=10 +tries=1 example.com A | grep -q . || unit_fail "DNS thro
 check_leaks unit
 echo "unit RSS with the tunnel up: $(rss "$unit_pid")"
 /usr/bin/kite disconnect || unit_fail "kite disconnect through the unit"
+
+echo "== the phone's user turns Kite off"
+unit_state() { /usr/bin/kite status | sed -n 's/^state: //p'; }
+/usr/bin/kite connect --tcp "$RELAY3" --tun || unit_fail "kite connect before the goodbye"
+pkill -USR1 -f "relay-dev $RELAY3" || fail "no relay to turn off"
+states=
+for _ in $(seq 100); do
+  states+=" $(unit_state)"
+  [[ $states == *idle ]] && break
+  sleep 0.1
+done
+[[ $states == *idle ]] || unit_fail "the tunnel outlives the phone's goodbye:$states"
+[[ $states == *reconnecting* ]] && unit_fail "the goodbye was taken for a lost link:$states"
+if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after the phone's goodbye"; fi
+pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after the phone's goodbye"
+# With the kill switch only this computer's user lets traffic out again. The relay stays off: it says
+# goodbye to every tunnel, so the command may never see Connected; the state below tells.
+/usr/bin/kite connect --tcp "$RELAY3" --tun --kill-switch > /dev/null 2>&1 || true
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+# Longer than a lost link is dialled again without it.
+sleep 12
+[ "$(unit_state)" != idle ] || unit_fail "the phone's goodbye ended the kill switch"
+pc curl -sS --max-time 3 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traffic passes after the phone's goodbye"
+check_leaks "goodbye with the kill switch"
+/usr/bin/kite disconnect || unit_fail "kite disconnect after the goodbye"
+pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after the kill switch"
 systemctl stop kite || unit_fail "the unit did not stop cleanly"
 if pc ip link show kite0 2>/dev/null; then fail "kite0 still exists after the unit stopped"; fi
 if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after the unit stopped"; fi

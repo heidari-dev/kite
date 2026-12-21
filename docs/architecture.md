@@ -279,8 +279,8 @@ claim a match. Over a cable, where nobody on the network can answer, Done clicks
 the user cancels. The phone stores the computer and shows Paired only after the computer's final OK.
 The computer waits the code's whole two minutes for the phone, not one protocol step.
 
-The computer opens every yamux stream but one: when the user turns Kite off on the phone, or removes the
-computer there, the phone opens a stream to say so. The computer then ends the connection instead of
+The computer opens every yamux stream but one: when the user turns Kite off on the phone (or only
+Share over WiFi, for the computers there), or removes the computer there, the phone opens a stream to say so. The computer then ends the connection instead of
 dialling a lost link again, and auto-connect waits for the next plug-in. With the kill switch on, only
 the computer's user ends it: traffic stays blocked and the phone is dialled until it is back.
 

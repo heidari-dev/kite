@@ -537,6 +537,7 @@ class MainActivity : Activity() {
         // The relay's own list: the saved copy lags a new pairing.
         val peers = relay?.peers() ?: RelayService.paired
         val discovered = relay?.discoveredComputer()
+        val ready = discovered == true || relay?.pairedComputerNearby() == true
         // The computer's user can turn off "Let the phone start the connection"; Connect would do nothing.
         val askable = relay?.computerTakesRequests() == true
         val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
@@ -657,7 +658,7 @@ class MainActivity : Activity() {
                 connecting -> getString(R.string.connecting)
                 relay == null -> getString(R.string.status_starting)
                 tunnels > 0 -> getString(R.string.status_connected)
-                discovered == true -> getString(R.string.status_ready)
+                ready -> getString(R.string.status_ready)
                 else -> getString(R.string.status_waiting)
             },
         )
@@ -675,10 +676,12 @@ class MainActivity : Activity() {
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
                 vpnBlocks -> getString(R.string.wifi_blocked)
                 // What to do comes before what happened: there is no Connect here to do it with.
-                discovered == true && !askable -> getString(R.string.connect_there)
+                discovered == true && !askable -> getString(R.string.connect_there_or_allow)
                 notice != 0 -> getString(notice)
                 connecting || relay == null -> ""
                 discovered == true -> getString(R.string.usb)
+                // Over WiFi only the computer starts a connection.
+                ready -> getString(R.string.connect_there)
                 else -> getString(R.string.open_kite)
             },
         )
