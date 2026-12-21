@@ -36,8 +36,11 @@ function Fail([string]$Message) {
     throw "FAIL: $Message"
 }
 
-function Msiexec([string]$What, [string]$Name) {
-    $p = Start-Process msiexec.exe -ArgumentList $What, "`"$Msi`"", '/qn', '/l*v', "`"$log\$Name.log`"" -Wait -PassThru
+function Msiexec([string]$What, [string]$Name, [string]$Ui = '/qn') {
+    $p = Start-Process msiexec.exe -ArgumentList $What, "`"$Msi`"", $Ui, '/l*v', "`"$log\$Name.log`"" -PassThru
+    $null = $p.Handle # or there is no exit code
+    # A window that waits for an answer would never end.
+    if (-not $p.WaitForExit(240000)) { Fail "msiexec $What did not end" }
     if ($p.ExitCode -ne 0) { Fail "msiexec $What exited with $($p.ExitCode)" }
 }
 
@@ -115,8 +118,21 @@ function Check-TunnelGone([string]$When) {
 }
 if ($Newer) {
     $relay = Connect-Full
+    # The app is open too, as it is for everybody who updates. The installer must end it without help
+    # from Windows, which cannot close it, and open the new one.
+    $open = Start-Process (Join-Path $app 'kite-desktop.exe') -PassThru
+    Start-Sleep -Seconds 5
+    Check (-not $open.HasExited) 'the app does not run'
+    $since = Get-Date
     $Msi = (Resolve-Path $Newer).Path
-    Msiexec '/i' 'upgrade'
+    Msiexec '/i' 'upgrade' '/qb!-'
+    $took = [int]((Get-Date) - $since).TotalSeconds
+    $restarts = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-RestartManager'; Id = 10002, 10006, 10010; StartTime = $since } -ErrorAction SilentlyContinue
+    if ($restarts) { Fail "Windows had to close something during the upgrade: $($restarts.Message -join '; ')" }
+    Check $open.HasExited 'the old app still runs after the upgrade'
+    foreach ($i in 1..20) { if (Get-Process kite-desktop -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 500 }
+    Check ($null -ne (Get-Process kite-desktop -ErrorAction SilentlyContinue)) 'the app did not come back after the upgrade'
+    Write-Host "upgraded with the app open in $took s: it was closed and came back"
     Check-TunnelGone 'after an upgrade while connected'
     Check ((Get-Service Kite).Status -eq 'Running') 'the service does not run after the upgrade'
     Stop-Process -Id $relay.Id -Force
