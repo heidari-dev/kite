@@ -46,7 +46,7 @@ fn main() -> io::Result<()> {
             .is_err()
         {
             let stream = tokio::net::TcpStream::connect(&addr).await?;
-            pair::probe_with_key(stream, &key, &[phone]).await?;
+            pair::probe_with_key(stream, &key, &[phone], true).await?;
         }
         let stream = tokio::net::TcpStream::connect(&addr).await?;
         let _tunnel = pair::connect(stream, &key, &[phone]).await?;

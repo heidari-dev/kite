@@ -57,8 +57,8 @@ plugged in by USB with USB debugging allowed. It uses the mode and kill switch o
 successful connection (Full mode with the kill switch off if there was none), always over USB.
 Nothing is sent over WiFi for this, and nothing is dialled unless such a phone is plugged in. A
 tap on the phone also works after you clicked Disconnect on the computer. Turn off
-**Let the phone connect by itself** in Settings to start connections only from the computer. This setting is independent of automatic USB plug-in
-connections.
+**Let the phone start the connection** in Settings to start connections only from the computer; the
+phone then shows no Connect. This setting is independent of automatic USB plug-in connections.
 
 The tray icon is Slint's own (no extra crate: Slint uses the Windows notification area API and
 `ksni` is only for Linux). Windows 11 puts a new icon in the overflow flyout of the taskbar; drag

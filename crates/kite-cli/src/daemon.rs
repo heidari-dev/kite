@@ -251,7 +251,7 @@ struct Inner {
 #[derive(Default)]
 struct Auto {
     on: bool,
-    /// The user disconnected: see [`auto::pick`].
+    /// The user disconnected, here or on the phone: see [`auto::pick`].
     held: bool,
     /// An attempt is going on, so the next one is not logged again.
     trying: bool,
@@ -594,13 +594,19 @@ impl Daemon {
         let busy = |i: &Inner| i.closing || i.session.as_ref().is_some_and(|a| !a.idle());
         {
             let mut inner = self.inner();
+            // Not before the tunnel is down: until then it says Connected, which lets go again below.
+            let left = |a: &Active| a.idle() && a.shared.take_phone_left();
+            if inner.session.as_ref().is_some_and(left) {
+                inner.auto.held = true;
+            }
             if !inner.auto.on {
                 return;
             }
+            // A tunnel that a Disconnect is taking down still says Connected, and must stay held.
             let up = |i: &Inner| {
-                i.session
-                    .as_ref()
-                    .is_some_and(|a| a.shared.snapshot().state == State::Connected)
+                i.session.as_ref().is_some_and(|a| {
+                    a.stop.is_some() && a.shared.snapshot().state == State::Connected
+                })
             };
             if up(&inner) {
                 // It worked: the next unplug starts from nothing, and a drop is tried again.
@@ -615,9 +621,22 @@ impl Daemon {
         let Ok(Some(last)) = self.store.last_usb() else {
             return;
         };
-        let Ok(Ok(found)) = timeout(LOOK_TIMEOUT, kite_link::devices()).await else {
+        let look = || timeout(LOOK_TIMEOUT, kite_link::devices());
+        let Ok(Ok(mut found)) = look().await else {
             return;
         };
+        if self.inner().auto.held {
+            // An adb server that is starting lists nothing for a moment. That is not an unplug.
+            if !auto::plugged(&last, &found) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Ok(Ok(again)) = look().await else { return };
+                found = again;
+            }
+            if auto::plugged(&last, &found) {
+                self.inner().auto.trying = false;
+                return;
+            }
+        }
         // adb's `device`, and `iPhone` from kite-link: not `unauthorized` or `offline`.
         let phones: Vec<String> = found
             .into_iter()
@@ -804,13 +823,15 @@ impl Daemon {
             Err(error) => return Response::err(error.to_string()),
         };
         let phones = phones.as_slice();
+        let takes_requests = self.store.allow_phone_connect();
         let attempt = |authenticated| async move {
             let mut stream =
                 tokio::time::timeout_at(deadline, crate::dial(transport, false, &self.store))
                     .await??;
             let reply = if authenticated {
                 let key = self.store.key()?;
-                tokio::time::timeout_at(deadline, pair::probe_with_key(&mut stream, &key, phones))
+                let probe = pair::probe_with_key(&mut stream, &key, phones, takes_requests);
+                tokio::time::timeout_at(deadline, probe)
                     .await
                     .map(|reply| reply.map(|(availability, phone)| (availability, Some(phone))))
             } else {
@@ -1469,6 +1490,109 @@ mod tests {
         .await
         .unwrap();
         assert!(again.unwrap().contains("not paired"));
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_on_either_side_is_not_undone() {
+        use kite_relay::{noise::StaticKey, pair};
+        let d = start("disconnects").await;
+        let daemon = daemon_at(&d);
+        let phone = Arc::new(StaticKey::generate().unwrap());
+        daemon.store.add_phone(phone.public().unwrap()).unwrap();
+        let computer = daemon.store.key().unwrap().public().unwrap();
+        daemon.inner().auto.on = true;
+        let state = || {
+            let status = daemon.status().status.unwrap();
+            (status.state, status.error)
+        };
+        let until = |want: State| async move {
+            let there = async {
+                while state().0 != want {
+                    assert_ne!((state().0, want), (State::Reconnecting, State::Idle));
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let there = timeout(Duration::from_secs(5), there).await;
+            assert!(there.is_ok(), "never {want:?}: {:?}", state());
+        };
+        for kill_switch in [false, true] {
+            let pairing = Arc::new(pair::Pairing::new(vec![computer]));
+            let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = relay.local_addr().unwrap().to_string();
+            let (key, theirs) = (phone.clone(), pairing.clone());
+            let relay = tokio::spawn(async move {
+                while let Ok((stream, _)) = relay.accept().await {
+                    let (key, pairing) = (key.clone(), theirs.clone());
+                    tokio::spawn(async move {
+                        let session = pair::accept(stream, &key, &pairing).await?;
+                        let session = session.expect("a tunnel");
+                        pair::serve(session, kite_relay::Config::default(), &pairing).await
+                    });
+                }
+            });
+            let connect = || {
+                daemon.connect(
+                    kite_ipc::Transport::Tcp { addr: addr.clone() },
+                    Mode::Proxy,
+                    kill_switch,
+                    Some("127.0.0.1:0".parse().unwrap()),
+                )
+            };
+            assert!(connect().ok);
+            until(State::Connected).await;
+            daemon.auto_connect().await;
+            assert!(!daemon.inner().auto.held);
+
+            // Here: a look while the tunnel is still coming down does not forget the Disconnect.
+            daemon.inner().auto.held = true;
+            let stop = daemon.inner().session.as_mut().unwrap().stop.take();
+            daemon.auto_connect().await;
+            assert_eq!(state().0, State::Connected);
+            assert!(daemon.inner().auto.held);
+            stop.unwrap().send(()).unwrap();
+            until(State::Idle).await;
+
+            // On the phone, with looks while the tunnel is still coming down.
+            assert!(connect().ok);
+            until(State::Connected).await;
+            let stop = {
+                let mut inner = daemon.inner();
+                let session = inner.session.as_mut().unwrap();
+                session.shared.set_phone_left();
+                session.stop.take()
+            };
+            daemon.auto_connect().await;
+            daemon.auto_connect().await;
+            stop.unwrap().send(()).unwrap();
+            until(State::Idle).await;
+            daemon.inner().auto.held = false;
+            daemon.auto_connect().await;
+            assert!(daemon.inner().auto.held);
+
+            // On the phone: no redial, no error, and auto-connect waits for the next plug-in.
+            assert!(connect().ok);
+            until(State::Connected).await;
+            daemon.auto_connect().await;
+            pairing.leave();
+            if kill_switch {
+                // Only this computer's user lifts the block.
+                until(State::Reconnecting).await;
+                daemon.disconnect().await;
+            } else {
+                until(State::Idle).await;
+                assert_eq!(state().1, None);
+                daemon.auto_connect().await;
+                assert!(daemon.inner().auto.held);
+                daemon.inner().auto.held = false;
+                daemon.auto_connect().await;
+                assert!(
+                    !daemon.inner().auto.held,
+                    "held again without a new disconnect"
+                );
+            }
+            relay.abort();
+        }
         d.end().await;
     }
 

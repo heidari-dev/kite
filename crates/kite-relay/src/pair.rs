@@ -54,6 +54,10 @@ const PROBE_READY: u8 = 7;
 const PROBE_PAIR_REQUESTED: u8 = 8;
 const PROBE_PAIRED: u8 = 9;
 const PROBE_CONNECT_REQUESTED: u8 = 10;
+/// After a probe's reply: this computer does not follow a request to connect.
+const NO_REQUESTS: u8 = 11;
+/// How long the phone waits for that. A computer that follows them just hangs up.
+const NOTE_TIMEOUT: Duration = Duration::from_secs(1);
 const DISCOVERY_LIFETIME: Duration = Duration::from_secs(15);
 
 /// How long a code is valid, and how long pairing stays open after [`Pairing::open`].
@@ -76,6 +80,8 @@ pub struct Pairing {
     answered: Notify,
     /// Bumped on every removal, so a tunnel can notice its computer was unpaired.
     removals: watch::Sender<()>,
+    /// The user turned the relay off.
+    left: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -91,6 +97,8 @@ struct State {
     seen_until: Option<Instant>,
     paired_probe: Option<([u8; KEY_LEN], Instant)>,
     connect_request: Option<([u8; KEY_LEN], Instant)>,
+    /// The computer of `paired_probe` said it does not follow requests to connect.
+    no_requests: bool,
 }
 
 struct DisplayRequest {
@@ -121,7 +129,14 @@ impl Pairing {
             }),
             answered: Notify::new(),
             removals: watch::channel(()).0,
+            left: watch::channel(false).0,
         }
+    }
+
+    /// The user turns the relay off: every tunnel ends, now and from here on, and its computer is
+    /// told that this was meant.
+    pub fn leave(&self) {
+        self.left.send_replace(true);
     }
 
     /// Lets one more computer pair within [`CODE_LIFETIME`]. Call it only when the user asks
@@ -172,13 +187,18 @@ impl Pairing {
         })
     }
 
+    /// Whether the paired computer on USB follows a request to connect. Its user can turn that off.
+    pub fn takes_requests(&self) -> bool {
+        !self.lock().no_requests
+    }
+
     /// A local user asks the paired computer that probed over USB in the last 15 s to connect.
     pub fn request_connect(&self) -> bool {
         let mut state = self.lock();
         let now = Instant::now();
         let Some((key, _)) = state
             .paired_probe
-            .filter(|(key, until)| now < *until && state.peers.contains(key))
+            .filter(|(key, until)| now < *until && state.peers.contains(key) && !state.no_requests)
         else {
             return false;
         };
@@ -533,6 +553,10 @@ where
     if peer.purpose == Purpose::Probe {
         let response = pairing.discovery_reply(peer.key, usb);
         send(&mut s, &[response]).await?;
+        if usb && pairing.knows(&peer.key) {
+            let note = tokio::time::timeout(NOTE_TIMEOUT, s.read_u8()).await;
+            pairing.lock().no_requests = matches!(note, Ok(Ok(NO_REQUESTS)));
+        }
         return Ok(None);
     }
     let display = desktop_display && peer.purpose == Purpose::UsbDisplay;
@@ -638,8 +662,9 @@ where
     Ok(())
 }
 
-/// Phone side: serves the tunnel of `session` (see [`crate::serve`]) until it ends or its
-/// computer is removed from `pairing`, which drops every stream at once.
+/// Phone side: serves the tunnel of `session` (see [`crate::serve`]) until it ends, the user turns
+/// the relay off ([`Pairing::leave`]) or its computer is removed from `pairing`. The last two drop
+/// every stream at once and tell the computer.
 pub async fn serve<T>(session: Session<T>, cfg: crate::Config, pairing: &Pairing) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -647,10 +672,18 @@ where
     let Some(key) = session.peer_key() else {
         return Err(denied("session without a peer key"));
     };
-    tokio::select! {
-        r = crate::serve(session, cfg) => r,
-        () = pairing.unpaired(&key) => Err(denied("computer was unpaired")),
+    let mut left = pairing.left.subscribe();
+    let leave = async {
+        tokio::select! {
+            _ = left.wait_for(|left| *left) => {}
+            () = pairing.unpaired(&key) => {}
+        }
+    };
+    let ended = crate::serve_until(session, cfg, leave).await;
+    if !pairing.knows(&key) {
+        return Err(denied("computer was unpaired"));
     }
+    ended
 }
 
 /// Computer side: runs the handshake with a phone whose key is in `phones` and returns the
@@ -693,10 +726,13 @@ where
 }
 
 /// Polls a pinned phone using this computer's stored key. Also says which pinned phone answered.
+/// `takes_requests`: whether this computer follows a phone that asks it to connect. The phone does
+/// not offer Connect otherwise.
 pub async fn probe_with_key<T>(
     io: T,
     key: &StaticKey,
     phones: &[[u8; KEY_LEN]],
+    takes_requests: bool,
 ) -> io::Result<(PhoneAvailability, [u8; KEY_LEN])>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -704,7 +740,7 @@ where
     if phones.is_empty() {
         return Err(denied("no pinned phone for discovery"));
     }
-    probe_peer(io, key, phones).await
+    probe_peer(io, key, phones, takes_requests).await
 }
 
 async fn probe_on<T>(
@@ -715,13 +751,16 @@ async fn probe_on<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    probe_peer(io, key, phones).await.map(|(reply, _)| reply)
+    probe_peer(io, key, phones, true)
+        .await
+        .map(|(reply, _)| reply)
 }
 
 async fn probe_peer<T>(
     io: T,
     key: &StaticKey,
     phones: &[[u8; KEY_LEN]],
+    takes_requests: bool,
 ) -> io::Result<(PhoneAvailability, [u8; KEY_LEN])>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -739,6 +778,10 @@ where
             ))
         }
     };
+    if !takes_requests {
+        // A phone from before this has hung up already.
+        let _ = send(&mut s, &[NO_REQUESTS]).await;
+    }
     Ok((reply, peer.key))
 }
 
@@ -1308,13 +1351,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_computer_that_follows_no_requests_is_not_asked() {
+        let (phone, computer) = (key(), key());
+        let pinned = [phone.public().unwrap()];
+        let pairing = Pairing::new(vec![computer.public().unwrap()]);
+        // Its user turns that off, and on again.
+        for takes in [true, false, true] {
+            let (desktop, android) = duplex(4096);
+            let (reply, accepted) = tokio::join!(
+                probe_with_key(desktop, &computer, &pinned, takes),
+                accept_android_usb(android, &phone, &pairing),
+            );
+            reply.unwrap();
+            assert!(accepted.unwrap().is_none());
+            assert_eq!(pairing.discovery(), Some(true));
+            assert_eq!(pairing.takes_requests(), takes);
+            assert_eq!(pairing.request_connect(), takes);
+        }
+    }
+
+    #[tokio::test]
     async fn a_probe_with_the_stored_key_names_the_phone_that_answered() {
         let (phone, computer, other) = (key(), key(), key());
         let pinned = [other.public().unwrap(), phone.public().unwrap()];
         let pairing = Pairing::new(vec![computer.public().unwrap()]);
         let (desktop, android) = duplex(4096);
         let (reply, _) = tokio::join!(
-            probe_with_key(desktop, &computer, &pinned),
+            probe_with_key(desktop, &computer, &pinned, true),
             accept_android_usb(android, &phone, &pairing),
         );
         assert_eq!(

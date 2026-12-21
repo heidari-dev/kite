@@ -404,8 +404,8 @@ minute and a half, Kite stops trying until the phone is unplugged and plugged in
 Disconnect. With several phones and none of them the remembered one, it does nothing. Pairing is
 unchanged: a phone that is not paired is refused as before.
 
-When you press Disconnect while the phone stays plugged in, the daemon does not connect again until
-the phone has been unplugged and plugged in again. USB only: there is no automatic connection over
+When you press Disconnect, or turn Kite off on the phone, while the phone stays plugged in, the
+daemon does not connect again by itself until the phone has been unplugged and plugged in again. USB only: there is no automatic connection over
 WiFi. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
 
 ## kite encrypted-dns

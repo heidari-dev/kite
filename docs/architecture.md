@@ -275,9 +275,15 @@ derives a 6-digit code from the handshake. Older phones show it and the user typ
 computer. The Android app works the other way: the computer shows the code, the user types it on the
 phone, and once the phone says Code accepted the user clicks Done on the computer. Only that click
 makes the computer store the phone, because whatever answered its dial could work out the code and
-claim a match. Over a cable, where nobody on the network can answer, Done clicks itself after 7 s unless
+claim a match. Over a cable, where nobody on the network can answer, Done clicks itself after 5 s unless
 the user cancels. The phone stores the computer and shows Paired only after the computer's final OK.
 The computer waits the code's whole two minutes for the phone, not one protocol step.
+
+The computer opens every yamux stream but one: when the user turns Kite off on the phone, or removes the
+computer there, the phone opens a stream to say so. The computer then ends the connection instead of
+dialling a lost link again, and auto-connect waits for the next plug-in. With the kill switch on, only
+the computer's user ends it: traffic stays blocked and the phone is dialled until it is back.
+
 Where the code comes from, why a man in the middle cannot match it, and the limits on attempts are in
 [`kite-relay/src/pair.rs`](../crates/kite-relay/src/pair.rs) and the
 [threat model](threat-model.md).

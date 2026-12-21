@@ -136,7 +136,7 @@ screens() {
   tap back
   wait_for "Connected"; settle; shot "$1-9-home"
   tap kite
-  wait_for "Off"; settle; sleep 1; shot "$1-10-off"
+  wait_for "Tap the kite"; settle; sleep 1; shot "$1-10-off"
   exec 3>&-
   wait "$pid" || true
   rm -f "$fifo"

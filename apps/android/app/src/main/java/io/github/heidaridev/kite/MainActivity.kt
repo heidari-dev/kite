@@ -537,6 +537,8 @@ class MainActivity : Activity() {
         // The relay's own list: the saved copy lags a new pairing.
         val peers = relay?.peers() ?: RelayService.paired
         val discovered = relay?.discoveredComputer()
+        // The computer's user can turn off "Let the phone start the connection"; Connect would do nothing.
+        val askable = relay?.computerTakesRequests() == true
         val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
         val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
         val noWifi = wifi.isChecked && serving && WifiShare.synced && wifiError == null && WifiShare.listening.isEmpty()
@@ -636,7 +638,9 @@ class MainActivity : Activity() {
         )
         kite.setAction(getString(if (serving && !stopping) R.string.stop else R.string.start))
         measure(stats)
-        tapHint.visibility = if (step == 1 && error == null) View.VISIBLE else View.GONE
+        // Off says one thing, like step 1: what to tap.
+        val off = step <= 1 && !starting && error == null
+        tapHint.visibility = if (off || step == 1 && error == null) View.VISIBLE else View.GONE
         syncBlink(tapHint.visibility == View.VISIBLE)
 
         val status = findViewById<TextView>(R.id.status)
@@ -649,7 +653,7 @@ class MainActivity : Activity() {
                 accepted -> getString(R.string.code_accepted)
                 pairing -> getString(R.string.open_kite)
                 error != null -> getString(R.string.status_error)
-                !serving || stopping -> getString(R.string.status_stopped)
+                off -> ""
                 connecting -> getString(R.string.connecting)
                 relay == null -> getString(R.string.status_starting)
                 tunnels > 0 -> getString(R.string.status_connected)
@@ -667,9 +671,11 @@ class MainActivity : Activity() {
                 pairing -> emphasized(R.string.open_kite_hint, R.string.pair_this_phone)
                 error != null -> getString(R.string.error_plain)
                 step == 1 -> ""
-                stopping || !serving -> getString(R.string.off_hint)
+                off -> ""
                 tunnels > 0 -> connectedLine(tunnels, stats?.usbTunnels?.toInt() ?: 0, now)
                 vpnBlocks -> getString(R.string.wifi_blocked)
+                // What to do comes before what happened: there is no Connect here to do it with.
+                discovered == true && !askable -> getString(R.string.connect_there)
                 notice != 0 -> getString(notice)
                 connecting || relay == null -> ""
                 discovered == true -> getString(R.string.usb)
@@ -730,7 +736,7 @@ class MainActivity : Activity() {
             step != 0 -> 0
             connecting -> R.string.cancel
             error != null -> R.string.try_again
-            serving && tunnels == 0 && discovered == true -> R.string.connect
+            serving && tunnels == 0 && discovered == true && askable -> R.string.connect
             else -> 0
         }
         bar.visibility = if (actionId == 0) View.GONE else View.VISIBLE
@@ -834,7 +840,7 @@ class MainActivity : Activity() {
         if (stepper.contentDescription != spoken) stepper.contentDescription = spoken
     }
 
-    /** "Tap the kite" blinks softly while step 1 shows; never with animations off or out of sight. */
+    /** "Tap the kite" blinks softly in step 1 and while Kite is off; never with animations off or out of sight. */
     private fun syncBlink(on: Boolean) {
         if (on && resumed && ValueAnimator.areAnimatorsEnabled()) {
             if (blink == null) {
@@ -869,7 +875,11 @@ class MainActivity : Activity() {
             } else if (current.accepted && current.relay === relay &&
                 current.relay.peers().any { fingerprint(it) == current.request.fingerprint }
             ) {
-                return // paired; the next look goes home
+                // Paired. [show] sees a new computer by itself, but not one this phone knew already:
+                // removed on the computer only, it is no longer in the computer's list, still in ours.
+                RelayService.savePeers(this)
+                endSteps()
+                return
             } else {
                 closeAttempt(current, R.string.pairing_ended)
                 return

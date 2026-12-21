@@ -86,7 +86,7 @@ Plug in the phone, tap the kite on the phone, press Connect. To skip the last st
 **Auto-connect on USB plug-in** in the Kite window's Settings (or run `kite auto-connect on`): the
 computer then repeats your last USB connection by itself, and it keeps trying while you start
 sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
-plug it in again, and so it does after you press Disconnect.
+plug it in again, and so it does after you press Disconnect or turn Kite off on the phone.
 
 ## Options worth knowing
 

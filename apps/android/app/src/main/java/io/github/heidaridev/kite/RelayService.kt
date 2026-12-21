@@ -105,7 +105,9 @@ class RelayService : Service() {
         worker.execute {
             val stopped = running
             running = null
-            // First, so the root gate ends before the socket it uses is free for another app.
+            // Before anything the tunnels run through goes: the computers hear that the user meant it.
+            stopped?.leave()
+            // Then the root gate, before the socket it uses is free for another app.
             WifiShare.sync(context, null)
             if (stopped != null) {
                 guarded { save(context, stopped) }

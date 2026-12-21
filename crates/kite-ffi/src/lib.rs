@@ -156,6 +156,11 @@ impl Relay {
         self.pairing.discovery()
     }
 
+    /// Whether that computer connects when [`Relay::request_connect`] asks it to.
+    pub fn computer_takes_requests(&self) -> bool {
+        self.pairing.takes_requests()
+    }
+
     pub fn request_connect(&self) -> bool {
         self.pairing.request_connect()
     }
@@ -218,8 +223,22 @@ impl Relay {
         key.try_into().is_ok_and(|k| self.pairing.remove(&k))
     }
 
+    /// Ends every tunnel and tells the computers that the user meant it, so they do not dial again.
+    /// Waits up to a moment for them to hang up. Call it off the UI thread, before anything the
+    /// tunnels run through goes away; [`Relay::stop`] does it too.
+    pub fn leave(&self) {
+        self.pairing.leave();
+        let deadline = std::time::Instant::now() + Duration::from_millis(1200);
+        while self.counters.tunnels.load(Ordering::Relaxed) > 0
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Stops the relay and waits up to a few seconds for it. Call it off the UI thread.
     pub fn stop(&self) {
+        self.leave();
         drop(
             self.stop
                 .lock()
