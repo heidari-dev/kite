@@ -531,6 +531,24 @@ async fn pipe<L>(
     }
 }
 
+/// The tunnel ended because the phone's user ended it, not because the link was lost.
+#[derive(Debug)]
+pub struct PhoneLeft;
+
+impl std::fmt::Display for PhoneLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the phone disconnected")
+    }
+}
+
+impl std::error::Error for PhoneLeft {}
+
+impl PhoneLeft {
+    pub fn is(e: &io::Error) -> bool {
+        e.get_ref().is_some_and(|e| e.is::<Self>())
+    }
+}
+
 /// Runs the yamux client on `tunnel` and opens a stream for each request. Closes the tunnel cleanly
 /// once every request sender is gone; an error if the relay closed it or it failed.
 async fn drive<T>(tunnel: T, mut requests: mpsc::Receiver<OpenRequest>) -> io::Result<()>
@@ -588,9 +606,9 @@ where
                 Poll::Pending => waiting = Some(tx),
             }
         }
-        // Polling inbound is what moves bytes. The relay never opens streams; any it does is dropped.
+        // Polling inbound is what moves bytes. The relay opens a stream only to say goodbye.
         match conn.poll_next_inbound(cx) {
-            Poll::Ready(Some(Ok(_))) => {}
+            Poll::Ready(Some(Ok(_))) => return Poll::Ready(Err(io::Error::other(PhoneLeft))),
             Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(io::Error::other(e))),
             Poll::Ready(None) => {
                 return Poll::Ready(Err(io::Error::new(
@@ -937,6 +955,38 @@ pub(crate) mod tests {
         let p = proxy(tunnel).await;
         drop(relay);
         assert!(p.task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_is_turned_off_says_so_also_under_load() {
+        let echo = echo_server().await;
+        // Real sockets: closing one with unread data resets it, which must not hide the goodbye.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (far, _) = listener.accept().await.unwrap();
+        let (off, left) = oneshot::channel::<()>();
+        let cfg = kite_relay::Config {
+            allow_loopback: true,
+            ..kite_relay::Config::default()
+        };
+        let relay = tokio::spawn(kite_relay::serve_until(far, cfg, async {
+            let _ = left.await;
+        }));
+        let p = proxy(near).await;
+        let mut s = TcpStream::connect(p.addr).await.unwrap();
+        assert_eq!(socks_connect(&mut s, echo).await, 0);
+        let (mut back, mut there) = s.into_split();
+        tokio::spawn(async move { while there.write_all(&[7; 32 * 1024]).await.is_ok() {} });
+        let mut buf = vec![0; 256 * 1024];
+        back.read_exact(&mut buf).await.unwrap();
+        tokio::spawn(async move { while matches!(back.read(&mut buf).await, Ok(1..)) {} });
+        off.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), p.task).await;
+        let e = ended.expect("still up").unwrap().unwrap_err();
+        assert!(PhoneLeft::is(&e), "{e}");
+        relay.await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -51,7 +51,7 @@ Pairing tells each side which device to trust.
 3. On the Mac, open **Kite** from Applications and click **Pair this phone**. The window shows a
    6-digit code: type it into Kite on the phone. You have three tries before you need another code.
 4. When the phone says Code accepted, click **Done** on the Mac; the phone then shows Paired. Over
-   the cable Done fills up and clicks itself after 7 seconds; over WiFi you click it. The
+   the cable Done fills up and clicks itself after 5 seconds; over WiFi you click it. The
    Mac trusts the phone only after Done, so click **Cancel** instead if the phone does not accept
    the code.
 
@@ -79,7 +79,7 @@ Plug in the phone, tap the kite on the phone, click Connect. To skip the last st
 **Auto-connect on USB plug-in** in the Kite window's Settings (or run `kite auto-connect on`): the
 computer then repeats your last USB connection by itself, and it keeps trying while you start
 sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
-plug it in again, and so it does after you click Disconnect.
+plug it in again, and so it does after you click Disconnect or turn Kite off on the phone.
 
 ## Good to know
 

@@ -50,7 +50,7 @@ Windows asks for administrator permission.
 4. Read the six-digit code in the main Kite window on Windows and type it into Kite on the phone.
    You have three tries before you need another code.
 5. When the phone says Code accepted, click **Done** on the computer; the phone then shows Paired.
-   Over the cable Done fills up and clicks itself after 7 seconds; over WiFi you click it.
+   Over the cable Done fills up and clicks itself after 5 seconds; over WiFi you click it.
    The computer trusts the phone only after Done, so click **Cancel** instead if the phone does not
    accept the code.
 
@@ -82,7 +82,7 @@ Plug in the phone, tap the kite on the phone, click Connect. To skip the last st
 **Auto-connect on USB plug-in** in the Kite window's Settings (or run `kite auto-connect on`): the
 computer then repeats your last USB connection by itself, and it keeps trying while you start
 sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
-plug it in again, and so it does after you click Disconnect.
+plug it in again, and so it does after you click Disconnect or turn Kite off on the phone.
 
 ## Good to know
 

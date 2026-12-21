@@ -242,7 +242,7 @@ component PairDone inherits Btn {
     in property <bool> saving;
     in property <bool> paired;
     /// Seconds until the click.
-    property <int> steps: 7;
+    property <int> steps: 5;
     property <int> step;
     property <string> label: root.paired ? "Paired" : "Done";
     property <float> filled: root.by-itself && !root.saving && !root.paired ? min(root.step / root.steps, 1) : 1;
@@ -1379,8 +1379,8 @@ export component AppWindow inherits Window {
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
-                        text: "Let the phone connect by itself";
-                        subtitle: "Over USB, with a paired phone";
+                        text: "Let the phone start the connection";
+                        subtitle: "With its Connect button, over USB";
                         checked: root.allow-phone-connect;
                         toggled(on) => { root.set-allow-phone-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }

@@ -81,6 +81,15 @@ pub fn pick(
     (on && !busy && !*held).then(|| phone.clone())
 }
 
+/// Whether the phone to repeat the connection with is on the cable, whatever its state. Turning USB
+/// debugging off and on, say, is not plugging it in again.
+pub fn plugged(last: &Last, found: &[(String, String)]) -> bool {
+    match &last.serial {
+        Some(serial) => found.iter().any(|(s, _)| s == serial),
+        None => !found.is_empty(),
+    }
+}
+
 /// How often the daemon looks for a plugged-in phone. A look at the USB bus costs well under a
 /// millisecond of CPU.
 pub const POLL: Duration = Duration::from_secs(2);
@@ -217,6 +226,13 @@ mod tests {
         assert_eq!(pick(true, false, Some(&l), &[], &mut held), None);
         assert!(!held);
         assert_eq!(pick(true, false, Some(&l), &a, &mut held), Some("A".into()));
+    }
+
+    #[test]
+    fn a_phone_in_any_state_is_still_plugged_in() {
+        let found = [("A".to_string(), "offline".to_string())];
+        assert!(plugged(&last(Some("A")), &found) && plugged(&last(None), &found));
+        assert!(!plugged(&last(Some("B")), &found) && !plugged(&last(None), &[]));
     }
 
     #[test]

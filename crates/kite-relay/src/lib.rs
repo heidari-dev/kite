@@ -2,14 +2,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::task::JoinSet;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
@@ -32,6 +32,9 @@ pub const MAX_STREAMS: usize = 1024;
 /// from before it refuse the address like any other that does not route.
 pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7301);
 
+/// How long a tunnel that this side ends waits for the computer to hang up.
+const GOODBYE: Duration = Duration::from_secs(1);
+
 /// Serves one tunnel: a yamux server on `tunnel` where every inbound stream is a SOCKS5 session.
 /// Returns when the tunnel closes, fails or carries no session for the idle timeout; its sessions
 /// are dropped with it.
@@ -39,6 +42,21 @@ pub async fn serve<T>(tunnel: T, cfg: Config) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
+    serve_until(tunnel, cfg, std::future::pending()).await
+}
+
+/// [`serve`], until the phone's user ends it with `leave`. The computer is told, so that it does not
+/// take the end for a lost link and dial again: a stream from this side, which it never gets
+/// otherwise, says so. Computers from before it drop the stream and see the tunnel close.
+pub async fn serve_until<T>(
+    tunnel: T,
+    cfg: Config,
+    leave: impl Future<Output = ()>,
+) -> io::Result<()>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    tokio::pin!(leave);
     let mut mux = yamux::Config::default();
     // Yamux closes the whole tunnel past its own limit. The computer cannot know how many of the
     // streams it dropped are still open here, so that limit leaves room to refuse just the new one.
@@ -70,6 +88,7 @@ where
                 Some(Err(e)) => return Err(io::Error::other(e)),
                 None => return Ok(()),
             },
+            () = &mut leave => break,
             Some(_) = sessions.join_next() => {}
             // Yamux answers pings internally, so they don't keep an empty tunnel alive.
             _ = tokio::time::sleep(cfg.idle_timeout), if sessions.is_empty() => {
@@ -77,6 +96,19 @@ where
             }
         }
     }
+    drop(sessions);
+    let goodbye = async {
+        let stream = poll_fn(|cx| conn.poll_new_outbound(cx)).await;
+        let mut stream = stream.map_err(io::Error::other)?.compat();
+        // The computer learns of a stream with its first byte.
+        stream.write_all(&[0]).await?;
+        // Reading on until it hangs up: closing with its data unread would reset the connection, and
+        // the reset can overtake the goodbye.
+        while let Some(Ok(_)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {}
+        io::Result::Ok(())
+    };
+    let _ = tokio::time::timeout(GOODBYE, goodbye).await;
+    Ok(())
 }
 
 /// A stream from the computer. Yamux reads a reset like an orderly end; a session would then wait for

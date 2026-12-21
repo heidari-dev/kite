@@ -19,7 +19,7 @@ use kite_relay::pair;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -62,6 +62,8 @@ pub struct Shared {
     /// Encrypted DNS, which may change while the session runs.
     pub dns: Arc<Dns>,
     live: Mutex<Live>,
+    /// The phone's user ended the session, see [`Shared::take_phone_left`].
+    left: AtomicBool,
     /// The phones this session may use.
     phones: Phones,
 }
@@ -93,6 +95,7 @@ impl Default for Shared {
                 reconnects: 0,
                 up_since: None,
             }),
+            left: AtomicBool::new(false),
             phones: Phones::default(),
         }
     }
@@ -135,6 +138,12 @@ impl Shared {
     pub fn unpair(&self, key: &[u8; KEY_LEN]) {
         self.phones.list().retain(|k| k != key);
         self.phones.removals.send_replace(());
+    }
+
+    /// Whether the phone's user ended this session, so that nothing starts it again by itself.
+    /// True once.
+    pub fn take_phone_left(&self) -> bool {
+        self.left.swap(false, Ordering::Relaxed)
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
@@ -324,7 +333,8 @@ impl Started {
         })
     }
 
-    /// Serves until `shutdown` completes (`Ok`) or the link is lost without the kill switch.
+    /// Serves until `shutdown` completes or the phone's user disconnects (both `Ok`), or the link is
+    /// lost. With the kill switch only `shutdown` ends it.
     pub async fn serve(
         self,
         shared: &Shared,
@@ -400,6 +410,11 @@ async fn keep(
             return Ok(());
         };
         eprintln!("kite: {} link lost: {lost}", stamp());
+        // With the kill switch only this computer's user may let traffic past the tunnel.
+        if !reconnect && proxy::PhoneLeft::is(&lost) {
+            shared.left.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
         let unpaired = lost.kind() == io::ErrorKind::PermissionDenied;
         if !reconnect && unpaired {
             return Err(lost);
