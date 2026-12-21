@@ -954,11 +954,13 @@ export component AppWindow inherits Window {
                     border-radius: 14px;
                     background: Theme.text.with-alpha(0.07);
                     link-label := Text {
+                        // Next to the name there is no room for more; the headline says the same, larger.
+                        width: parent.width - 8px;
                         text: root.link-pill;
                         overflow: elide;
                         horizontal-alignment: center;
                         vertical-alignment: center;
-                        font-size: 12px * Theme.text-scale;
+                        font-size: 12px * min(Theme.text-scale, 1.5);
                         font-weight: 600;
                         color: Theme.text;
                     }
