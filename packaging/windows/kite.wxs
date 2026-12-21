@@ -118,7 +118,15 @@
       </Component>
     </DirectoryRef>
 
-    <!-- An app that is running would keep its file in use; it only lives in the tray. -->
+    <!-- An app that is running would keep its file in use. It only lives in the tray and hides when its
+         window is asked to close, so Windows' own way to close it waits for 30 s and fails. EndApp ends
+         the one of the person who installs before Windows looks for files in use; CloseApplication
+         comes after that look and gets the rest. The app writes its settings when they change, so
+         nothing is lost. -->
+    <CustomAction Id="EndApp.Set" Property="WixQuietExec64CmdLine" Execute="immediate"
+        Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM kite-desktop.exe" />
+    <CustomAction Id="EndApp" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate"
+                  Return="ignore" />
     <util:CloseApplication Id="CloseKiteDesktop" Target="kite-desktop.exe" CloseMessage="no"
                            TerminateProcess="0" RebootPrompt="no" />
 
@@ -172,7 +180,16 @@
     <CustomAction Id="RemoveGroup" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred"
                   Impersonate="no" Return="ignore" />
 
+    <!-- As the person who installs, not as the installer. Not in a silent install. -->
+    <CustomAction Id="OpenKite" FileKey="DesktopExe" ExeCommand="" Execute="immediate"
+                  Impersonate="yes" Return="asyncNoWait" />
+
     <InstallExecuteSequence>
+      <!-- Not in the old version's own uninstall during an upgrade: by then it is done. -->
+      <Custom Action="EndApp.Set" Before="EndApp">NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="EndApp" Before="InstallValidate">NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="OpenKite" After="InstallFinalize">NOT Installed AND UILevel &gt; 2</Custom>
+
       <Custom Action="AddGroup.Set" After="CostFinalize">NOT Installed</Custom>
       <Custom Action="AddMember.Set" After="AddGroup.Set">NOT Installed</Custom>
       <Custom Action="Allow.Set" After="AddMember.Set">NOT Installed</Custom>
