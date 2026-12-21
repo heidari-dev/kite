@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 PKG = "io.github.heidaridev.kite"
@@ -20,6 +21,48 @@ folder = tempfile.mkdtemp()
 sock = os.path.join(folder, "kite.sock")
 # Longer than a lost link is dialled again, and than auto-connect waits before its first tries.
 QUIET = 14
+ADB_PORT = 5038
+
+
+def answer(client):
+    """One connection to the adb server, passed on. The list of devices gets the `usb:` field of a phone
+    on a cable: Kite leaves emulators alone, and this one plays such a phone."""
+    server = socket.create_connection(("127.0.0.1", ADB_PORT))
+    request = client.recv(4, socket.MSG_WAITALL)
+    request += client.recv(int(request or b"0", 16), socket.MSG_WAITALL)
+    server.sendall(request)
+    if request.endswith(b"host:devices-l"):
+        reply = b"".join(iter(lambda: server.recv(4096), b""))
+        lines = b"".join(line + b" usb:1-1\n" for line in reply[8:].splitlines() if line)
+        client.sendall(reply[:4] + b"%04x" % len(lines) + lines)
+        client.close()
+        return
+
+    def copy(source, to):
+        try:
+            while data := source.recv(65536):
+                to.sendall(data)
+            to.shutdown(socket.SHUT_WR)
+        except OSError:
+            source.close()
+            to.close()
+
+    threading.Thread(target=copy, args=(client, server), daemon=True).start()
+    copy(server, client)
+
+
+def adb_server():
+    """Moves the adb server to ADB_PORT and answers in its place."""
+    subprocess.run(["adb", "kill-server"], check=True, timeout=60)
+    os.environ["ANDROID_ADB_SERVER_PORT"] = str(ADB_PORT)
+    listener = socket.create_server(("127.0.0.1", 5037))
+
+    def accept():
+        while True:
+            threading.Thread(target=answer, args=(listener.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    subprocess.run(["adb", "wait-for-device"], check=True, timeout=60)
 
 
 def adb(*args):
@@ -122,6 +165,7 @@ def connect_from_phone():
     until("the phone says Connected", lambda: shows("Connected"), 10)
 
 
+adb_server()
 adb("install", "-r", "-g", apk)
 adb("shell", "am", "force-stop", PKG)
 adb("shell", "pm", "clear", PKG)
