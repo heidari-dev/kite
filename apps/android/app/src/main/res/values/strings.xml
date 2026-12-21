@@ -63,6 +63,8 @@
     <!-- %1$s is done, set in semi-bold. -->
     <string name="click_done">Click %1$s on your computer.</string>
     <string name="done">Done</string>
+    <!-- Over the cable the computer needs no click. -->
+    <string name="finishes_itself">Your computer finishes by itself.</string>
 
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>

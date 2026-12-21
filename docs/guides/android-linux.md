@@ -72,6 +72,8 @@ or the phone's hotspot. Choose WiFi under Transport in the desktop app's Setting
 
 ## 6. Connect
 
+After pairing Kite connects by itself. Later, or after Disconnect:
+
 Open **Kite** from the menu and press **Connect**. USB or WiFi is under Transport in its Settings (the
 gear); leave Mode on **Full**. The phone says Connected.
 

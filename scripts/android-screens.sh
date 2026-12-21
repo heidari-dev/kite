@@ -107,6 +107,24 @@ screens() {
   wait_for "✓ Code accepted"; settle; shot "$1-4-accepted"
   echo >&3 # Done on the computer
   wait_for "Waiting for a computer"; settle; shot "$1-5-waiting"
+  echo >&3 # look for the phone
+  wait_for "Ready to connect"; settle; shot "$1-5-ready"
+  # Where a keyboard is, on one button after another.
+  if [ "$1" = light ]; then
+    for n in 1 2 3; do adb shell input keyevent KEYCODE_TAB; shot "$1-5-keyboard-$n"; done
+  fi
+  # The arc turns only with animations on. Two looks at it, less than half a turn apart.
+  adb shell settings put global animator_duration_scale 1
+  tap action
+  sleep 1
+  adb shell "screencap -p /sdcard/a.png; sleep 0.2; screencap -p /sdcard/b.png"
+  adb pull /sdcard/a.png "$out/$1-5-turning-a.png" > /dev/null
+  adb pull /sdcard/b.png "$out/$1-5-turning-b.png" > /dev/null
+  if cmp -s "$out/$1-5-turning-a.png" "$out/$1-5-turning-b.png"; then
+    echo "nothing moves while connecting" >&2
+    return 1
+  fi
+  adb shell settings put global animator_duration_scale 0
   echo >&3 # connect
   wait_line connected
   wait_for "Connected"; settle; shot "$1-6-connected"

@@ -4,10 +4,12 @@
 //! Usage: `cargo run -p kite-relay --example screens-computer -- 127.0.0.1:PORT`, with the app's
 //! socket forwarded there (`adb forward tcp:PORT localabstract:kite`). It prints `code NNNNNN`,
 //! then `accepted` once the phone's user typed it. Each line on stdin moves it on: Done (prints
-//! `paired`), then connect (prints `connected`), then close and exit.
+//! `paired`), then looking for the phone as an idle daemon does, so that the app offers Connect, then
+//! connect (prints `connected`), then close and exit.
 
 use kite_relay::{noise, pair};
 use std::io::{self, BufRead};
+use std::time::Duration;
 
 fn main() -> io::Result<()> {
     let addr = std::env::args()
@@ -17,11 +19,14 @@ fn main() -> io::Result<()> {
         .enable_all()
         .build()?;
     let key = noise::StaticKey::generate()?;
-    let mut stdin = io::stdin().lock();
-    let mut next = || {
-        let mut line = String::new();
-        stdin.read_line(&mut line).map(|_| ())
-    };
+    let (line, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for l in io::stdin().lock().lines() {
+            if l.is_err() || line.send(()).is_err() {
+                return;
+            }
+        }
+    });
     rt.block_on(async {
         let stream = tokio::net::TcpStream::connect(&addr).await?;
         let mut attempt = pair::start_usb_display(stream, &key).await?;
@@ -32,13 +37,21 @@ fn main() -> io::Result<()> {
         let deadline = tokio::time::Instant::now() + pair::CODE_LIFETIME;
         attempt.phone_accepted(deadline).await?;
         println!("accepted");
-        next()?;
+        lines.recv().await;
         let (phone, _) = attempt.confirm_display_with_io().await?;
         println!("paired");
-        next()?;
+        lines.recv().await;
+        while tokio::time::timeout(Duration::from_secs(2), lines.recv())
+            .await
+            .is_err()
+        {
+            let stream = tokio::net::TcpStream::connect(&addr).await?;
+            pair::probe_with_key(stream, &key, &[phone]).await?;
+        }
         let stream = tokio::net::TcpStream::connect(&addr).await?;
         let _tunnel = pair::connect(stream, &key, &[phone]).await?;
         println!("connected");
-        next()
+        lines.recv().await;
+        Ok(())
     })
 }

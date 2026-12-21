@@ -159,6 +159,8 @@ component Btn inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> selected: false;
     in property <bool> quiet: false;
+    /// In the accent colour without its fill: a way out beside what moves on, or a link when `quiet`.
+    in property <bool> accent: false;
     /// Read after the label when the button gets focus.
     in property <string> description;
     callback clicked();
@@ -166,12 +168,12 @@ component Btn inherits Rectangle {
     public function take-focus() { fs.focus(); }
     /// The label's colour, for an icon drawn inside the button.
     out property <color> ink: !root.enabled ? (root.quiet ? Theme.muted.with-alpha(0.5) : Theme.muted)
-        : root.primary ? Theme.on-primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
+        : root.primary ? Theme.on-primary : root.accent ? Theme.primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
 
     min-height: 44px;
     border-radius: 8px;
-    border-width: root.primary || root.quiet ? 0px : (root.selected ? 2px : 1px);
-    border-color: root.selected ? Theme.primary : Theme.line;
+    border-width: root.primary || root.quiet ? 0px : (root.selected || root.accent ? 2px : 1px);
+    border-color: root.selected || (root.accent && root.enabled) ? Theme.primary : Theme.line;
     background: !root.enabled ? (root.quiet ? transparent : Theme.line.with-alpha(0.2))
         : ta.pressed ? (root.primary ? Theme.primary-hover : Theme.text.with-alpha(0.12))
         : root.primary ? (ta.has-hover ? Theme.primary-hover : Theme.primary)
@@ -213,8 +215,8 @@ component Btn inherits Rectangle {
         Text {
             text: root.text;
             accessible-role: AccessibleRole.none;
-            font-size: (root.primary ? 16px : 14px) * Theme.text-scale;
-            font-weight: root.primary || root.selected ? 700 : 500;
+            font-size: (root.primary || (root.accent && !root.quiet) ? 16px : 14px) * Theme.text-scale;
+            font-weight: root.primary || root.accent || root.selected ? 700 : 500;
             color: root.ink;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -232,23 +234,45 @@ component Btn inherits Rectangle {
     }
 }
 
-/// Ends a pairing over the cable: it fills from left to right and clicks itself when it is full.
-component DoneSoon inherits Btn {
-    /// Seconds until then.
+/// The last step of a pairing. Over the cable it fills from left to right and clicks itself when it is
+/// full; else it is full from the start and waits for the click. Then it says that the phone is paired.
+component PairDone inherits Btn {
+    in property <bool> by-itself;
+    /// Clicked; the computer stores the phone.
+    in property <bool> saving;
+    in property <bool> paired;
+    /// Seconds until the click.
     property <int> steps: 7;
     property <int> step;
-    property <float> filled: min(root.step / root.steps, 1);
-    animate filled { duration: Theme.reduced-motion ? 0ms : 1s; }
+    property <string> label: root.paired ? "Paired" : "Done";
+    property <float> filled: root.by-itself && !root.saving && !root.paired ? min(root.step / root.steps, 1) : 1;
+    animate filled { duration: Theme.reduced-motion || root.saving || root.paired ? 0ms : 1s; }
 
-    text: "Done";
-    description: "Clicks itself in " + root.steps + " seconds. Cancel stops it.";
+    enabled: !root.saving && !root.paired;
+    background: Theme.primary.with-alpha(0.2);
+    border-width: 0px;
+    accessible-label: root.label;
+    description: root.paired || root.saving ? ""
+        : root.by-itself ? "Clicks itself in " + root.steps + " seconds. Cancel stops it."
+        : "My phone says Code accepted";
     Timer {
         interval: 1s;
-        running: root.enabled && root.step <= root.steps;
+        running: root.by-itself && root.enabled && root.step <= root.steps;
         triggered => {
             root.step += 1;
             if root.step > root.steps { root.clicked(); }
         }
+    }
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.label;
+        accessible-role: AccessibleRole.none;
+        font-size: 16px * Theme.text-scale;
+        font-weight: 700;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
     // The renderer does not clip to round corners, so the fill has its own.
     Rectangle {
@@ -265,10 +289,10 @@ component DoneSoon inherits Btn {
             x: 0px;
             width: root.width;
             height: root.height;
-            text: root.text;
+            text: root.label;
             accessible-role: AccessibleRole.none;
-            font-size: 14px * Theme.text-scale;
-            font-weight: 500;
+            font-size: 16px * Theme.text-scale;
+            font-weight: 700;
             color: Theme.on-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -858,6 +882,10 @@ export component AppWindow inherits Window {
     callback pair-confirm();
     /// The phone being paired is on the cable, so nobody else can answer for it.
     in property <bool> pair-by-cable;
+    /// Done was clicked and the answer is on its way (Windows; elsewhere `pair-pending` says it).
+    in property <bool> pair-saving;
+    /// The phone is stored: the button says so for a moment before the next page.
+    in property <bool> pair-paired;
     /// The button only ends what goes on.
     in property <bool> stops;
     /// The connected or failed page has more to say in "Error details".
@@ -877,7 +905,7 @@ export component AppWindow inherits Window {
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
-        ? !root.pair-canceling && (!root.pair-pending || root.pair-elevating)
+        ? !root.pair-canceling && !root.pair-paired && (!root.pair-pending || root.pair-elevating)
         : root.action-enabled && root.action-pending == "");
     property <string> primary-label: root.pair-step == 2 ? "Done"
         : root.pairing ? "Cancel"
@@ -1014,7 +1042,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.blocker != "" ? "Kite is not available"
                         : root.pair-step == 2 ? "Phone paired"
-                        : root.pair-phone-fingerprint != "" ? (root.pair-by-cable ? "Code accepted" : "Code accepted?")
+                        : root.pair-phone-fingerprint != "" ? (root.pair-by-cable || root.pair-paired ? "Code accepted" : "Code accepted?")
                         : root.pairing ? "Pair a phone" : root.headline;
                     accessible-live-region: AccessibleLiveness.polite;
                     color: Theme.text;
@@ -1034,6 +1062,7 @@ export component AppWindow inherits Window {
 
             if !root.settings-page && root.blocker == "" && !root.pairing && root.more-details: Btn {
                 quiet: true;
+                accent: true;
                 text: "Show details";
                 clicked => {
                     content.content-y = 0px;
@@ -1104,7 +1133,8 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
                 spacing: 6px;
                 Note {
-                    text: root.pair-by-cable ? "Finishing by itself. Click Cancel if this was not you."
+                    text: root.pair-paired ? "Your phone is paired with this computer."
+                        : root.pair-by-cable ? "Finishing by itself. Click Cancel if this was not you."
                         : "Click Done only if your phone says Code accepted.";
                     accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
@@ -1164,18 +1194,11 @@ export component AppWindow inherits Window {
             }
             if !root.settings-page: Rectangle { vertical-stretch: 1; }
             // Before the Cancel row, so the keyboard reaches Done first.
-            if !root.settings-page && root.pair-phone-fingerprint != "" && root.pair-by-cable: DoneSoon {
+            if !root.settings-page && root.pair-phone-fingerprint != "": PairDone {
                 min-height: 48px;
-                enabled: !root.pair-canceling && !root.pair-pending;
-                clicked => { root.pair-confirm(); }
-                revealed(y, h) => { root.reveal(y, h); }
-            }
-            if !root.settings-page && root.pair-phone-fingerprint != "" && !root.pair-by-cable: Btn {
-                min-height: 48px;
-                text: "Done";
-                primary: true;
-                description: "My phone says Code accepted";
-                enabled: !root.pair-canceling && !root.pair-pending;
+                by-itself: root.pair-by-cable;
+                saving: root.pair-saving || root.pair-pending || root.pair-canceling;
+                paired: root.pair-paired;
                 clicked => { root.pair-confirm(); }
                 revealed(y, h) => { root.reveal(y, h); }
             }
@@ -1186,6 +1209,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     // Orange is for what moves on, not for Cancel and Stop.
                     primary: !root.stops && (!root.pairing || root.pair-step == 2);
+                    accent: !self.primary;
                     property <int> pairing-step: root.pair-step;
                     changed pairing-step => {
                         if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {

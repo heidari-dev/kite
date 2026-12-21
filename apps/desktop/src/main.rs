@@ -66,8 +66,26 @@ struct State {
     fitted: bool,
     /// When the last frame was drawn.
     last: Instant,
+    #[cfg(not(windows))]
+    cmds: UnboundedSender<Cmd>,
+    #[cfg(not(windows))]
+    after_pairing: AfterPairing,
+    /// The phone that is being paired, to connect to it afterwards.
+    #[cfg(not(windows))]
+    pairing_with: Option<Transport>,
     /// `--reduced-motion`: the reduced variant whatever the system says.
     reduced: bool,
+}
+
+/// Where the window is between a stored phone and the connection to it.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterPairing {
+    No,
+    /// The window says that the phone is paired.
+    Shown,
+    /// Connecting; the worker has not left the finished pairing yet.
+    Over,
 }
 
 thread_local! {
@@ -80,6 +98,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const CLOUD_CYCLE_MS: f32 = 64_000.0;
 const CLOUD_STEP_MS: f32 = 128.0;
 const FAR_CLOUD_CYCLE_MS: f32 = 96_000.0;
+/// How long the Done button says Paired before the next page.
+const PAIRED_SHOWN: Duration = Duration::from_millis(1500);
 const CLOUD_REST: f32 = 0.26;
 
 /// The kite's frames go to the window only while it is open and something moves; at rest and
@@ -297,6 +317,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut kite = Kite::new();
     kite.set_reduced(reduced);
     let (discover, selected) = tokio::sync::watch::channel(None);
+    let (cmds, rx) = unbounded_channel();
     STATE.set(Some(State {
         wifi_text: settings.wifi_addr.clone(),
         settings,
@@ -320,6 +341,12 @@ fn main() -> Result<(), slint::PlatformError> {
         #[cfg(windows)]
         fitted: false,
         last: Instant::now(),
+        #[cfg(not(windows))]
+        cmds: cmds.clone(),
+        #[cfg(not(windows))]
+        after_pairing: AfterPairing::No,
+        #[cfg(not(windows))]
+        pairing_with: None,
         reduced,
     }));
 
@@ -338,7 +365,6 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(debug_assertions)]
     debug_preview(&ui);
     let tray = Tray::new()?;
-    let (cmds, rx) = unbounded_channel();
     let visible = Arc::new(AtomicBool::new(false));
 
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
@@ -746,6 +772,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
                 .flatten()
         }) {
             ui.set_pair_by_cable(present::by_cable(&transport));
+            with_state(|s| s.pairing_with = Some(transport.clone()));
             ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
@@ -898,6 +925,34 @@ fn remember(s: &State) {
     // A setting that cannot be saved is only forgotten at the next start.
     if let Some(path) = &s.settings_path {
         let _ = s.settings.save(path);
+    }
+}
+
+/// The last look at the phone was before it was paired; until the next one the window would offer to pair
+/// it again.
+fn found_is_paired(s: &mut State) {
+    if let Some((_, Ok(found))) = &mut s.found {
+        found.paired = true;
+        found.pair_requested = false;
+    }
+}
+
+/// Leaves the page of a finished pairing and connects to that phone.
+#[cfg(not(windows))]
+fn connect_after_pairing(s: &mut State) {
+    s.after_pairing = AfterPairing::Over;
+    let _ = s.cmds.send(Cmd::PairCancel);
+    let Some(transport) = s.pairing_with.take() else {
+        return;
+    };
+    let connect = Cmd::Connect {
+        transport,
+        mode: s.settings.mode,
+        kill_switch: s.settings.kill_switch,
+    };
+    found_is_paired(s);
+    if s.action_pending.is_none() && s.cmds.send(connect).is_ok() {
+        s.action_pending = Some(Action::Connect);
     }
 }
 
@@ -1134,11 +1189,38 @@ fn render(ui: &AppWindow, tray: &Tray) {
             ui.set_pair_display_code("".into());
             ui.set_pair_display_fingerprint("".into());
         }
+        // Stored: Done says Paired for a moment, then the connection starts without another click.
         #[cfg(not(windows))]
-        ui.set_pair_phone_fingerprint(match &v.pair {
-            Pair::Confirm { fingerprint, .. } => fingerprint.as_str().into(),
-            _ => "".into(),
-        });
+        let step = {
+            let stored = matches!(v.pair, Pair::Done(_));
+            if !stored {
+                s.after_pairing = AfterPairing::No;
+            } else if s.after_pairing == AfterPairing::No {
+                s.after_pairing = AfterPairing::Shown;
+                ui.set_pair_paired(ui.get_pair_phone_fingerprint() != "");
+                let handle = (ui.as_weak(), tray.as_weak());
+                Timer::single_shot(PAIRED_SHOWN, move || {
+                    if let (Some(ui), Some(tray)) = (handle.0.upgrade(), handle.1.upgrade()) {
+                        with_state(connect_after_pairing);
+                        ui.set_pair_paired(false);
+                        render(&ui, &tray);
+                    }
+                });
+            }
+            if ui.get_pair_paired() {
+                3
+            } else {
+                ui.set_pair_phone_fingerprint(match &v.pair {
+                    Pair::Confirm { fingerprint, .. } => fingerprint.as_str().into(),
+                    _ => "".into(),
+                });
+                if s.after_pairing == AfterPairing::Over {
+                    0
+                } else {
+                    step
+                }
+            }
+        };
         ui.set_fingerprint(fingerprint.into());
         ui.set_pair_step(step);
         ui.set_pair_note(note.into());

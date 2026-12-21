@@ -67,6 +67,8 @@ Click **Cancel** to dismiss the offer. Disconnect before pairing while a connect
 
 ## 6. Connect
 
+After pairing Kite connects by itself. Later, or after Disconnect:
+
 Click **Connect** in the Kite window. USB or WiFi is under Transport in its Settings (the gear); leave
 Mode on **Full**.
 The phone says Connected.
