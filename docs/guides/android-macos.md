@@ -74,6 +74,12 @@ The phone says Connected.
 Check it: before and after clicking Connect, open <https://ifconfig.me>. After, the address is the
 one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
 
+> **Using a VPN on the phone? Check that the address is the VPN's.** Kite follows the phone's VPN only
+> when the VPN app runs as an Android VPN, which puts a small key in the status bar. Many such apps also
+> have a mode called **Proxy only** or similar. In that mode only programs set to use the proxy go
+> through it: your computer's traffic leaves with the phone's **real address**. Pick the app's VPN mode.
+> [How to check](troubleshooting.md#it-connects-but-my-address-is-the-phones-real-one).
+
 ## Next times
 
 Plug in the phone, tap the kite on the phone, click Connect. To skip the last step, turn on
