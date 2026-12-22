@@ -164,6 +164,7 @@ class MainActivity : Activity() {
             intent.getBooleanExtra("screenshots", false)
         built = Configuration(resources.configuration)
         setContentView(R.layout.activity_main)
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.O && !Theme.dark(this)) darkNavigationIcons()
         home = findViewById(R.id.home)
         settings = findViewById(R.id.settings_view)
         content = findViewById(R.id.home_content)
@@ -252,6 +253,12 @@ class MainActivity : Activity() {
             }
         }
         RelayService.load(this)
+    }
+
+    /** Android 8.0 has no windowLightNavigationBar for the theme: Back and Home would be white on the light page. */
+    @Suppress("DEPRECATION")
+    private fun darkNavigationIcons() {
+        window.decorView.apply { systemUiVisibility = systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR }
     }
 
     /** One column of at most 480dp, clear of the system bars and the keyboard; the round kite gets about a third of the height. */
