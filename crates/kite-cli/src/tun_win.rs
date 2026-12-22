@@ -158,7 +158,7 @@ where
     let _lock = lock()?;
     // tun opens and sets up whatever adapter has the name, before its identity can be checked.
     if let Some(luid) = route::luid_of_alias(NAME)? {
-        if !is_kites(route::guid_of_luid(luid)?) {
+        if !is_kites(route::guid_of_luid(luid).map_err(at("looking for an old kite0"))?) {
             return Err(io::Error::other(format!(
                 "another program has an adapter named {NAME}; rename or remove it"
             )));
@@ -181,6 +181,11 @@ where
         }
     }
     serve(device, flows, relay, kill_switch, serve_link, shutdown).await
+}
+
+/// Windows answers with the same few numbers whatever went wrong, so the error names the step.
+fn at(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{step}: {e}"))
 }
 
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
@@ -437,9 +442,9 @@ fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
         .map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))?;
     let index =
         u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
-    let luid = route::luid_of_index(index)?;
+    let luid = route::luid_of_index(index).map_err(at("reading kite0's index"))?;
     // tun can open an existing adapter by name instead of creating one with the requested GUID.
-    if route::luid_of_guid(guid)? != luid {
+    if route::luid_of_guid(guid).map_err(at("reading kite0's identity"))? != luid {
         return Err(io::Error::other("unexpected Wintun adapter identity"));
     }
     Ok((device, luid))
@@ -594,15 +599,15 @@ async fn setup(
 ) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
-        firewall::engage(luid, relay, false)?;
+        firewall::engage(luid, relay, false).map_err(at("turning the kill switch on"))?;
     }
-    firewall::guard_dns(luid, None)?;
+    firewall::guard_dns(luid, None).map_err(at("guarding DNS"))?;
     // The relay's way out, before the tunnel's routes change it. A more specific route (a LAN)
     // keeps winning on its own; a default route, or the halves another VPN put over it, need a host
     // route beside them.
     let bypass = match relay.filter(|ip| !ip.is_loopback()) {
         Some(ip) => {
-            let best = route::best_to(ip)?;
+            let best = route::best_to(ip).map_err(at("finding the way to the phone"))?;
             (best.prefix < 2).then(|| Route {
                 luid: best.luid,
                 dest: ip,
@@ -614,7 +619,7 @@ async fn setup(
     };
     State { bypass }.save(STATE)?;
     if let Some(r) = &bypass {
-        route::add(r, 1)?;
+        route::add(r, 1).map_err(at("adding the route to the phone"))?;
     }
     for r in tunnel_routes(luid) {
         match route::add(&r, 0) {
@@ -623,7 +628,7 @@ async fn setup(
             Err(e) if r.dest.is_ipv6() => {
                 eprintln!("kite: IPv6 is not taken into the tunnel: {e}");
             }
-            r => r?,
+            r => r.map_err(at("adding the tunnel's route"))?,
         }
     }
     if let Err(e) = route::tune_tunnel_interface(luid, GATEWAY) {
@@ -634,7 +639,7 @@ async fn setup(
             Ok(best) => best,
             // No IPv6 route at all: there is no IPv6 to leak.
             Err(_) if probe.is_ipv6() => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(at("checking the tunnel's route")(e)),
         };
         if best.luid != luid && is_card(best.luid)? {
             return Err(io::Error::other(format!(
@@ -645,7 +650,7 @@ async fn setup(
             )));
         }
     }
-    route::set_dns(guid, &DNS.to_string())
+    route::set_dns(guid, &DNS.to_string()).map_err(at("setting kite0's DNS server"))
 }
 
 /// Whether the interface is a network card; one that went away is not.
