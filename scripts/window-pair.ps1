@@ -69,7 +69,7 @@ try {
         $desktop = Open-Window $typed
         # The phone is there, but its user has not picked WiFi on it: it would refuse.
         $null = Find '^New phone found$'
-        $null = Find 'tap Add another computer and choose WiFi'
+        $null = Find '^On the phone, pick WiFi'
         if ((Find '^Pair this phone$').Current.IsEnabled) { Fail 'the window offers a pairing that the phone refuses' }
 
         $phone.StandardInput.WriteLine('open')

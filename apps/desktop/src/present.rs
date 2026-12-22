@@ -56,7 +56,8 @@ impl Link {
             Self::UsbRelay => "Open Kite on the phone and turn it on.",
             Self::WifiAddress => "Use Auto or enter the phone's IP address.",
             Self::WifiRelay => {
-                "Turn on Share over WiFi on the phone. If it has a VPN on, allow LAN access in it."
+                "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a \
+                 VPN on, allow LAN access in it."
             }
         }
     }
@@ -302,7 +303,7 @@ pub fn phone_must_open(wifi: bool, found: Option<Discovery>) -> bool {
 }
 
 pub const OPEN_ON_PHONE: &str =
-    "On the phone, open Kite's Settings, tap Add another computer and choose WiFi.";
+    "On the phone, pick WiFi: in Kite's first steps, or in Settings under Add another computer.";
 
 /// A paired phone's name in Settings: its USB serial when the daemon knows it.
 pub fn phone_name(serial: Option<&str>) -> &str {
