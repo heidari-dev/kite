@@ -11,7 +11,8 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $RelayDev = (Resolve-Path $RelayDev).Path
 $app = Join-Path $env:ProgramFiles 'Kite'
 $settings = Join-Path $env:APPDATA 'kite\desktop.json'
-$address = '127.0.0.1:47810'
+# This computer's own address on its network: Auto takes a phone on a private address only, not loopback.
+$address = "$((Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress):47810"
 $script:ui = $null
 
 function Elements {
@@ -84,7 +85,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
         $null = Find '^Connected$'
-        Write-Host "paired and connected over WiFi from the window, address '$typed'"
+        Write-Host "paired and connected over WiFi from the window, $(if ($typed) { 'address typed in' } else { 'address found by Auto' })"
         Press 'Disconnect'
         $null = Find '^Ready to connect$'
         Stop-Process -Id $desktop.Id -Force
