@@ -536,6 +536,7 @@ try {
         Wait-For 'the service to clean up' { -not (Adapter) -and (Defaults).Count -eq 0 } 60
         Assert-Clean 'after the service restarted'
         Assert-Blocked 'after the service was killed with the kill switch on'
+        if ("$(& $Kite status --socket $pipe 2>&1)" -notmatch 'stays blocked') { Fail 'the service that started again does not say that traffic is blocked' }
         # A new start that fails must not lift it. A network card with a better metric makes it fail
         # late, with everything already set up.
         $card = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
@@ -546,6 +547,7 @@ try {
             $out = & $Kite connect --tcp $relay --tun --kill-switch --socket $pipe 2>&1 | Out-String
             if ($LASTEXITCODE -eq 0 -or $out -notmatch 'better metric') { Fail "the start should fail on the card's metric: $out" }
             Assert-Blocked 'after a start with the kill switch failed'
+            if ("$(& $Kite status --socket $pipe 2>&1)" -notmatch 'kill switch: on') { Fail 'status hides the block after a start that failed' }
         } finally {
             Set-NetRoute -InterfaceIndex $card.ifIndex -DestinationPrefix '0.0.0.0/0' -RouteMetric $was
             Set-NetIPInterface -InterfaceIndex $card.ifIndex -AddressFamily IPv4 -AutomaticMetric Enabled

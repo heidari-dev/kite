@@ -95,8 +95,12 @@ pub async fn blocked() -> io::Result<bool> {
         .get(RouteMessageBuilder::<Ipv4Addr>::new().build())
         .execute();
     while let Some(r) = routes.try_next().await.map_err(nl)? {
+        // Kite's own, which is the one `restore` deletes.
         if r.header.kind == RouteType::BlackHole
+            && r.header.destination_prefix_length == 0
             && r.attributes.contains(&RouteAttribute::Table(TABLE))
+            && r.attributes
+                .contains(&RouteAttribute::Priority(BLACKHOLE_METRIC))
         {
             return Ok(true);
         }

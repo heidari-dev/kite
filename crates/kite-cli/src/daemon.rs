@@ -78,6 +78,7 @@ pub async fn run_with(
     let store = Store::at(opts.state)?;
     let mut server = os::Server::bind(opts.socket).await?;
     let inner = Inner {
+        standing: crate::tun::blocked().await.unwrap_or(false),
         auto: Auto {
             on: store.auto_connect(),
             ..Auto::default()
@@ -98,14 +99,8 @@ pub async fn run_with(
             loop {
                 tick.tick().await;
                 daemon.auto_connect().await;
-                if let Some(Request::Connect {
-                    transport,
-                    mode,
-                    kill_switch,
-                    listen,
-                }) = daemon.phone_connection_request().await
-                {
-                    let _ = daemon.start_connection(transport, mode, kill_switch, listen, true);
+                if let Some(request) = daemon.phone_connection_request().await {
+                    let _ = daemon.start_unasked(request, true).await;
                 }
             }
         }
@@ -242,6 +237,8 @@ struct Inner {
     phone_held: bool,
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
+    /// The kill switch of an earlier run of the daemon blocks traffic, and nothing was started since.
+    standing: bool,
     auto: Auto,
     /// The USB serial each stored phone last answered a probe on; only keys still stored.
     names: HashMap<[u8; KEY_LEN], String>,
@@ -442,8 +439,8 @@ impl Daemon {
                 state: State::Idle,
                 transport: None,
                 mode: None,
-                kill_switch: false,
-                error: None,
+                kill_switch: inner.standing,
+                error: inner.standing.then(|| STILL_BLOCKED.to_string()),
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
@@ -457,7 +454,10 @@ impl Daemon {
                     state: s.state,
                     transport: Some(a.transport.clone()),
                     mode: Some(a.mode),
-                    kill_switch: a.kill_switch && (s.state != State::Idle || a.shared.blocks()),
+                    kill_switch: match s.state {
+                        State::Idle => a.shared.blocks(),
+                        _ => a.kill_switch,
+                    },
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
@@ -516,7 +516,24 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
-        self.start_connection(transport, mode, kill_switch, listen, false)
+        self.start_connection(transport, mode, kill_switch, listen, false, kill_switch)
+    }
+
+    /// Starts a connection that nobody at this computer asked for right now. While a lost tunnel's block
+    /// is up it takes the kill switch on, because only the user lifts that; what is remembered for the
+    /// next time stays as it was.
+    async fn start_unasked(&self, request: Request, from_phone: bool) -> Response {
+        let Request::Connect {
+            transport,
+            mode,
+            kill_switch: last,
+            listen,
+        } = request
+        else {
+            return Response::err("not a connection");
+        };
+        let armed = last || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
+        self.start_connection(transport, mode, armed, listen, from_phone, last)
     }
 
     fn start_connection(
@@ -526,6 +543,7 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
         from_phone: bool,
+        remembered_kill_switch: bool,
     ) -> Response {
         let mut inner = self.inner();
         if from_phone && (!self.store.allow_phone_connect() || inner.phone_held) {
@@ -545,7 +563,7 @@ impl Daemon {
         let remember = Request::Connect {
             transport: transport.clone(),
             mode,
-            kill_switch,
+            kill_switch: remembered_kill_switch,
             listen,
         };
         let params = Params {
@@ -557,7 +575,6 @@ impl Daemon {
         let shown = params.transport.to_string();
         let listen = params.listen;
         let tun = params.tun;
-        let armed = tun && kill_switch;
         let shared = Arc::new(Shared::default());
         shared.dns.set(self.store.encrypted_dns());
         let (stop, stopped) = oneshot::channel();
@@ -572,7 +589,10 @@ impl Daemon {
                             session(params, store, theirs.clone(), stopped, probe_slot, remember)
                                 .await;
                         match ended {
-                            Err(e) if armed && crate::tun::blocked().await => {
+                            Err(e)
+                                if e.to_string().contains("stays blocked")
+                                    || crate::tun::blocked().await.unwrap_or(false) =>
+                            {
                                 theirs.set_blocks();
                                 Err(still_blocked(e))
                             }
@@ -585,6 +605,7 @@ impl Daemon {
             });
         match thread {
             Ok(thread) => {
+                inner.standing = false;
                 inner.session = Some(Active {
                     shared,
                     transport: shown,
@@ -676,7 +697,7 @@ impl Daemon {
                 serial: Some(serial),
             },
             mode: last.mode,
-            kill_switch: keeps_block(last.mode, last.kill_switch).await,
+            kill_switch: last.kill_switch,
             listen: None,
         };
         if req.check().is_err() {
@@ -686,7 +707,7 @@ impl Daemon {
             log(&req);
         }
         // A failure shows in `status`; the next look tries again.
-        self.handle(req, false).await;
+        self.start_unasked(req, false).await;
     }
 
     /// Takes the tunnel down, and with it the routes it set up, and waits for that. Whoever asks
@@ -715,17 +736,18 @@ impl Daemon {
         // A tunnel that ended with the kill switch on left its block behind; this lifts it. So does
         // a service that started again after a crash and knows of no session.
         let session = self.inner().session.as_ref().map(|a| a.kill_switch);
-        let leftover = match session {
-            Some(kill_switch) => kill_switch,
-            None => cfg!(any(windows, target_os = "macos")) || crate::tun::blocked().await,
-        };
+        let leftover = session.unwrap_or(cfg!(any(windows, target_os = "macos")))
+            || crate::tun::blocked().await.unwrap_or(false);
         if leftover {
             if let Err(e) = crate::tun::restore().await {
                 return Response::err(e.to_string());
             }
             // Not before: a Disconnect that failed can be tried again.
-            if let Some(a) = &mut self.inner().session {
+            let mut inner = self.inner();
+            inner.standing = false;
+            if let Some(a) = &mut inner.session {
                 a.kill_switch = false;
+                a.shared.lifted();
             }
         } else if let Some(error) = stopping_tun.and_then(|shared| shared.snapshot().error) {
             return Response::err(error);
@@ -756,17 +778,10 @@ impl Daemon {
             .filter(|(_, state)| state == "device")
             .map(|(serial, _)| serial)
             .collect();
-        let mut request = self.phone_connect_target(&plugged)?;
-        let Request::Connect {
-            transport,
-            mode,
-            kill_switch,
-            ..
-        } = &mut request
-        else {
+        let request = self.phone_connect_target(&plugged)?;
+        let Request::Connect { transport, .. } = &request else {
             return None;
         };
-        *kill_switch = keeps_block(*mode, *kill_switch).await;
         let probe = self.probe(transport.clone().into()).await;
         self.follows(probe.connect_requested).then_some(request)
     }
@@ -1044,21 +1059,14 @@ impl Daemon {
     }
 }
 
-/// The kill switch for a connection that nobody at this computer asked for right now: on when the last
-/// one said so, and when a lost tunnel's block is up, which only the user lifts.
-async fn keeps_block(mode: Mode, last: bool) -> bool {
-    last || mode == Mode::Tun && crate::tun::blocked().await
-}
+const STILL_BLOCKED: &str = "traffic stays blocked until `kite disconnect`";
 
 /// Says that the way out is closed, for an error that does not yet.
 fn still_blocked(e: io::Error) -> io::Error {
     if e.to_string().contains("stays blocked") {
         return e;
     }
-    io::Error::new(
-        e.kind(),
-        format!("{e}; traffic stays blocked until `kite disconnect`"),
-    )
+    io::Error::new(e.kind(), format!("{e}; {STILL_BLOCKED}"))
 }
 
 fn pairing_ended() -> Response {
@@ -1252,6 +1260,7 @@ mod tests {
             false,
             None,
             true,
+            false,
         );
         assert!(!refused.ok);
         assert!(!daemon.follows(Some(false)));
@@ -1287,6 +1296,7 @@ mod tests {
             false,
             None,
             true,
+            false,
         );
         assert!(!refused.ok);
         running.end().await;

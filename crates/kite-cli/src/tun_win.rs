@@ -202,9 +202,9 @@ pub async fn restore() -> io::Result<()> {
     undo(true).await.and(remove_ethernet().await)
 }
 
-/// Whether a kill switch blocks traffic, of this run or of one that ended. Not knowing counts as yes.
-pub async fn blocked() -> bool {
-    firewall::engaged().unwrap_or(true)
+/// Whether a kill switch blocks traffic, of this run or of one that ended.
+pub async fn blocked() -> io::Result<bool> {
+    firewall::engaged()
 }
 
 /// As `restore`, but a kill switch's block stays: for the service that starts again after a crash,
@@ -469,6 +469,7 @@ fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
     // GUID then belongs to no adapter, which Windows calls an incorrect parameter (87).
     match route::luid_of_guid(guid) {
         Ok(found) if found == luid => Ok((device, luid)),
+        Err(e) if e.kind() != io::ErrorKind::InvalidInput => Err(at("reading kite0's identity")(e)),
         _ => Err(io::Error::new(
             io::ErrorKind::ResourceBusy,
             format!("an older {NAME} is still there"),
@@ -489,7 +490,7 @@ where
     Fut: Future<Output = io::Result<()>>,
 {
     // The block of a tunnel that was lost stays when this start fails: only the user lifts it.
-    let standing = kill_switch && blocked().await;
+    let standing = kill_switch && blocked().await.unwrap_or(true);
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {

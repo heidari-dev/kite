@@ -75,7 +75,7 @@ where
         None
     };
     // The block of a tunnel that was lost: it holds while this starts, and stays if that fails.
-    let standing = kill_switch && blocked().await;
+    let standing = kill_switch && blocked().await.unwrap_or(true);
     let mut stopped = true;
     tokio::pin!(shutdown);
     let result = async {
@@ -111,9 +111,9 @@ where
     result.and(released).and(restore_settings().await)
 }
 
-/// Whether a kill switch blocks traffic, of this run or of one that ended. Not knowing counts as yes.
-pub async fn blocked() -> bool {
-    route::blocked().await.unwrap_or(true)
+/// Whether a kill switch blocks traffic, of this run or of one that ended.
+pub async fn blocked() -> io::Result<bool> {
+    route::blocked().await
 }
 
 async fn wait_for_device<T>(device: &Mutex<T>) -> io::Result<()> {

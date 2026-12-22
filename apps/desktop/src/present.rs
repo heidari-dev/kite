@@ -607,6 +607,10 @@ mod tests {
         assert!(plain.contains("USB debugging"));
         assert!(whole.contains("R58M1234ABC"));
         assert_eq!(explain("").0, "");
+        // That the way out is closed comes before why the tunnel ended.
+        let (plain, _) =
+            explain("no phone answered; traffic stays blocked until `kite disconnect`");
+        assert!(plain.starts_with("The kill switch blocks the Internet."));
     }
 
     #[test]
