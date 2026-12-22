@@ -153,7 +153,7 @@ class MainActivity : Activity() {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
-        Theme.override(base)?.let(::applyOverrideConfiguration)
+        applyOverrideConfiguration(Theme.override(base))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -412,10 +412,9 @@ class MainActivity : Activity() {
         hidden.visibility = View.GONE
         shown.visibility = View.VISIBLE
         if (moving) {
-            // Settings comes in from the end side and home returns from the start, like a pushed screen.
-            val toEnd = open != (shown.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+            // Settings comes in from the right and home returns from the left, like a pushed screen.
             shown.alpha = 0f
-            shown.translationX = SCREEN_SHIFT_DP * resources.displayMetrics.density * if (toEnd) 1 else -1
+            shown.translationX = SCREEN_SHIFT_DP * resources.displayMetrics.density * if (open) 1 else -1
             shown.animate().alpha(1f).translationX(0f).setDuration(SCREEN_MS).setInterpolator(KiteMotion.OUT).start()
         }
         if (open) findViewById<View>(R.id.back).requestFocus() else home.requestFocus()

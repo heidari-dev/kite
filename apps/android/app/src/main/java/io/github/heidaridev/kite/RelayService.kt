@@ -76,6 +76,10 @@ class RelayService : Service() {
         )
     }
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base.createConfigurationContext(Theme.english()))
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

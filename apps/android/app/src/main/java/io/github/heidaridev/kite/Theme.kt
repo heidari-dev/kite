@@ -2,6 +2,7 @@ package io.github.heidaridev.kite
 
 import android.content.Context
 import android.content.res.Configuration
+import java.util.Locale
 
 /** Light or dark, as picked in Settings. Until the first pick the system decides. */
 object Theme {
@@ -15,13 +16,19 @@ object Theme {
         prefs(context).edit().putBoolean(DARK, dark).apply()
     }
 
-    /** What an activity adds to the system's configuration; null before the first pick. */
-    fun override(context: Context): Configuration? {
+    /** The app is in English on every phone: a phone in Persian or Arabic would write the numbers in its own digits. */
+    fun english() = Configuration().apply { setLocale(Locale.ENGLISH) }
+
+    /** What an activity adds to the system's configuration: the language and, after a pick, the look. */
+    fun override(context: Context): Configuration {
         val prefs = prefs(context)
-        if (!prefs.contains(DARK)) return null
-        val night = if (prefs.getBoolean(DARK, false)) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
-        // Only the night bits: the rest of an override configuration stays "undefined", so the system's.
-        return Configuration().apply { uiMode = night }
+        // What is not set here stays "undefined", so the system's.
+        val config = english()
+        if (prefs.contains(DARK)) {
+            config.uiMode =
+                if (prefs.getBoolean(DARK, false)) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+        return config
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
