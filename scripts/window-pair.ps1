@@ -69,6 +69,10 @@ try {
     # The address typed in, then Auto, which finds the phone where it was last time.
     foreach ($typed in $address, '') {
         $desktop = Open-Window $typed
+        Press 'Settings'
+        $null = Find "^Version $([regex]::Escape((& "$app\kite.exe" --version) -replace '^\S+ '))$"
+        $null = Find '^Help$' -Enabled
+        Press '.*Back'
         # The phone is there, but its user has not picked WiFi on it: it would refuse.
         $null = Find '^New phone found$'
         $null = Find '^On the phone, pick WiFi'
