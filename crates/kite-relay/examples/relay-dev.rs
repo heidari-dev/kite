@@ -1,12 +1,14 @@
 //! Serves the relay on a TCP port, so the desktop side can be tested without a phone.
 //!
-//! Usage: `cargo run --release -p kite-relay --example relay-dev -- [ADDR] [--allow-loopback] [--refuse-external] [--echo]`
+//! Usage: `cargo run --release -p kite-relay --example relay-dev -- [ADDR] [--allow-loopback] [--refuse-external] [--echo] [--android]`
 //! ADDR defaults to 127.0.0.1:7000. `--allow-loopback` lets tests reach servers on this machine;
 //! `--refuse-external` refuses every other target, for a test whose computer is also the relay's.
 //! `--echo` is for such a test too, when it needs an answer: no target is ever connected to, data for
 //! 203.0.113.0/24 and UDP come straight back, every DNS query is answered "refused", and other
 //! targets are refused. Of the echoing addresses .201 refuses, .202 never answers, as after the phone's
 //! 10 s, and .203 takes 300 ms.
+//! `--android` pairs as the Android app does over WiFi: the computer shows the code. Standard input is
+//! the phone's user: `open` picks WiFi, six digits are the code typed on the phone.
 //! On Unix SIGUSR1 turns it off the way a phone's user does: every tunnel, also a later one, ends with
 //! a goodbye.
 //! The relay key and the paired computers live only as long as the process: pairing stays open
@@ -25,11 +27,13 @@ fn main() -> std::io::Result<()> {
     let mut addr = "127.0.0.1:7000".to_string();
     let mut cfg = Config::default();
     let mut echo = false;
+    let mut android = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--allow-loopback" => cfg.allow_loopback = true,
             "--refuse-external" => cfg.refuse_external = true,
             "--echo" => echo = true,
+            "--android" => android = true,
             _ => addr = arg,
         }
     }
@@ -44,26 +48,42 @@ fn main() -> std::io::Result<()> {
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         println!("relay-dev listening on {}", listener.local_addr()?);
         let shown = pairing.clone();
-        tokio::spawn(async move {
-            let mut last = None;
-            loop {
-                // A phone opens pairing when the user asks; relay-dev keeps it open until the
-                // first computer pairs.
-                if shown.peers().is_empty() {
-                    shown.open();
+        if android {
+            pairing.set_usb_foreground(true);
+            std::thread::spawn(move || {
+                for line in io::stdin().lines().map_while(Result::ok) {
+                    if line.trim() == "open" {
+                        shown.open();
+                    } else if let Some((id, ..)) = shown.usb_request() {
+                        println!(
+                            "code matches: {:?}",
+                            shown.answer_usb(id, Some(line.trim()))
+                        );
+                    }
                 }
-                // No user to ask here: allow whoever pairs.
-                if let Some(key) = shown.request() {
-                    shown.answer(&key, true);
+            });
+        } else {
+            tokio::spawn(async move {
+                let mut last = None;
+                loop {
+                    // A phone opens pairing when the user asks; relay-dev keeps it open until the
+                    // first computer pairs.
+                    if shown.peers().is_empty() {
+                        shown.open();
+                    }
+                    // No user to ask here: allow whoever pairs.
+                    if let Some(key) = shown.request() {
+                        shown.answer(&key, true);
+                    }
+                    let code = shown.pairing_code();
+                    if code.is_some() && code != last {
+                        println!("pairing code {}", code.as_deref().unwrap_or_default());
+                    }
+                    last = code;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                 }
-                let code = shown.pairing_code();
-                if code.is_some() && code != last {
-                    println!("pairing code {}", code.as_deref().unwrap_or_default());
-                }
-                last = code;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        });
+            });
+        }
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
@@ -89,7 +109,12 @@ fn main() -> std::io::Result<()> {
             let pairing = pairing.clone();
             tokio::spawn(async move {
                 let served = async {
-                    let Some(session) = pair::accept(tunnel, &key, &pairing).await? else {
+                    let session = if android {
+                        pair::accept_android(tunnel, &key, &pairing).await?
+                    } else {
+                        pair::accept(tunnel, &key, &pairing).await?
+                    };
+                    let Some(session) = session else {
                         return Ok(());
                     };
                     if echo {

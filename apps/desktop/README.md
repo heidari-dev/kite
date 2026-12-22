@@ -48,8 +48,8 @@ running, or your user is not in the local group `kite`, the window says so (an a
 you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairing needs an
 administrator. Open Kite on the phone, then click **Pair a phone** on the computer and approve
 Windows consent. With Android, enter the code shown in the main Kite window on the phone, then click
-**Done** once the phone says Code accepted. For WiFi, open pairing on Android before requesting a
-code. If a connection is active, click Disconnect before pairing. The settings file is
+**Done** once the phone says Code accepted. For WiFi, pick WiFi on the phone first
+(Settings, **Add another computer**); until then the window does not offer to pair. If a connection is active, click Disconnect before pairing. The settings file is
 `%APPDATA%\kite\desktop.json`.
 
 While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is

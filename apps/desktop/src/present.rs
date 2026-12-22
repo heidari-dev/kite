@@ -56,7 +56,8 @@ impl Link {
             Self::UsbRelay => "Open Kite on the phone and turn it on.",
             Self::WifiAddress => "Use Auto or enter the phone's IP address.",
             Self::WifiRelay => {
-                "Turn on Share over WiFi on the phone. If it has a VPN on, allow LAN access in it."
+                "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a \
+                 VPN on, allow LAN access in it."
             }
         }
     }
@@ -294,6 +295,15 @@ pub fn by_cable(transport: &Transport) -> bool {
 pub fn pair_ready(view: &View, link: Link) -> bool {
     view.can_pair() && link.ready() && view.paired == 0
 }
+
+/// Over WiFi a phone takes a new computer only while its user has picked WiFi there; asking it before
+/// that is refused.
+pub fn phone_must_open(wifi: bool, found: Option<Discovery>) -> bool {
+    wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
+}
+
+pub const OPEN_ON_PHONE: &str =
+    "On the phone, pick WiFi: in Kite's first steps, or in Settings under Add another computer.";
 
 /// A paired phone's name in Settings: its USB serial when the daemon knows it.
 pub fn phone_name(serial: Option<&str>) -> &str {
@@ -547,6 +557,17 @@ mod tests {
         v.paired = 0;
         let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(!c.enabled && c.headline == "New phone found");
+        let found = |paired, pair_requested| {
+            Some(Discovery {
+                paired,
+                pair_requested,
+            })
+        };
+        assert!(phone_must_open(true, found(false, false)));
+        assert!(!phone_must_open(true, found(false, true)));
+        assert!(!phone_must_open(true, found(true, false)) && !phone_must_open(true, None));
+        // A cable needs nothing opened.
+        assert!(!phone_must_open(false, found(false, false)));
         assert!(!pair_ready(&v, wifi_link(true, false)));
         assert!(pair_ready(&v, wifi_link(true, true)));
     }

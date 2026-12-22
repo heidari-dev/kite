@@ -307,6 +307,18 @@ try:
     ask("set_allow_phone_connect", on=True)
     until("Connect is back", offers_connect, 15)
 
+    # A cable is in, and the user wants a computer on WiFi: the phone must not pick USB by itself.
+    adb("shell", "dumpsys", "battery", "set", "ac", "0")
+    adb("shell", "dumpsys", "battery", "set", "usb", "1")
+    tap("open_settings")
+    until("Settings", lambda: shows("Add another computer"))
+    tap("add_computer")
+    until("the phone asks which way", lambda: shows("USB or WiFi?"))
+    time.sleep(3)
+    if not shows("USB or WiFi?"):
+        fail("the phone chose the way by itself")
+    adb("shell", "dumpsys", "battery", "reset")
+
     print("== over WiFi", flush=True)
     ask("remove_peer", key=ask("peers")["peers"][0])
     first_run()

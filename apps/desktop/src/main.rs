@@ -1029,9 +1029,13 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_blocker(v.unreachable.clone().unwrap_or_default().into());
         ui.set_kind(kind);
         let recovery = v.recovery_request().is_some();
-        let pair_next = present::pair_ready(v, link(s, false));
+        let unpaired = present::pair_ready(v, link(s, false));
+        let must_open = unpaired && present::phone_must_open(s.settings.wifi, discovery(s));
+        let pair_next = unpaired && !must_open;
         ui.set_headline(card.headline.into());
-        let detail = if pair_next && discovery(s).is_some_and(|phone| phone.pair_requested) {
+        let detail = if must_open {
+            present::OPEN_ON_PHONE
+        } else if pair_next && discovery(s).is_some_and(|phone| phone.pair_requested) {
             "Your phone is asking to pair."
         } else {
             card.detail.as_str()
@@ -1085,7 +1089,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_action_label(
             if recovery {
                 "Pair again"
-            } else if pair_next {
+            } else if unpaired {
                 "Pair this phone"
             } else if s.view.paired == 0 && card.action == Action::Connect {
                 // No phone stored and none found yet.

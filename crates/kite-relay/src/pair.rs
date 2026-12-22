@@ -868,6 +868,10 @@ where
         USB_LOCKED if usb_display => return Err(denied(
             "Too many pairing attempts. Wait one minute, then try pairing again.",
         )),
+        // Android over WiFi, or an iPhone: neither takes a computer before its user opens pairing.
+        DENIED if usb_display => return Err(denied(
+            "The phone is not ready to pair. On Android pick WiFi, in the first steps or in Settings under Add another computer. On iPhone tap Pair a computer. Then try again.",
+        )),
         OK => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
