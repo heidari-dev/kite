@@ -67,6 +67,11 @@ component KiteStage inherits Rectangle {
         MoveTo { x: root.f.x0; y: root.f.y0; }
         LineTo { x: root.f.x1; y: root.f.y1; }
         LineTo { x: root.f.x3; y: root.f.y3; }
+        // A little under the other half: two smoothed edges that only meet let the sky through.
+        LineTo {
+            x: 0.425 * (root.f.x0 + root.f.x3) + 0.15 * root.f.x2;
+            y: 0.425 * (root.f.y0 + root.f.y3) + 0.15 * root.f.y2;
+        }
         Close {}
     }
     Path {
@@ -797,7 +802,8 @@ component PairForm inherits VerticalLayout {
 
 export component AppWindow inherits Window {
     title: "Kite";
-    icon: @image-url("../../../assets/brand/app-icon.svg");
+    // Without a background of its own, which would be a light square in a dark title bar.
+    icon: @image-url("../../../assets/brand/kite.svg");
     preferred-width: 396px;
     preferred-height: 524px;
     min-width: 396px;

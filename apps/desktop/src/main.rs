@@ -529,15 +529,7 @@ fn show(
     let shown = ui.show();
     #[cfg(windows)]
     if shown.is_ok() {
-        if !with_state(|s| std::mem::replace(&mut s.fitted, true)) {
-            let client_size = ui.window().size();
-            kite_win::prefs::lock_window_size(&ui.window().window_handle());
-            if ui.window().size() != client_size {
-                ui.window().set_size(client_size);
-            }
-            kite_win::prefs::fit_window_to_work_area(&ui.window().window_handle());
-        }
-        apply_caption(ui.window(), &ui.global::<Theme>());
+        dress_window(ui);
     }
     if shown.is_ok() {
         pace(ui);
@@ -552,6 +544,23 @@ fn show(
         TICK.with(Timer::stop);
     }
     shown
+}
+
+/// The first `show` only asks for a window: the event loop makes it later, and until then there is
+/// nothing to colour or move.
+#[cfg(windows)]
+fn dress_window(ui: &AppWindow) {
+    let ui = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(ui) = ui.upgrade() else { return };
+        if ui.window().winit_window().await.is_err() {
+            return;
+        }
+        if !with_state(|s| std::mem::replace(&mut s.fitted, true)) {
+            kite_win::prefs::fit_window_to_work_area(&ui.window().window_handle());
+        }
+        apply_caption(ui.window(), &ui.global::<Theme>());
+    });
 }
 
 #[cfg(windows)]
