@@ -122,11 +122,7 @@ impl Settings {
     /// Replaces the file through a temporary one, so a crash leaves the old or the new.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
-            .create(dir)?;
-        #[cfg(not(unix))]
-        std::fs::create_dir_all(dir)?;
+        make_dir(dir)?;
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let mut opts = std::fs::OpenOptions::new();
@@ -142,9 +138,32 @@ impl Settings {
     }
 }
 
+/// Creates `dir` for this user only: `kite` keeps its key there and refuses a directory others can read.
+pub fn make_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::DirBuilderExt::mode(
+        std::fs::DirBuilder::new().recursive(true),
+        0o700,
+    )
+    .create(dir);
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("private");
+        make_dir(&d).unwrap();
+        let mode = std::fs::metadata(&d).unwrap().permissions().mode();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("kite-settings-{name}-{}", std::process::id()));
