@@ -1301,7 +1301,7 @@ fn single_instance() -> Lock {
         return Lock::Unavailable;
     };
     let open = || {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = settings::make_dir(&dir);
         std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
