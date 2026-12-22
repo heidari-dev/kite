@@ -234,6 +234,8 @@ class MainActivity : Activity() {
             show()
         }
         findViewById<View>(R.id.usb_help).setOnClickListener { openDeveloperOptions() }
+        findViewById<View>(R.id.guide).setOnClickListener { openGuide() }
+        label(R.id.version, getString(R.string.version, packageManager.getPackageInfo(packageName, 0).versionName))
         findViewById<View>(R.id.add_computer).setOnClickListener { addComputer() }
         findViewById<View>(R.id.copy_diagnostics).setOnClickListener {
             val details = findViewById<TextView>(R.id.diagnostics_text).text
@@ -1100,6 +1102,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Kite itself sends nothing: the browser opens the page. */
+    private fun openGuide() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GUIDE)))
+        } catch (e: ActivityNotFoundException) {
+            // No browser on this phone.
+        }
+    }
+
     /**
      * Whether USB debugging is on, or null when Android does not say: later builds of 17 (seen on 37.2, not
      * on 37.0) tell every app 0, on or off.
@@ -1230,6 +1241,7 @@ class MainActivity : Activity() {
     private companion object {
         /** How long choosing WiFi keeps pairing open; the relay's own window is as long. */
         const val PAIRING_OPEN_MS = 120_000L
+        const val GUIDE = "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md"
         /** Android 17. */
         const val HIDES_USB_DEBUGGING = 37
         /** The relay keeps a connect request this long. */

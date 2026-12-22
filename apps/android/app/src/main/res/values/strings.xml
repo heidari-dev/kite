@@ -105,6 +105,8 @@
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="help">Help</string>
+    <string name="open_guide">Open the guide</string>
+    <string name="version">Kite %1$s</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>

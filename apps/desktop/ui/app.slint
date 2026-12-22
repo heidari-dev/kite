@@ -892,6 +892,8 @@ export component AppWindow inherits Window {
     in property <bool> more-details;
 
     property <bool> settings-page: false;
+    in property <string> version;
+    property <string> guides: "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md";
     /// The key of the paired phone whose removal is being asked about.
     property <string> removing;
     property <bool> show-details: false;
@@ -1413,6 +1415,24 @@ export component AppWindow inherits Window {
                             text: "Error details";
                             clicked => { content.content-y = 0px; root.show-details = true; }
                             revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    HorizontalLayout {
+                        Btn {
+                            horizontal-stretch: 0;
+                            quiet: true;
+                            accent: true;
+                            text: "Help";
+                            description: "Opens the guides in your browser";
+                            clicked => { Platform.open-url(root.guides); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: "Version " + root.version;
+                            color: Theme.muted;
+                            font-size: 12px * Theme.text-scale;
+                            vertical-alignment: center;
                         }
                     }
                 }

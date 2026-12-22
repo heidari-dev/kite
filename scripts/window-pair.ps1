@@ -8,6 +8,10 @@ param([Parameter(Mandatory = $true)][string]$RelayDev)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace Kite -Name Mouse -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, int data, System.UIntPtr extra);
+'@
 $RelayDev = (Resolve-Path $RelayDev).Path
 $app = Join-Path $env:ProgramFiles 'Kite'
 $settings = Join-Path $env:APPDATA 'kite\desktop.json'
@@ -69,6 +73,16 @@ try {
     # The address typed in, then Auto, which finds the phone where it was last time.
     foreach ($typed in $address, '') {
         $desktop = Open-Window $typed
+        Press 'Settings'
+        $null = Find '^Kill switch$'
+        # What is scrolled out of sight is not listed, so to the end of the page with the wheel.
+        $box = $script:ui.Current.BoundingRectangle
+        $null = [Kite.Mouse]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))
+        foreach ($i in 1..10) { [Kite.Mouse]::mouse_event(0x0800, 0, 0, -120, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50 }
+        $null = Find "^Version $([regex]::Escape((& "$app\kite.exe" --version) -replace '^\S+ '))$"
+        $null = Find '^Help$' -Enabled
+        foreach ($i in 1..10) { [Kite.Mouse]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50 }
+        Press '.*Back'
         # The phone is there, but its user has not picked WiFi on it: it would refuse.
         $null = Find '^New phone found$'
         $null = Find '^On the phone, pick WiFi'
