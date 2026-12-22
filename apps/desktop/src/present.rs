@@ -295,6 +295,15 @@ pub fn pair_ready(view: &View, link: Link) -> bool {
     view.can_pair() && link.ready() && view.paired == 0
 }
 
+/// Over WiFi a phone takes a new computer only while its user has picked WiFi there; asking it before
+/// that is refused.
+pub fn phone_must_open(wifi: bool, found: Option<Discovery>) -> bool {
+    wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
+}
+
+pub const OPEN_ON_PHONE: &str =
+    "On the phone, open Kite's Settings, tap Add another computer and choose WiFi.";
+
 /// A paired phone's name in Settings: its USB serial when the daemon knows it.
 pub fn phone_name(serial: Option<&str>) -> &str {
     serial.filter(|s| !s.trim().is_empty()).unwrap_or("Phone")
@@ -547,6 +556,17 @@ mod tests {
         v.paired = 0;
         let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(!c.enabled && c.headline == "New phone found");
+        let found = |paired, pair_requested| {
+            Some(Discovery {
+                paired,
+                pair_requested,
+            })
+        };
+        assert!(phone_must_open(true, found(false, false)));
+        assert!(!phone_must_open(true, found(false, true)));
+        assert!(!phone_must_open(true, found(true, false)) && !phone_must_open(true, None));
+        // A cable needs nothing opened.
+        assert!(!phone_must_open(false, found(false, false)));
         assert!(!pair_ready(&v, wifi_link(true, false)));
         assert!(pair_ready(&v, wifi_link(true, true)));
     }

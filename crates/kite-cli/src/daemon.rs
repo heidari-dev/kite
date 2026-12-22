@@ -617,6 +617,10 @@ impl Daemon {
                 return;
             }
         }
+        // Without a paired phone every try would fail, and get in the way of pairing one.
+        if self.store.phones().is_ok_and(|phones| phones.is_empty()) {
+            return;
+        }
         // Without a USB connection to repeat, or without an adb server, there is nothing to do.
         let Ok(Some(last)) = self.store.last_usb() else {
             return;

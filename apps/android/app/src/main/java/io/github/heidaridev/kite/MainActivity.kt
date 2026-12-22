@@ -565,7 +565,9 @@ class MainActivity : Activity() {
             chooseByHand = false
             resetCode()
         }
-        if (step == 2 && way == Way.NONE && !chooseByHand && adb && usbPlugged) {
+        // Not for "Add another computer": with a cable in, WiFi could not be picked, and the computer that
+        // waits on WiFi would be refused.
+        if (step == 2 && way == Way.NONE && !adding && !chooseByHand && adb && usbPlugged) {
             showSettings(false)
             way = Way.USB
             step = 3

@@ -1,0 +1,99 @@
+# Pairs a phone over WiFi in the installed Kite window: it presses the buttons a person presses and reads
+# what the window says, through Windows accessibility. The phone is relay-dev with --android. Run by
+# msi-test.ps1 on a CI runner, where Windows asks for no consent; the app and the service must be
+# installed and no phone paired.
+#
+#   scripts\window-pair.ps1 target\release\examples\relay-dev.exe
+param([Parameter(Mandatory = $true)][string]$RelayDev)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$RelayDev = (Resolve-Path $RelayDev).Path
+$app = Join-Path $env:ProgramFiles 'Kite'
+$settings = Join-Path $env:APPDATA 'kite\desktop.json'
+$address = '127.0.0.1:47810'
+$script:ui = $null
+
+function Elements {
+    if (-not $script:ui) { return @() }
+    $script:ui.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+}
+function Fail([string]$Message) {
+    Write-Host '--- the window says'
+    Elements | ForEach-Object { try { $_.Current.Name } catch {} } | Where-Object { $_ } | Select-Object -Unique | Write-Host
+    $log = Join-Path $env:ProgramData 'Kite\kite.log'
+    if (Test-Path $log) { Write-Host '--- kite.log'; Get-Content $log -Tail 30 | Write-Host }
+    throw "FAIL: $Message"
+}
+# Waits for the first text or control whose name matches, and returns it.
+function Find([string]$Pattern, [int]$Seconds = 30, [switch]$Enabled) {
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $end) {
+        foreach ($e in Elements) {
+            # An element can go away between the look and the question.
+            try { if ($e.Current.Name -match $Pattern -and ($e.Current.IsEnabled -or -not $Enabled)) { return $e } } catch {}
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    Fail "not in $Seconds s: $Pattern"
+}
+function Press([string]$Name) {
+    (Find "^$Name$" -Enabled).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Open-Window([string]$WifiAddress) {
+    New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+    # Proxy mode, so that connecting changes nothing on the network of this computer.
+    @{ mode = 'proxy'; kill_switch = $false; wifi = $true; wifi_addr = $WifiAddress; theme = 'light' } |
+        ConvertTo-Json -Compress | Set-Content -Encoding ascii $settings
+    $process = Start-Process (Join-Path $app 'kite-desktop.exe') -PassThru
+    $mine = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    foreach ($i in 1..60) {
+        $script:ui = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', $mine)
+        if ($script:ui) { return $process }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'FAIL: the window did not open'
+}
+function State { (& "$app\kite.exe" status | Select-String '^state: (.+)$').Matches.Groups[1].Value }
+
+$phone = [Diagnostics.Process]::new()
+$phone.StartInfo.FileName = $RelayDev
+$phone.StartInfo.Arguments = "$address --android --echo"
+$phone.StartInfo.RedirectStandardInput = $true
+$phone.StartInfo.UseShellExecute = $false
+$null = $phone.Start()
+$desktop = $null
+try {
+    # The address typed in, then Auto, which finds the phone where it was last time.
+    foreach ($typed in $address, '') {
+        $desktop = Open-Window $typed
+        # The phone is there, but its user has not picked WiFi on it: it would refuse.
+        $null = Find '^New phone found$'
+        $null = Find 'tap Add another computer and choose WiFi'
+        if ((Find '^Pair this phone$').Current.IsEnabled) { Fail 'the window offers a pairing that the phone refuses' }
+
+        $phone.StandardInput.WriteLine('open')
+        Press 'Pair this phone'
+        $code = (Find '^Pairing code( \d){6}$' 60).Current.Name -replace '\D'
+        $phone.StandardInput.WriteLine($code)
+        Press 'Done'
+        $end = (Get-Date).AddSeconds(30)
+        while ((State) -ne 'connected') {
+            if ((Get-Date) -gt $end) { Fail "paired, but the service is $(State)" }
+            Start-Sleep -Milliseconds 500
+        }
+        $null = Find '^Connected$'
+        Write-Host "paired and connected over WiFi from the window, address '$typed'"
+        Press 'Disconnect'
+        $null = Find '^Ready to connect$'
+        Stop-Process -Id $desktop.Id -Force
+        $desktop.WaitForExit()
+        $key = (& "$app\kite.exe" peers | Select-String '[0-9a-f]{64}').Matches[0].Value
+        & "$app\kite.exe" peers remove $key | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'FAIL: the phone could not be removed' }
+    }
+} finally {
+    if ($desktop -and -not $desktop.HasExited) { Stop-Process -Id $desktop.Id -Force }
+    if (-not $phone.HasExited) { $phone.Kill() }
+    Remove-Item $settings -ErrorAction SilentlyContinue
+}

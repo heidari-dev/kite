@@ -868,6 +868,10 @@ where
         USB_LOCKED if usb_display => return Err(denied(
             "Too many pairing attempts. Wait one minute, then try pairing again.",
         )),
+        // Over USB nothing has to be opened, so this is WiFi.
+        DENIED if usb_display => return Err(denied(
+            "On the phone, open Kite's Settings, tap Add another computer and choose WiFi. Then try pairing again.",
+        )),
         OK => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,

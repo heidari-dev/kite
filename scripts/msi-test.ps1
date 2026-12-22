@@ -87,6 +87,9 @@ Write-Host 'installed as expected'
 $out = & "$app\kite.exe" peers 2>&1
 Check ($LASTEXITCODE -eq 0) "kite peers through the service failed: $out"
 
+# Pairing in the window, over WiFi: consent, the helper, the code, Done, and the connection after it.
+& (Join-Path $here 'window-pair.ps1') $RelayDev
+
 # Everything TUN mode does, with the cut-down token of the installed service.
 & (Join-Path $here 'tun-smoke.ps1') "$app\kite.exe" $RelayDev -Service
 if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { Fail 'the smoke test against the service failed' }
