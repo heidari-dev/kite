@@ -85,6 +85,9 @@ const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 const LUID: &str = "adapter.luid";
 /// How often the adapter is created again because it got another LUID than its GUID was made for.
 const REOPENS: usize = 2;
+/// How often, and how long apart, an adapter that is still going away is looked at again.
+const OLD_LOOKS: usize = 50;
+const OLD_LOOK: Duration = Duration::from_millis(100);
 /// The comment of the catch-all DNS rule that versions up to 0.1.0-rc.2 added.
 const RULE: &str = "kite";
 /// What `undo` needs to know: the host route for the relay.
@@ -158,7 +161,12 @@ where
     let _lock = lock()?;
     // tun opens and sets up whatever adapter has the name, before its identity can be checked.
     if let Some(luid) = route::luid_of_alias(NAME)? {
-        if !is_kites(route::guid_of_luid(luid).map_err(at("looking for an old kite0"))?) {
+        // An adapter that is going away can be gone by the second question; it is no one else's then.
+        let guid = match route::guid_of_luid(luid) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => adapter_guid(luid),
+            guid => guid.map_err(at("looking for an old kite0"))?,
+        };
+        if !is_kites(guid) {
             return Err(io::Error::other(format!(
                 "another program has an adapter named {NAME}; rename or remove it"
             )));
@@ -413,8 +421,17 @@ fn create<T>(
 ) -> io::Result<(T, Interface)> {
     let mut guid = adapter_guid(last);
     let mut reopens = 0;
+    let mut looks = 0;
     loop {
-        let (device, luid) = open(guid)?;
+        let (device, luid) = match open(guid) {
+            // The one just closed, or the last connection's: Windows takes it away in its own time.
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy && looks < OLD_LOOKS => {
+                looks += 1;
+                std::thread::sleep(OLD_LOOK);
+                continue;
+            }
+            opened => opened?,
+        };
         let wanted = adapter_guid(luid);
         if guid != wanted && reopens < REOPENS {
             drop(device);
@@ -448,11 +465,15 @@ fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
     let index =
         u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
     let luid = route::luid_of_index(index).map_err(at("reading kite0's index"))?;
-    // tun can open an existing adapter by name instead of creating one with the requested GUID.
-    if route::luid_of_guid(guid).map_err(at("reading kite0's identity"))? != luid {
-        return Err(io::Error::other("unexpected Wintun adapter identity"));
+    // tun can open an existing adapter by name instead of creating one with the requested GUID. That
+    // GUID then belongs to no adapter, which Windows calls an incorrect parameter (87).
+    match route::luid_of_guid(guid) {
+        Ok(found) if found == luid => Ok((device, luid)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("an older {NAME} is still there"),
+        )),
     }
-    Ok((device, luid))
 }
 
 async fn serve<F, Fut>(
@@ -1061,6 +1082,23 @@ mod tests {
         let (asked, interface) = created(A, &[B, C, A]);
         assert_eq!(asked.len(), 1 + REOPENS);
         assert_eq!((interface.luid, interface.guid), (A, adapter_guid(C)));
+    }
+
+    #[test]
+    fn an_older_adapter_is_waited_for() {
+        let mut asked = Vec::new();
+        let (_, interface) = create(B, |guid| {
+            asked.push(guid);
+            match asked.len() {
+                1 => Ok(((), A)),
+                2 | 3 => Err(io::ErrorKind::ResourceBusy.into()),
+                _ => Ok(((), A)),
+            }
+        })
+        .unwrap();
+        // Asked again for the same GUID, not for another one.
+        assert_eq!(asked[1..], [adapter_guid(A); 3]);
+        assert_eq!((interface.luid, interface.guid), (A, adapter_guid(A)));
     }
 
     #[test]
