@@ -540,7 +540,7 @@ class MainActivity : Activity() {
         val ready = discovered == true || relay?.pairedComputerNearby() == true
         // The computer's user can turn off "Let the phone start the connection"; Connect would do nothing.
         val askable = relay?.computerTakesRequests() == true
-        val adb = Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+        val adb = usbDebugging()
         val wifiError = WifiShare.error.takeIf { wifi.isChecked && serving && WifiShare.synced }
         val noWifi = wifi.isChecked && serving && WifiShare.synced && wifiError == null && WifiShare.listening.isEmpty()
         val blocked = serving && WifiShare.blockedByVpn
@@ -567,7 +567,7 @@ class MainActivity : Activity() {
         }
         // Not for "Add another computer": with a cable in, WiFi could not be picked, and the computer that
         // waits on WiFi would be refused.
-        if (step == 2 && way == Way.NONE && !adding && !chooseByHand && adb && usbPlugged) {
+        if (step == 2 && way == Way.NONE && !adding && !chooseByHand && adb == true && usbPlugged) {
             showSettings(false)
             way = Way.USB
             step = 3
@@ -704,12 +704,16 @@ class MainActivity : Activity() {
         }
 
         // At most one line, for something the chosen way still lacks.
-        needOpensDeveloperOptions = !adb && (step == 2 || (pairing && way == Way.USB && attempt == null))
+        val waitsForCable = pairing && way == Way.USB && attempt == null
+        // Not known: said only where the cable is waited for, and only until a computer shows up.
+        val checkAdb = adb == null && waitsForCable && discovered == null
+        needOpensDeveloperOptions = adb == false && (step == 2 || waitsForCable) || checkAdb
         needOpensVpnHelp = !needOpensDeveloperOptions && if (step == 2) blocked else vpnBlocks && tunnels == 0 &&
             (step == 0 && error == null || pairing && way == Way.WIFI)
         label(
             R.id.need,
             when {
+                checkAdb -> getString(R.string.check_usb_debugging)
                 needOpensDeveloperOptions -> getString(R.string.need_usb_debugging)
                 pairing && way == Way.WIFI && noWifi -> getString(R.string.need_wifi)
                 needOpensVpnHelp && pairing -> getString(R.string.wifi_blocked_fix)
@@ -1096,6 +1100,16 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Whether USB debugging is on, or null when Android does not say: later builds of 17 (seen on 37.2, not
+     * on 37.0) tell every app 0, on or off.
+     */
+    private fun usbDebugging(): Boolean? = when {
+        Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1 -> true
+        Build.VERSION.SDK_INT >= HIDES_USB_DEBUGGING -> null
+        else -> false
+    }
+
     private fun openDeveloperOptions() {
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -1216,6 +1230,8 @@ class MainActivity : Activity() {
     private companion object {
         /** How long choosing WiFi keeps pairing open; the relay's own window is as long. */
         const val PAIRING_OPEN_MS = 120_000L
+        /** Android 17. */
+        const val HIDES_USB_DEBUGGING = 37
         /** The relay keeps a connect request this long. */
         const val CONNECT_MS = 15_000L
         /** The shortest window the speed is measured over; motion.md samples at most twice a second. */
