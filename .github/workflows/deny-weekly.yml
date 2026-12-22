@@ -17,3 +17,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # The fuzz targets' own locks. Only what a lock can go stale on; their licenses are the workspace's.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: crates/kite-ipc/fuzz/Cargo.toml
+          command-arguments: advisories sources
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: crates/kite-link/fuzz/Cargo.toml
+          command-arguments: advisories sources
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: crates/kite-relay/fuzz/Cargo.toml
+          command-arguments: advisories sources
