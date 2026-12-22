@@ -29,7 +29,12 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 
 **The phone is "offline".** Unplug and replug it.
 
-**A USB media device is listed without ADB.** If it is your phone, turn on USB debugging.
+**"Phone needs a USB driver", on Windows.** The phone offers USB debugging, but Windows has no driver
+for it. Install the USB driver from the phone maker's support site, then plug the phone in again.
+
+**A USB media device is listed without ADB.** If it is your phone, turn on USB debugging. If it is on
+already, unplug the cable, plug it in again and pick **File transfer** in the phone's USB notification;
+if that changes nothing, try **PTP** (photos). Some phones offer USB debugging only then.
 Kite needs a data connection over USB before it can check whether the phone is ready.
 
 **The Kite app is not listening.** Open Kite on the phone and start sharing: tap the kite on Android,

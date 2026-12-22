@@ -78,7 +78,7 @@ pub async fn devices() -> io::Result<Vec<(String, String)>> {
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => crate::usb::devices().await,
         Ok(mut adb) => {
             if let Ok(native) = crate::usb::devices().await {
-                add_media_devices(&mut adb, native);
+                add_unreached(&mut adb, native, cfg!(windows));
             }
             Ok(adb)
         }
@@ -86,10 +86,21 @@ pub async fn devices() -> io::Result<Vec<(String, String)>> {
     }
 }
 
-fn add_media_devices(adb: &mut Vec<(String, String)>, native: Vec<(String, String)>) {
+/// Adds the phones on the bus that the adb server does not list: without USB debugging, or on Windows
+/// without a driver for it. adb lists nothing for those.
+fn add_unreached(
+    adb: &mut Vec<(String, String)>,
+    native: Vec<(String, String)>,
+    needs_driver: bool,
+) {
     for (serial, state) in native {
-        if state == "no-adb" && !adb.iter().any(|(known, _)| *known == serial) {
+        if adb.iter().any(|(known, _)| *known == serial) {
+            continue;
+        }
+        if state == "no-adb" {
             adb.push((serial, state));
+        } else if needs_driver && state == "device" {
+            adb.push((serial, "no-driver".into()));
         }
     }
 }
@@ -97,22 +108,25 @@ fn add_media_devices(adb: &mut Vec<(String, String)>, native: Vec<(String, Strin
 #[cfg(test)]
 #[test]
 fn native_media_hints_do_not_override_the_adb_server() {
-    let mut adb = vec![("phone".into(), "unauthorized".into())];
-    add_media_devices(
-        &mut adb,
+    let native = || {
         vec![
             ("phone".into(), "no-adb".into()),
             ("media".into(), "no-adb".into()),
             ("unlisted".into(), "device".into()),
-        ],
-    );
-    assert_eq!(
-        adb,
-        [
-            ("phone".into(), "unauthorized".into()),
-            ("media".into(), "no-adb".into())
         ]
-    );
+    };
+    let mut expected = vec![
+        ("phone".to_owned(), "unauthorized".to_owned()),
+        ("media".into(), "no-adb".into()),
+    ];
+    for windows in [false, true] {
+        let mut adb = vec![("phone".into(), "unauthorized".into())];
+        add_unreached(&mut adb, native(), windows);
+        if windows {
+            expected.push(("unlisted".into(), "no-driver".into()));
+        }
+        assert_eq!(adb, expected);
+    }
 }
 
 /// [`open`] with a custom way to reach the server, for tests.
