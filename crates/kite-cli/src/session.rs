@@ -64,6 +64,8 @@ pub struct Shared {
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
+    /// The tunnel was up at some time, see [`Shared::was_up`].
+    was_up: AtomicBool,
     /// The phones this session may use.
     phones: Phones,
 }
@@ -96,6 +98,7 @@ impl Default for Shared {
                 up_since: None,
             }),
             left: AtomicBool::new(false),
+            was_up: AtomicBool::new(false),
             phones: Phones::default(),
         }
     }
@@ -154,7 +157,15 @@ impl Shared {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the tunnel ever came up. A start that failed blocks nothing, kill switch or not.
+    pub fn was_up(&self) -> bool {
+        self.was_up.load(Ordering::Relaxed)
+    }
+
     fn set(&self, state: State, error: Option<String>) {
+        if state == State::Connected {
+            self.was_up.store(true, Ordering::Relaxed);
+        }
         let mut live = self.live();
         live.up_since = (state == State::Connected).then(Instant::now);
         live.state = state;

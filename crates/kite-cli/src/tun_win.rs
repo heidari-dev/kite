@@ -462,13 +462,16 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
+    // The block of a tunnel that was lost stays when this start fails: only the user lifts it. Not
+    // knowing counts as blocked.
+    let blocked = kill_switch && firewall::engaged().unwrap_or(true);
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {
         r = setup(interface, relay, kill_switch) => {
             if let Err(e) = r {
-                // A failed start, not a lost tunnel: it restores as usual.
-                let _ = undo(true).await;
+                // A failed start, not a lost tunnel: it restores what it changed.
+                let _ = undo(!blocked).await;
                 return Err(e);
             }
         }

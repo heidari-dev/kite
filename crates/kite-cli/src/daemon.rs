@@ -457,7 +457,7 @@ impl Daemon {
                     state: s.state,
                     transport: Some(a.transport.clone()),
                     mode: Some(a.mode),
-                    kill_switch: a.kill_switch,
+                    kill_switch: a.kill_switch && (s.state != State::Idle || a.shared.was_up()),
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
@@ -1593,6 +1593,36 @@ mod tests {
             }
             relay.abort();
         }
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn a_start_that_failed_shows_no_kill_switch() {
+        let d = start("failed-start").await;
+        let daemon = daemon_at(&d);
+        let phone = kite_relay::noise::StaticKey::generate().unwrap();
+        daemon.store.add_phone(phone.public().unwrap()).unwrap();
+        // Nobody listens there any more.
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = gone.local_addr().unwrap().to_string();
+        drop(gone);
+        let connect = daemon.connect(
+            kite_ipc::Transport::Tcp { addr },
+            Mode::Proxy,
+            true,
+            Some("127.0.0.1:0".parse().unwrap()),
+        );
+        assert!(connect.ok);
+        let status = || daemon.status().status.unwrap();
+        assert!(status().kill_switch || status().state == State::Idle);
+        timeout(Duration::from_secs(20), async {
+            while status().state != State::Idle {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("still connecting");
+        assert!(status().error.is_some() && !status().kill_switch);
         d.end().await;
     }
 

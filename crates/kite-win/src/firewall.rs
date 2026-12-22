@@ -42,16 +42,17 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{FWP_E_FILTER_NOT_FOUND, FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteByKey0, FwpmFreeMemory0,
-    FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmTransactionAbort0,
-    FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_FLAGS,
-    FWPM_CONDITION_INTERFACE_TYPE, FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
-    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
-    FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-    FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0, FWPM_SUBLAYER0, FWP_ACTION_BLOCK,
-    FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
-    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE,
-    FWP_RANGE0, FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_UINT8, FWP_VALUE0,
+    FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0,
+    FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
+    FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_FLAGS, FWPM_CONDITION_INTERFACE_TYPE,
+    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER0,
+    FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
+    FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE,
+    FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL,
+    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE, FWP_RANGE0, FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32,
+    FWP_UINT64, FWP_UINT8, FWP_VALUE0,
 };
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_DEFAULT;
 
@@ -352,6 +353,25 @@ impl Set {
         }
     }
 
+    fn is_up(&self) -> io::Result<bool> {
+        let engine = match Engine::open() {
+            Err(e) if e.raw_os_error().is_some_and(|c| ENGINE_DOWN.contains(&c)) => {
+                return Ok(false)
+            }
+            engine => engine?,
+        };
+        let mut found = null_mut();
+        // SAFETY: a valid engine and key; `found` receives memory freed below.
+        match unsafe { FwpmSubLayerGetByKey0(engine.0, &self.sublayer(), &mut found) } {
+            0 => {}
+            code if code == FWP_E_SUBLAYER_NOT_FOUND as u32 => return Ok(false),
+            code => check(code)?,
+        }
+        // SAFETY: the sublayer came from the call above and is freed once, here.
+        unsafe { FwpmFreeMemory0(std::ptr::from_mut(&mut found).cast::<*mut c_void>()) };
+        Ok(true)
+    }
+
     /// Removes the set; there is nothing to do when it is not there, or when the filtering engine is
     /// not running.
     fn remove(&self) -> io::Result<()> {
@@ -449,6 +469,11 @@ pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result
 pub fn permit_ethernet(luid: Option<u64>) -> io::Result<()> {
     ETHERNET.store(luid.unwrap_or(0), Ordering::Relaxed);
     KILL_SWITCH.renew_ethernet().and(DNS_GUARD.renew_ethernet())
+}
+
+/// Whether the kill switch of this run or of one that ended is up.
+pub fn engaged() -> io::Result<bool> {
+    KILL_SWITCH.is_up()
 }
 
 /// Removes the kill switch of this run or of one that ended.

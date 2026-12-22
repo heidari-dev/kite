@@ -536,6 +536,22 @@ try {
         Wait-For 'the service to clean up' { -not (Adapter) -and (Defaults).Count -eq 0 } 60
         Assert-Clean 'after the service restarted'
         Assert-Blocked 'after the service was killed with the kill switch on'
+        # A new start that fails must not lift it. A network card with a better metric makes it fail
+        # late, with everything already set up.
+        $card = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        $was = $card.RouteMetric
+        try {
+            Set-NetIPInterface -InterfaceIndex $card.ifIndex -AddressFamily IPv4 -AutomaticMetric Disabled -InterfaceMetric 1
+            Set-NetRoute -InterfaceIndex $card.ifIndex -DestinationPrefix '0.0.0.0/0' -RouteMetric 0
+            $out = & $Kite connect --tcp $relay --tun --kill-switch --socket $pipe 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0 -or $out -notmatch 'better metric') { Fail "the start should fail on the card's metric: $out" }
+            Assert-Blocked 'after a start with the kill switch failed'
+        } finally {
+            Set-NetRoute -InterfaceIndex $card.ifIndex -DestinationPrefix '0.0.0.0/0' -RouteMetric $was
+            Set-NetIPInterface -InterfaceIndex $card.ifIndex -AddressFamily IPv4 -AutomaticMetric Enabled
+        }
+        Wait-For 'the adapter of the failed start to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 60
+        Write-Host 'a failed start leaves the block of the lost tunnel in place'
         & $Kite restore
         if ($LASTEXITCODE -ne 0) { Fail "kite restore exited with $LASTEXITCODE" }
         Assert-Open 'after restore'
