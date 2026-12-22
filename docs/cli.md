@@ -344,7 +344,8 @@ stopping a `--foreground` kite with Ctrl+C) is the only way out, and it restores
 
 The kill switch also holds if kite itself dies: table 5300 then gets a blackhole default route that
 outlives the device, so traffic stays blocked after a crash or SIGKILL until `kite restore` or the
-next `kite connect`. It is opt-in everywhere: off on the command line unless `--kill-switch` is
+next `kite connect` without `--kill-switch`; one with it builds on the block, and leaves it when it
+fails. It is opt-in everywhere: off on the command line unless `--kill-switch` is
 given, and off in the desktop app until the user turns it on.
 
 On Windows the block is a set of Windows Filtering Platform filters, not a route. Kite adds them

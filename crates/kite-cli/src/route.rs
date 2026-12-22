@@ -21,7 +21,7 @@
 //!
 //! With the kill switch the table also holds a blackhole default route with a worse metric. It
 //! outlives the device, so after a crash everything but the relay transport and the local network
-//! stays blocked until `restore` (or the next run) deletes it.
+//! stays blocked until `restore` (or the next run without the kill switch) deletes it.
 
 use futures_util::TryStreamExt;
 use netlink_packet_route::route::{RouteAttribute, RouteMessage, RouteType};
@@ -87,10 +87,32 @@ fn blackhole(family: AddressFamily) -> RouteMessage {
     }
 }
 
+/// Whether the kill switch of this run or of one that ended blocks traffic. (IPv6 can have a blackhole
+/// without it, see [`setup`].)
+pub async fn blocked() -> io::Result<bool> {
+    let mut routes = handle()?
+        .route()
+        .get(RouteMessageBuilder::<Ipv4Addr>::new().build())
+        .execute();
+    while let Some(r) = routes.try_next().await.map_err(nl)? {
+        if r.header.kind == RouteType::BlackHole
+            && r.attributes.contains(&RouteAttribute::Table(TABLE))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Sends all traffic except the relay transport into the device with index `link`. With
-/// `kill_switch` it also blocks that traffic once the device is gone.
-pub async fn setup(link: u32, kill_switch: bool) -> io::Result<()> {
+/// `kill_switch` it also blocks that traffic once the device is gone. With `standing` such a block is
+/// there already and is built upon, so that it holds all the time.
+pub async fn setup(link: u32, kill_switch: bool, standing: bool) -> io::Result<()> {
     let h = handle()?;
+    let new = |r: Result<(), rtnetlink::Error>| match r.map_err(nl) {
+        Err(e) if standing && e.raw_os_error() == Some(17) => Ok(()), // EEXIST
+        r => r,
+    };
     for family in FAMILIES {
         let mut no_v6_device = false;
         let route = match family {
@@ -104,7 +126,7 @@ pub async fn setup(link: u32, kill_switch: bool) -> io::Result<()> {
                 .table_id(TABLE)
                 .build(),
         };
-        match h.route().add(route).execute().await.map_err(nl) {
+        match new(h.route().add(route).execute().await) {
             Err(e) if no_ipv6(family, &e) => continue,
             // No IPv6 through the tunnel device. The blackhole below still stops IPv6 from leaving
             // by another interface with the real address; programs fall back to IPv4.
@@ -112,16 +134,12 @@ pub async fn setup(link: u32, kill_switch: bool) -> io::Result<()> {
             r => r?,
         }
         if kill_switch || no_v6_device {
-            h.route()
-                .add(blackhole(family))
-                .execute()
-                .await
-                .map_err(nl)?;
+            new(h.route().add(blackhole(family)).execute().await)?;
         }
         for rule in rules(family, PREF) {
             let mut req = h.rule().add();
             *req.message_mut() = rule;
-            req.execute().await.map_err(nl)?;
+            new(req.execute().await)?;
         }
     }
     Ok(())

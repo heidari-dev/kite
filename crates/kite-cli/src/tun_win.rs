@@ -194,6 +194,11 @@ pub async fn restore() -> io::Result<()> {
     undo(true).await.and(remove_ethernet().await)
 }
 
+/// Whether a kill switch blocks traffic, of this run or of one that ended. Not knowing counts as yes.
+pub async fn blocked() -> bool {
+    firewall::engaged().unwrap_or(true)
+}
+
 /// As `restore`, but a kill switch's block stays: for the service that starts again after a crash,
 /// which must not lift what the crashed run put up for the user.
 pub async fn restore_keeping_block() -> io::Result<()> {
@@ -462,16 +467,15 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
-    // The block of a tunnel that was lost stays when this start fails: only the user lifts it. Not
-    // knowing counts as blocked.
-    let blocked = kill_switch && firewall::engaged().unwrap_or(true);
+    // The block of a tunnel that was lost stays when this start fails: only the user lifts it.
+    let standing = kill_switch && blocked().await;
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {
         r = setup(interface, relay, kill_switch) => {
             if let Err(e) = r {
                 // A failed start, not a lost tunnel: it restores what it changed.
-                let _ = undo(!blocked).await;
+                let _ = undo(!standing).await;
                 return Err(e);
             }
         }

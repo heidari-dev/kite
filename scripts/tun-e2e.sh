@@ -458,6 +458,35 @@ kite_pid=
 if pc ip link show kite0 2>/dev/null; then fail "kite0 survived SIGKILL"; fi
 pc curl -sS --max-time 5 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traffic left after kite was killed with the kill switch on"
 check_leaks "kill switch, kite killed"
+# The next start with the kill switch builds on that block: a program that keeps sending must not get a
+# packet out in between.
+pc python3 - <<'PY' &
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+while True:
+    try:
+        s.sendto(b"x", ("1.1.1.1", 9))
+    except OSError:
+        pass
+    time.sleep(0.0005)
+PY
+sender=$!
+start_kite --kill-switch
+kill "$sender" 2>/dev/null || true
+wait "$sender" 2>/dev/null || true
+check_leaks "kill switch, started again over the block"
+pc curl -sS --max-time 20 https://1.1.1.1/cdn-cgi/trace | grep -q '^ip=' || fail "no traffic after starting over the block"
+# One that fails leaves the block. Here it is the device: another program has one with its name.
+kill -9 "$kite_pid"
+wait "$kite_pid" 2>/dev/null || true
+kite_pid=
+pc ip link add kite0 type dummy
+if "${as_nobody[@]}" -c "XDG_CONFIG_HOME=$CONF exec $BIN/kite connect --foreground --tcp $RELAY --tun --kill-switch" > "$BIN/kite.log" 2>&1; then
+  fail "kite started on a device that is not its own"
+fi
+pc ip link del kite0
+pc curl -sS --max-time 5 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traffic left after a start with the kill switch failed"
+check_leaks "kill switch, a start failed"
 "${as_nobody[@]}" -c "exec $BIN/kite restore" || fail "kite restore"
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after kite restore"
 foreign_rule || fail "kite restore removed another program's rule"

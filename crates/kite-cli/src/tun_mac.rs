@@ -106,6 +106,11 @@ pub async fn allow(_relay: Option<SocketAddr>, _discovery: bool) -> io::Result<(
     ))
 }
 
+// shortcut: a block that is up is not looked for on macOS, read the pf anchor when work on it resumes.
+pub async fn blocked() -> bool {
+    false
+}
+
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
 /// that comes out of `flows` through a tunnel to the relay, until the token it is given is
 /// cancelled. `relay` is the address that tunnel connects to, so it can stay out of the tunnel.

@@ -74,13 +74,15 @@ where
         dns_guard::restore().await?;
         None
     };
+    // The block of a tunnel that was lost: it holds while this starts, and stays if that fails.
+    let standing = kill_switch && blocked().await;
     let mut stopped = true;
     tokio::pin!(shutdown);
     let result = async {
         tokio::select! {
             r = async {
-                route::restore().await?;
-                route::setup(link, kill_switch).await?;
+                if !standing { route::restore().await?; }
+                route::setup(link, kill_switch, standing).await?;
                 if guard.is_some() { resolved(NAME, true).await?; }
                 io::Result::Ok(())
             } => r?,
@@ -101,12 +103,17 @@ where
     // ipstack aborts its device task on drop. The task can still own the TUN until
     // the executor polls it again. Keep the original claim across this handoff and cleanup.
     let released = wait_for_device(&device).await;
-    if kill_switch && !stopped {
+    if kill_switch && !stopped || standing && result.is_err() {
         return result.and(Err(io::Error::other(
             "the tunnel ended; traffic stays blocked until `kite restore`",
         )));
     }
     result.and(released).and(restore_settings().await)
+}
+
+/// Whether a kill switch blocks traffic, of this run or of one that ended. Not knowing counts as yes.
+pub async fn blocked() -> bool {
+    route::blocked().await.unwrap_or(true)
 }
 
 async fn wait_for_device<T>(device: &Mutex<T>) -> io::Result<()> {

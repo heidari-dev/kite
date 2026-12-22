@@ -457,7 +457,7 @@ impl Daemon {
                     state: s.state,
                     transport: Some(a.transport.clone()),
                     mode: Some(a.mode),
-                    kill_switch: a.kill_switch && (s.state != State::Idle || a.shared.was_up()),
+                    kill_switch: a.kill_switch && (s.state != State::Idle || a.shared.blocks()),
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
@@ -557,6 +557,7 @@ impl Daemon {
         let shown = params.transport.to_string();
         let listen = params.listen;
         let tun = params.tun;
+        let armed = tun && kill_switch;
         let shared = Arc::new(Shared::default());
         shared.dns.set(self.store.encrypted_dns());
         let (stop, stopped) = oneshot::channel();
@@ -566,7 +567,18 @@ impl Daemon {
             .name("kite-session".into())
             .spawn(move || {
                 let result = crate::block_on(
-                    session(params, store, theirs.clone(), stopped, probe_slot, remember),
+                    async {
+                        let ended =
+                            session(params, store, theirs.clone(), stopped, probe_slot, remember)
+                                .await;
+                        match ended {
+                            Err(e) if armed && crate::tun::blocked().await => {
+                                theirs.set_blocks();
+                                Err(still_blocked(e))
+                            }
+                            ended => ended,
+                        }
+                    },
                     tun,
                 );
                 theirs.finish(&result);
@@ -664,7 +676,7 @@ impl Daemon {
                 serial: Some(serial),
             },
             mode: last.mode,
-            kill_switch: last.kill_switch,
+            kill_switch: keeps_block(last.mode, last.kill_switch).await,
             listen: None,
         };
         if req.check().is_err() {
@@ -701,15 +713,19 @@ impl Daemon {
             return Response::err("the tunnel did not stop in time");
         }
         // A tunnel that ended with the kill switch on left its block behind; this lifts it. So does
-        // a service that started again after a crash and knows of no session (Windows and macOS
-        // keep the block on purpose).
-        let leftover = match &mut self.inner().session {
-            Some(a) => std::mem::take(&mut a.kill_switch),
-            None => cfg!(any(windows, target_os = "macos")),
+        // a service that started again after a crash and knows of no session.
+        let session = self.inner().session.as_ref().map(|a| a.kill_switch);
+        let leftover = match session {
+            Some(kill_switch) => kill_switch,
+            None => cfg!(any(windows, target_os = "macos")) || crate::tun::blocked().await,
         };
         if leftover {
             if let Err(e) = crate::tun::restore().await {
                 return Response::err(e.to_string());
+            }
+            // Not before: a Disconnect that failed can be tried again.
+            if let Some(a) = &mut self.inner().session {
+                a.kill_switch = false;
             }
         } else if let Some(error) = stopping_tun.and_then(|shared| shared.snapshot().error) {
             return Response::err(error);
@@ -740,10 +756,17 @@ impl Daemon {
             .filter(|(_, state)| state == "device")
             .map(|(serial, _)| serial)
             .collect();
-        let request = self.phone_connect_target(&plugged)?;
-        let Request::Connect { transport, .. } = &request else {
+        let mut request = self.phone_connect_target(&plugged)?;
+        let Request::Connect {
+            transport,
+            mode,
+            kill_switch,
+            ..
+        } = &mut request
+        else {
             return None;
         };
+        *kill_switch = keeps_block(*mode, *kill_switch).await;
         let probe = self.probe(transport.clone().into()).await;
         self.follows(probe.connect_requested).then_some(request)
     }
@@ -1019,6 +1042,23 @@ impl Daemon {
             Err(e) => Response::err(e.to_string()),
         }
     }
+}
+
+/// The kill switch for a connection that nobody at this computer asked for right now: on when the last
+/// one said so, and when a lost tunnel's block is up, which only the user lifts.
+async fn keeps_block(mode: Mode, last: bool) -> bool {
+    last || mode == Mode::Tun && crate::tun::blocked().await
+}
+
+/// Says that the way out is closed, for an error that does not yet.
+fn still_blocked(e: io::Error) -> io::Error {
+    if e.to_string().contains("stays blocked") {
+        return e;
+    }
+    io::Error::new(
+        e.kind(),
+        format!("{e}; traffic stays blocked until `kite disconnect`"),
+    )
 }
 
 fn pairing_ended() -> Response {
