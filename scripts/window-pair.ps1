@@ -54,7 +54,8 @@ function Open-Window([string]$WifiAddress) {
     }
     throw 'FAIL: the window did not open'
 }
-function State { (& "$app\kite.exe" status | Select-String '^state: (.+)$').Matches.Groups[1].Value }
+# "kite: not connected" before the first connection, which has no state line.
+function State { if ("$(& "$app\kite.exe" status 2>&1)" -match 'state: (\w+)') { $Matches[1] } else { 'none' } }
 
 $phone = [Diagnostics.Process]::new()
 $phone.StartInfo.FileName = $RelayDev
