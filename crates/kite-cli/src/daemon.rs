@@ -78,6 +78,7 @@ pub async fn run_with(
     let store = Store::at(opts.state)?;
     let mut server = os::Server::bind(opts.socket).await?;
     let inner = Inner {
+        standing: crate::tun::blocked().await.unwrap_or(false),
         auto: Auto {
             on: store.auto_connect(),
             ..Auto::default()
@@ -98,14 +99,8 @@ pub async fn run_with(
             loop {
                 tick.tick().await;
                 daemon.auto_connect().await;
-                if let Some(Request::Connect {
-                    transport,
-                    mode,
-                    kill_switch,
-                    listen,
-                }) = daemon.phone_connection_request().await
-                {
-                    let _ = daemon.start_connection(transport, mode, kill_switch, listen, true);
+                if let Some(request) = daemon.phone_connection_request().await {
+                    let _ = daemon.start_unasked(request, true).await;
                 }
             }
         }
@@ -242,6 +237,8 @@ struct Inner {
     phone_held: bool,
     /// The daemon is shutting down: nothing new starts.
     closing: bool,
+    /// The kill switch of an earlier run of the daemon blocks traffic, and nothing was started since.
+    standing: bool,
     auto: Auto,
     /// The USB serial each stored phone last answered a probe on; only keys still stored.
     names: HashMap<[u8; KEY_LEN], String>,
@@ -442,8 +439,8 @@ impl Daemon {
                 state: State::Idle,
                 transport: None,
                 mode: None,
-                kill_switch: false,
-                error: None,
+                kill_switch: inner.standing,
+                error: inner.standing.then(|| STILL_BLOCKED.to_string()),
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
@@ -457,7 +454,10 @@ impl Daemon {
                     state: s.state,
                     transport: Some(a.transport.clone()),
                     mode: Some(a.mode),
-                    kill_switch: a.kill_switch,
+                    kill_switch: match s.state {
+                        State::Idle => a.shared.blocks(),
+                        _ => a.kill_switch,
+                    },
                     error: s.error,
                     pairing,
                     auto_connect: inner.auto.on,
@@ -516,7 +516,24 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
-        self.start_connection(transport, mode, kill_switch, listen, false)
+        self.start_connection(transport, mode, kill_switch, listen, false, kill_switch)
+    }
+
+    /// Starts a connection that nobody at this computer asked for right now. While a lost tunnel's block
+    /// is up it takes the kill switch on, because only the user lifts that; what is remembered for the
+    /// next time stays as it was.
+    async fn start_unasked(&self, request: Request, from_phone: bool) -> Response {
+        let Request::Connect {
+            transport,
+            mode,
+            kill_switch: last,
+            listen,
+        } = request
+        else {
+            return Response::err("not a connection");
+        };
+        let armed = last || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
+        self.start_connection(transport, mode, armed, listen, from_phone, last)
     }
 
     fn start_connection(
@@ -526,6 +543,7 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
         from_phone: bool,
+        remembered_kill_switch: bool,
     ) -> Response {
         let mut inner = self.inner();
         if from_phone && (!self.store.allow_phone_connect() || inner.phone_held) {
@@ -545,7 +563,7 @@ impl Daemon {
         let remember = Request::Connect {
             transport: transport.clone(),
             mode,
-            kill_switch,
+            kill_switch: remembered_kill_switch,
             listen,
         };
         let params = Params {
@@ -566,13 +584,28 @@ impl Daemon {
             .name("kite-session".into())
             .spawn(move || {
                 let result = crate::block_on(
-                    session(params, store, theirs.clone(), stopped, probe_slot, remember),
+                    async {
+                        let ended =
+                            session(params, store, theirs.clone(), stopped, probe_slot, remember)
+                                .await;
+                        match ended {
+                            Err(e)
+                                if e.to_string().contains("stays blocked")
+                                    || crate::tun::blocked().await.unwrap_or(false) =>
+                            {
+                                theirs.set_blocks();
+                                Err(still_blocked(e))
+                            }
+                            ended => ended,
+                        }
+                    },
                     tun,
                 );
                 theirs.finish(&result);
             });
         match thread {
             Ok(thread) => {
+                inner.standing = false;
                 inner.session = Some(Active {
                     shared,
                     transport: shown,
@@ -678,7 +711,7 @@ impl Daemon {
             log(&req);
         }
         // A failure shows in `status`; the next look tries again.
-        self.handle(req, false).await;
+        self.start_unasked(req, false).await;
     }
 
     /// Takes the tunnel down, and with it the routes it set up, and waits for that. Whoever asks
@@ -705,15 +738,20 @@ impl Daemon {
             return Response::err("the tunnel did not stop in time");
         }
         // A tunnel that ended with the kill switch on left its block behind; this lifts it. So does
-        // a service that started again after a crash and knows of no session (Windows and macOS
-        // keep the block on purpose).
-        let leftover = match &mut self.inner().session {
-            Some(a) => std::mem::take(&mut a.kill_switch),
-            None => cfg!(any(windows, target_os = "macos")),
-        };
+        // a service that started again after a crash and knows of no session.
+        let session = self.inner().session.as_ref().map(|a| a.kill_switch);
+        let leftover = session.unwrap_or(cfg!(any(windows, target_os = "macos")))
+            || crate::tun::blocked().await.unwrap_or(false);
         if leftover {
             if let Err(e) = crate::tun::restore().await {
                 return Response::err(e.to_string());
+            }
+            // Not before: a Disconnect that failed can be tried again.
+            let mut inner = self.inner();
+            inner.standing = false;
+            if let Some(a) = &mut inner.session {
+                a.kill_switch = false;
+                a.shared.lifted();
             }
         } else if let Some(error) = stopping_tun.and_then(|shared| shared.snapshot().error) {
             return Response::err(error);
@@ -1025,6 +1063,16 @@ impl Daemon {
     }
 }
 
+const STILL_BLOCKED: &str = "traffic stays blocked until `kite disconnect`";
+
+/// Says that the way out is closed, for an error that does not yet.
+fn still_blocked(e: io::Error) -> io::Error {
+    if e.to_string().contains("stays blocked") {
+        return e;
+    }
+    io::Error::new(e.kind(), format!("{e}; {STILL_BLOCKED}"))
+}
+
 fn pairing_ended() -> Response {
     Response::err("This pairing has ended. Try pairing again.")
 }
@@ -1216,6 +1264,7 @@ mod tests {
             false,
             None,
             true,
+            false,
         );
         assert!(!refused.ok);
         assert!(!daemon.follows(Some(false)));
@@ -1251,6 +1300,7 @@ mod tests {
             false,
             None,
             true,
+            false,
         );
         assert!(!refused.ok);
         running.end().await;
@@ -1597,6 +1647,36 @@ mod tests {
             }
             relay.abort();
         }
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn a_start_that_failed_shows_no_kill_switch() {
+        let d = start("failed-start").await;
+        let daemon = daemon_at(&d);
+        let phone = kite_relay::noise::StaticKey::generate().unwrap();
+        daemon.store.add_phone(phone.public().unwrap()).unwrap();
+        // Nobody listens there any more.
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = gone.local_addr().unwrap().to_string();
+        drop(gone);
+        let connect = daemon.connect(
+            kite_ipc::Transport::Tcp { addr },
+            Mode::Proxy,
+            true,
+            Some("127.0.0.1:0".parse().unwrap()),
+        );
+        assert!(connect.ok);
+        let status = || daemon.status().status.unwrap();
+        assert!(status().kill_switch || status().state == State::Idle);
+        timeout(Duration::from_secs(20), async {
+            while status().state != State::Idle {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("still connecting");
+        assert!(status().error.is_some() && !status().kill_switch);
         d.end().await;
     }
 

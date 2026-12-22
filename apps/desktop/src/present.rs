@@ -171,7 +171,10 @@ const DNS_DOWN: &str =
 pub fn explain(raw: &str) -> (String, String) {
     let low = raw.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    let plain = if has(&["unauthorized"]) {
+    // First: it matters more than why the tunnel ended.
+    let plain = if has(&["stays blocked"]) {
+        "The kill switch blocks the Internet. Try again, or turn the kill switch off and connect to lift it."
+    } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["not paired", "no paired"]) {
         "This computer is not paired with the phone yet."
@@ -625,6 +628,10 @@ mod tests {
         assert!(plain.contains("USB debugging"));
         assert!(whole.contains("R58M1234ABC"));
         assert_eq!(explain("").0, "");
+        // That the way out is closed comes before why the tunnel ended.
+        let (plain, _) =
+            explain("no phone answered; traffic stays blocked until `kite disconnect`");
+        assert!(plain.starts_with("The kill switch blocks the Internet."));
     }
 
     #[test]

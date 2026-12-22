@@ -64,6 +64,8 @@ pub struct Shared {
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
+    /// The session has ended and its kill switch still blocks traffic, see [`Shared::blocks`].
+    blocks: AtomicBool,
     /// The phones this session may use.
     phones: Phones,
 }
@@ -96,6 +98,7 @@ impl Default for Shared {
                 up_since: None,
             }),
             left: AtomicBool::new(false),
+            blocks: AtomicBool::new(false),
             phones: Phones::default(),
         }
     }
@@ -152,6 +155,23 @@ impl Shared {
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether traffic stays blocked after this session. A start that failed leaves nothing, unless a
+    /// tunnel lost before it had.
+    pub fn blocks(&self) -> bool {
+        self.blocks.load(Ordering::Relaxed)
+    }
+
+    /// The user lifted the block, and with it goes what the session ended with.
+    pub fn lifted(&self) {
+        self.blocks.store(false, Ordering::Relaxed);
+        self.live().error = None;
+    }
+
+    /// Call it before [`Shared::finish`], so nobody sees the end without the block.
+    pub fn set_blocks(&self) {
+        self.blocks.store(true, Ordering::Relaxed);
     }
 
     fn set(&self, state: State, error: Option<String>) {
@@ -282,8 +302,11 @@ pub struct Started {
 pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Started> {
     // The block a crashed kill switch left would stop the dial below. Connecting without the kill
     // switch is the user asking for the network back; with it the block stays until it is replaced.
-    #[cfg(any(windows, target_os = "macos"))]
-    if p.tun && !p.kill_switch {
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    if p.tun
+        && !p.kill_switch
+        && (cfg!(not(target_os = "linux")) || crate::tun::blocked().await.unwrap_or(false))
+    {
         crate::tun::restore().await?;
     }
     let phones = store.phones()?;

@@ -198,7 +198,8 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     println!("auto-connect: {}", on_off(s.auto_connect));
     println!("encrypted DNS: {}", on_off(s.encrypted_dns));
     let (Some(relay), Some(mode)) = (s.transport, s.mode) else {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "not connected"));
+        let why = s.error.unwrap_or_else(|| "not connected".into());
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
     };
     let stats = call(socket, &Request::Stats {})
         .await?

@@ -85,6 +85,9 @@ const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 const LUID: &str = "adapter.luid";
 /// How often the adapter is created again because it got another LUID than its GUID was made for.
 const REOPENS: usize = 2;
+/// How often, and how long apart, an adapter that is still going away is looked at again.
+const OLD_LOOKS: usize = 50;
+const OLD_LOOK: Duration = Duration::from_millis(100);
 /// The comment of the catch-all DNS rule that versions up to 0.1.0-rc.2 added.
 const RULE: &str = "kite";
 /// What `undo` needs to know: the host route for the relay.
@@ -158,7 +161,12 @@ where
     let _lock = lock()?;
     // tun opens and sets up whatever adapter has the name, before its identity can be checked.
     if let Some(luid) = route::luid_of_alias(NAME)? {
-        if !is_kites(route::guid_of_luid(luid)?) {
+        // An adapter that is going away can be gone by the second question; it is no one else's then.
+        let guid = match route::guid_of_luid(luid) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => adapter_guid(luid),
+            guid => guid.map_err(at("looking for an old kite0"))?,
+        };
+        if !is_kites(guid) {
             return Err(io::Error::other(format!(
                 "another program has an adapter named {NAME}; rename or remove it"
             )));
@@ -183,10 +191,20 @@ where
     serve(device, flows, relay, kill_switch, serve_link, shutdown).await
 }
 
+/// Windows answers with the same few numbers whatever went wrong, so the error names the step.
+fn at(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{step}: {e}"))
+}
+
 /// Deletes what a TUN mode run that was killed left behind. Fails while another one is running.
 pub async fn restore() -> io::Result<()> {
     let _lock = lock()?;
     undo(true).await.and(remove_ethernet().await)
+}
+
+/// Whether a kill switch blocks traffic, of this run or of one that ended.
+pub async fn blocked() -> io::Result<bool> {
+    firewall::engaged()
 }
 
 /// As `restore`, but a kill switch's block stays: for the service that starts again after a crash,
@@ -403,8 +421,17 @@ fn create<T>(
 ) -> io::Result<(T, Interface)> {
     let mut guid = adapter_guid(last);
     let mut reopens = 0;
+    let mut looks = 0;
     loop {
-        let (device, luid) = open(guid)?;
+        let (device, luid) = match open(guid) {
+            // The one just closed, or the last connection's: Windows takes it away in its own time.
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy && looks < OLD_LOOKS => {
+                looks += 1;
+                std::thread::sleep(OLD_LOOK);
+                continue;
+            }
+            opened => opened?,
+        };
         let wanted = adapter_guid(luid);
         if guid != wanted && reopens < REOPENS {
             drop(device);
@@ -437,12 +464,17 @@ fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
         .map_err(|e| io::Error::other(format!("creating {NAME}: {e}")))?;
     let index =
         u32::try_from(device.tun_index().map_err(io::Error::other)?).map_err(io::Error::other)?;
-    let luid = route::luid_of_index(index)?;
-    // tun can open an existing adapter by name instead of creating one with the requested GUID.
-    if route::luid_of_guid(guid)? != luid {
-        return Err(io::Error::other("unexpected Wintun adapter identity"));
+    let luid = route::luid_of_index(index).map_err(at("reading kite0's index"))?;
+    // tun can open an existing adapter by name instead of creating one with the requested GUID. That
+    // GUID then belongs to no adapter, which Windows calls an incorrect parameter (87).
+    match route::luid_of_guid(guid) {
+        Ok(found) if found == luid => Ok((device, luid)),
+        Err(e) if e.kind() != io::ErrorKind::InvalidInput => Err(at("reading kite0's identity")(e)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("an older {NAME} is still there"),
+        )),
     }
-    Ok((device, luid))
 }
 
 async fn serve<F, Fut>(
@@ -457,13 +489,15 @@ where
     F: FnOnce(CancellationToken) -> Fut,
     Fut: Future<Output = io::Result<()>>,
 {
+    // The block of a tunnel that was lost stays when this start fails: only the user lifts it.
+    let standing = kill_switch && blocked().await.unwrap_or(true);
     // Polled from the start, so a signal during setup still ends in a clean restore.
     tokio::pin!(shutdown);
     tokio::select! {
         r = setup(interface, relay, kill_switch) => {
             if let Err(e) = r {
-                // A failed start, not a lost tunnel: it restores as usual.
-                let _ = undo(true).await;
+                // A failed start, not a lost tunnel: it restores what it changed.
+                let _ = undo(!standing).await;
                 return Err(e);
             }
         }
@@ -594,15 +628,15 @@ async fn setup(
 ) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
-        firewall::engage(luid, relay, false)?;
+        firewall::engage(luid, relay, false).map_err(at("turning the kill switch on"))?;
     }
-    firewall::guard_dns(luid, None)?;
+    firewall::guard_dns(luid, None).map_err(at("guarding DNS"))?;
     // The relay's way out, before the tunnel's routes change it. A more specific route (a LAN)
     // keeps winning on its own; a default route, or the halves another VPN put over it, need a host
     // route beside them.
     let bypass = match relay.filter(|ip| !ip.is_loopback()) {
         Some(ip) => {
-            let best = route::best_to(ip)?;
+            let best = route::best_to(ip).map_err(at("finding the way to the phone"))?;
             (best.prefix < 2).then(|| Route {
                 luid: best.luid,
                 dest: ip,
@@ -614,7 +648,7 @@ async fn setup(
     };
     State { bypass }.save(STATE)?;
     if let Some(r) = &bypass {
-        route::add(r, 1)?;
+        route::add(r, 1).map_err(at("adding the route to the phone"))?;
     }
     for r in tunnel_routes(luid) {
         match route::add(&r, 0) {
@@ -623,7 +657,7 @@ async fn setup(
             Err(e) if r.dest.is_ipv6() => {
                 eprintln!("kite: IPv6 is not taken into the tunnel: {e}");
             }
-            r => r?,
+            r => r.map_err(at("adding the tunnel's route"))?,
         }
     }
     if let Err(e) = route::tune_tunnel_interface(luid, GATEWAY) {
@@ -634,7 +668,7 @@ async fn setup(
             Ok(best) => best,
             // No IPv6 route at all: there is no IPv6 to leak.
             Err(_) if probe.is_ipv6() => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(at("checking the tunnel's route")(e)),
         };
         if best.luid != luid && is_card(best.luid)? {
             return Err(io::Error::other(format!(
@@ -645,7 +679,7 @@ async fn setup(
             )));
         }
     }
-    route::set_dns(guid, &DNS.to_string())
+    route::set_dns(guid, &DNS.to_string()).map_err(at("setting kite0's DNS server"))
 }
 
 /// Whether the interface is a network card; one that went away is not.
@@ -1049,6 +1083,23 @@ mod tests {
         let (asked, interface) = created(A, &[B, C, A]);
         assert_eq!(asked.len(), 1 + REOPENS);
         assert_eq!((interface.luid, interface.guid), (A, adapter_guid(C)));
+    }
+
+    #[test]
+    fn an_older_adapter_is_waited_for() {
+        let mut asked = Vec::new();
+        let (_, interface) = create(B, |guid| {
+            asked.push(guid);
+            match asked.len() {
+                1 => Ok(((), A)),
+                2 | 3 => Err(io::ErrorKind::ResourceBusy.into()),
+                _ => Ok(((), A)),
+            }
+        })
+        .unwrap();
+        // Asked again for the same GUID, not for another one.
+        assert_eq!(asked[1..], [adapter_guid(A); 3]);
+        assert_eq!((interface.luid, interface.guid), (A, adapter_guid(A)));
     }
 
     #[test]
