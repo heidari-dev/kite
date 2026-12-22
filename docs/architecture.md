@@ -105,7 +105,8 @@ Routes, rules and the device need only `CAP_NET_ADMIN`. systemd-resolved does no
 capability for link settings and asks polkit instead, so on a host that resolves through it a
 non-root kite needs a polkit rule for the user it runs as. The Linux packages install
 `packaging/linux/50-kite.rules`, which lets the `kite` user do the three things TUN mode asks of
-resolved (`set-dns-servers`, `set-domains`, `set-default-route`) and nothing else. polkit cannot
+resolved (`set-dns-servers`, `set-domains`, `set-default-route`) and nothing else; `kite.pkla` says
+the same to the older polkit of Ubuntu 22.04. polkit cannot
 name the link, so the rule covers any link, and the daemon only touches its own. Without it TUN mode
 stops with an error instead of running with DNS that could leak.
 

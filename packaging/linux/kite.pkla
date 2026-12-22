@@ -1,0 +1,8 @@
+# The same permission as 50-kite.rules, for polkit before 0.106 (Ubuntu 22.04), which does not read
+# rules files. Installed in /var/lib/polkit-1/localauthority/10-vendor.d.
+[Kite: DNS of its tunnel]
+Identity=unix-user:kite
+Action=org.freedesktop.resolve1.set-dns-servers;org.freedesktop.resolve1.set-domains;org.freedesktop.resolve1.set-default-route
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes

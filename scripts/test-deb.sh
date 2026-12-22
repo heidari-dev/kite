@@ -20,6 +20,7 @@ files=(
   /usr/lib/systemd/system/kite.service
   /usr/lib/sysusers.d/kite.conf
   /usr/share/polkit-1/rules.d/50-kite.rules
+  /var/lib/polkit-1/localauthority/10-vendor.d/kite.pkla
   /usr/lib/udev/rules.d/51-kite-adb.rules
   /usr/share/applications/kite.desktop
   /usr/share/icons/hicolor/scalable/apps/kite.svg
@@ -48,6 +49,14 @@ check_installed() {
     # Root may talk to the daemon; with no tunnel it answers "not connected".
     answer=$(kite status 2>&1 || true)
     [[ $answer == *'not connected'* ]] || { journalctl -u kite --no-pager | tail -n 30; fail "kite status said: $answer"; }
+    # Without this the tunnel cannot set its DNS and does not start.
+    if command -v pkcheck >/dev/null; then
+      pid=$(systemctl show -p MainPID --value kite.service)
+      for a in set-dns-servers set-domains set-default-route; do
+        pkcheck --action-id "org.freedesktop.resolve1.$a" --process "$pid" || fail "polkit does not allow $a"
+      done
+      ! pkcheck --action-id org.freedesktop.resolve1.set-dnssec --process "$pid" 2>/dev/null || fail "polkit allows more than it should"
+    fi
   fi
 }
 
