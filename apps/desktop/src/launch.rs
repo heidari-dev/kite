@@ -62,8 +62,12 @@ mod tests {
         assert!(!wake(&dir), "no port file");
         std::fs::write(dir.join(PORT_FILE), "not a port").unwrap();
         assert!(!wake(&dir), "garbage in the port file");
-        // The copy that wrote the port is gone: the port refuses.
-        drop(announce(&dir).unwrap());
+        // The copy that wrote the port is gone: the port refuses. A port that was only let go could be
+        // taken by another program meanwhile; one that a connection holds has no listener and is not free.
+        let listener = announce(&dir).unwrap();
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
+        std::fs::write(dir.join(PORT_FILE), port.to_string()).unwrap();
         assert!(!wake(&dir));
     }
 }
