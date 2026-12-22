@@ -13,6 +13,11 @@ If something does not work, please [open an issue](https://github.com/heidari-de
 2. Open it. Android asks whether your browser may install apps. Allow it for this one install, then
    tap Install.
 
+**On a Samsung**, Auto Blocker stops this, and it also switches USB debugging off and greys it out. If the
+install is refused, open Settings, Security and privacy, Auto Blocker, and turn it off. It protects the
+phone from unknown apps and from commands over a cable, so turn it on again if you use Kite over WiFi
+only. With the cable it has to stay off.
+
 ## 2. Turn on USB debugging
 
 Skip this if you only want WiFi. Kite uses USB debugging as its way into the phone; it does not

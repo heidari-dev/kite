@@ -27,8 +27,10 @@ Both use the phone's data plan. Use plain tethering when you do not need the VPN
 
 ## Install
 
-Everything is on the [releases page](https://github.com/heidari-dev/kite/releases). Each guide walks
-through the phone, the computer and the first pairing.
+0.1.0 is not out yet. When it is, everything will be on the
+[releases page](https://github.com/heidari-dev/kite/releases); until then you can
+[build it from source](#try-it-from-source). Each guide walks through the phone, the computer and the
+first pairing.
 
 - **Android phone:** the `.apk`, installed as the first step of any Android guide below.
 - **iPhone:** signed by you with SideStore or AltStore, see the [iPhone guide](docs/guides/iphone.md).
@@ -45,16 +47,16 @@ Trouble: [troubleshooting](docs/guides/troubleshooting.md). Questions, including
 
 ## Status
 
-Heading for 0.1.0; the first release candidate is `0.1.0-rc.1`. See the [roadmap](ROADMAP.md).
+Heading for 0.1.0; `main` is at release candidate `0.1.0-rc.2`. See the [roadmap](ROADMAP.md).
 
-What works: an Android phone or an iPhone and a Linux computer, over USB (through adb or directly
-for Android, through usbmuxd for the iPhone) or WiFi. The computer can send everything through the
+What works: an Android phone with a Linux or Windows computer, over USB (through adb or directly) or
+WiFi. The computer can send everything through the
 phone (TUN mode) or only what you point at a local SOCKS5 proxy (proxy mode). A kill switch that
 blocks traffic while the phone is disconnected is there on every computer and off until you turn it on. The
 link is encrypted with Noise, and both sides are paired once with a 6-digit code.
 
-The same works with a Windows computer (MSI installer) and a Mac (package, needs testers). The iPhone app is sideloaded and has to stay open on the screen
-while it shares.
+The Mac package and the iPhone app (sideloaded, and open on the screen while it shares) are built and
+tested only on GitHub's runners. They wait until 0.1.0 is out, and need testers.
 
 ## Try it from source
 

@@ -16,6 +16,7 @@ and say what the Kite window or `kite status` printed. Leave out pairing codes.
 **No phone found, over USB.**
 - Check USB debugging is on (see the guide for your computer) and try another cable. Some cables
   only charge.
+- USB debugging is greyed out on a Samsung: turn off Auto Blocker in Settings, Security and privacy.
 - On the phone, pull down the notification and make sure USB mode is not "No data transfer".
 - Linux: unplug and replug the phone after installing Kite, and log out and in once so your
   account is in the `kite` group.
