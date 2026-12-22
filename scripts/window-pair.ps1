@@ -69,6 +69,8 @@ try {
     # The address typed in, then Auto, which finds the phone where it was last time.
     foreach ($typed in $address, '') {
         $desktop = Open-Window $typed
+        # Tall enough for the end of Settings: what is scrolled out of sight is not listed.
+        $script:ui.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(420, 740)
         Press 'Settings'
         $null = Find "^Version $([regex]::Escape((& "$app\kite.exe" --version) -replace '^\S+ '))$"
         $null = Find '^Help$' -Enabled
