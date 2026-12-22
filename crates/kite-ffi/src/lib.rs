@@ -246,6 +246,14 @@ impl Relay {
         });
     }
 
+    /// The USB cable was pulled out. Some phones leave the connection of adb open when that happens, so
+    /// a computer would count as connected until something else ends it. No goodbye: if it is still
+    /// there after all, it dials again.
+    pub fn unplugged(&self) {
+        self.pairing.unplugged();
+        self.shared.usb_off.send_replace(());
+    }
+
     /// Stops the relay and waits up to a few seconds for it. Call it off the UI thread.
     pub fn stop(&self) {
         self.leave();
@@ -340,6 +348,9 @@ struct Shared {
     admission: Admission,
     /// Ends the tunnels over WiFi, see [`Relay::leave_wifi`].
     wifi_off: Arc<tokio::sync::watch::Sender<()>>,
+    /// Ends the tunnels over USB, see [`Relay::unplugged`].
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    usb_off: Arc<tokio::sync::watch::Sender<()>>,
 }
 
 impl Shared {
@@ -471,6 +482,7 @@ impl Relay {
             counters: counters.clone(),
             admission: Admission::default(),
             wifi_off: Arc::new(tokio::sync::watch::channel(()).0),
+            usb_off: Arc::new(tokio::sync::watch::channel(()).0),
         };
         let handle = rt.handle().clone();
         let thread = {
@@ -712,7 +724,13 @@ async fn accept(
                     // once it has proved it is paired, as over WiFi.
                     if peer.is_ok_and(|uid| allowed.contains(&uid)) && tunnels.len() < MAX_TUNNELS {
                         let shared = shared.clone();
-                        tunnels.spawn(async move { shared.usb_tunnel(stream).await });
+                        tunnels.spawn(async move {
+                            let mut off = shared.usb_off.subscribe();
+                            tokio::select! {
+                                () = shared.usb_tunnel(stream) => {}
+                                _ = off.changed() => {}
+                            }
+                        });
                     }
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -1178,6 +1196,21 @@ mod tests {
         .await
         .expect("paired tunnel was not counted");
         assert_eq!(relay.stats().usb_tunnels, 1);
+
+        // The cable goes; whatever carried the connection stays open and silent.
+        relay.unplugged();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while relay.stats().tunnels != 0 || relay.stats().usb_tunnels != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("still connected without a cable");
+        assert_eq!(relay.discovered_computer(), None);
+        // The next cable works.
+        let _tunnel = pair::connect(dial(&name).await, &computer, &[phone_public])
+            .await
+            .unwrap();
     }
 
     #[cfg(target_os = "linux")]

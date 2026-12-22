@@ -8,6 +8,7 @@ Usage: android-and-computer.py APK KITE OUT_DIR
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -281,6 +282,26 @@ try:
     killed(lambda: ask("connect", transport={"type": "usb", "serial": serial}, mode="proxy", listen="127.0.0.1:0"))
     ask("disconnect")
 
+    # The cable is pulled out. A computer that is stopped in the middle stands for it: nothing arrives any
+    # more and nothing says so, as on phones where adb leaves its connection open.
+    connect_from_phone()
+    adb("shell", "dumpsys", "battery", "set", "usb", "1")
+    adb("shell", "dumpsys", "battery", "set", "ac", "0")
+    daemon.send_signal(signal.SIGSTOP)
+    time.sleep(3)
+    if not shows("Connected"):
+        fail("the phone lost a computer that only went silent, so the cable is not what is tested")
+    adb("shell", "dumpsys", "battery", "unplug")
+    until("the phone notices the pulled cable", lambda: shows("Waiting for a computer"), 5)
+    if offers_connect():
+        fail("the phone offers Connect without a cable")
+    shot("unplugged")
+    daemon.send_signal(signal.SIGCONT)
+    adb("shell", "dumpsys", "battery", "reset")
+    # The cable was there all the time, so the computer dials again and is let in.
+    until("the computer is back", lambda: is_state("connected")() and shows("Connected"), 20)
+    ask("disconnect")
+
     # Quick hands: the two sides still agree at the end of each round.
     for _ in range(3):
         connect_from_phone()
@@ -366,5 +387,6 @@ try:
     stays_idle("Share over WiFi turned off")
     print("the phone and the computer agree everywhere", flush=True)
 finally:
+    daemon.send_signal(signal.SIGCONT)
     daemon.terminate()
     adb("shell", "am", "force-stop", PKG)

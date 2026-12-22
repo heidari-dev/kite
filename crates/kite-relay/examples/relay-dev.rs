@@ -97,6 +97,7 @@ fn main() -> std::io::Result<()> {
             let (tunnel, peer) = match listener.accept().await {
                 Ok(accepted) => {
                     let _ = accepted.0.set_nodelay(true);
+                    let _ = kite_relay::wifi::notice_a_lost_peer(&accepted.0);
                     accepted
                 }
                 Err(e) => {

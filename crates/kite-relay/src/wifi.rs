@@ -126,6 +126,21 @@ impl Drop for Ticket {
     }
 }
 
+/// Ends the connection within about half a minute once its other end is gone without a word: asleep,
+/// switched off or out of reach. Both ends use it, so neither shows a connection that is over.
+pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
+    let socket = socket2::SockRef::from(stream);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(5))
+        .with_retries(3);
+    socket.set_tcp_keepalive(&keepalive)?;
+    // Keepalive waits while data is on its way, and that is sent again for up to a quarter of an hour.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    socket.set_tcp_user_timeout(Some(Duration::from_secs(30)))?;
+    Ok(())
+}
+
 /// Accepts connections on `listener` until the task is dropped or aborted, and runs `serve` for
 /// each one that gets a ticket; the others are closed at once. The sessions belong to this task,
 /// so ending it ends them: they must not outlive the network they came in on.
@@ -142,6 +157,7 @@ where
                 Ok((stream, peer)) => {
                     if let Some(ticket) = admission.enter(peer.ip()) {
                         let _ = stream.set_nodelay(true);
+                        let _ = notice_a_lost_peer(&stream);
                         sessions.spawn(serve(stream, ticket));
                     }
                 }

@@ -202,6 +202,15 @@ impl Pairing {
         self.lock().paired_seen_until = None;
     }
 
+    /// The cable is out: the computer on it cannot be asked for anything until it is seen again.
+    pub fn unplugged(&self) {
+        let mut state = self.lock();
+        state.seen_until = None;
+        state.paired_seen_until = None;
+        state.paired_probe = None;
+        state.connect_request = None;
+    }
+
     /// Whether the paired computer on USB follows a request to connect. Its user can turn that off.
     pub fn takes_requests(&self) -> bool {
         !self.lock().no_requests
@@ -1383,6 +1392,16 @@ mod tests {
             accept_android_usb(android, &phone, &pairing),
         );
         assert_eq!(reply.unwrap(), PhoneAvailability::ConnectRequested);
+        // Unplugged: there is nobody to ask, and the request is not kept for the next cable.
+        pairing.unplugged();
+        assert_eq!(pairing.discovery(), None);
+        assert!(!pairing.paired_nearby() && !pairing.request_connect());
+        let (desktop, android) = duplex(4096);
+        let (reply, _) = tokio::join!(
+            probe_on(desktop, &computer, &pinned),
+            accept_android_usb(android, &phone, &pairing),
+        );
+        assert_eq!(reply.unwrap(), PhoneAvailability::Paired);
     }
 
     #[tokio::test]

@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -42,6 +44,15 @@ class RelayService : Service() {
         }
     }
 
+    /** The cable was pulled out. adb does not always close its connection then, so the relay is told. */
+    private val cable = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == USB_STATE && intent.getBooleanExtra(USB_CONNECTED, false)) return
+            worker.execute { running?.unplugged() }
+        }
+    }
+    private var watchingCable = false
+
     private val open by lazy {
         PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
     }
@@ -70,6 +81,13 @@ class RelayService : Service() {
             fail(e)
             return START_NOT_STICKY
         }
+        val unplugged = IntentFilter(USB_STATE).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(cable, unplugged, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(cable, unplugged)
+        }
+        watchingCable = true
         handler.removeCallbacks(tick)
         handler.post(tick)
         val context = applicationContext
@@ -99,6 +117,8 @@ class RelayService : Service() {
     override fun onDestroy() {
         if (active === this) active = null
         connectedSince = 0L
+        if (watchingCable) unregisterReceiver(cable)
+        watchingCable = false
         handler.removeCallbacks(tick)
         release()
         val context = applicationContext
@@ -241,6 +261,9 @@ class RelayService : Service() {
         /** The abstract socket `kite connect --usb` opens through adb. */
         const val SOCKET_NAME = "kite"
         const val ACTION_STOP = "io.github.heidaridev.kite.STOP"
+        /** UsbManager's own names for these are hidden; the broadcast is not. */
+        private const val USB_STATE = "android.hardware.usb.action.USB_STATE"
+        private const val USB_CONNECTED = "connected"
         private const val CHANNEL = "relay"
         private const val NOTIFICATION_ID = 1
         private const val BUSY_MS = 1000L
