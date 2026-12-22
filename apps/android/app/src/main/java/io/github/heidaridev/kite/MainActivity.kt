@@ -1101,8 +1101,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Whether USB debugging is on, or null when Android does not say: from 17 on it tells every app 0,
-     * on or off.
+     * Whether USB debugging is on, or null when Android does not say: later builds of 17 (seen on 37.2, not
+     * on 37.0) tell every app 0, on or off.
      */
     private fun usbDebugging(): Boolean? = when {
         Settings.Global.getInt(contentResolver, Settings.Global.ADB_ENABLED, 0) == 1 -> true
