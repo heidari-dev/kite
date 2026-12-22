@@ -19,6 +19,7 @@ pub enum Link {
     Ready,
     UsbMissing,
     UsbNoAdb,
+    UsbNoDriver,
     UsbUnauthorized,
     UsbOffline,
     UsbNotReady,
@@ -38,6 +39,7 @@ impl Link {
             Self::Ready => "New phone found",
             Self::UsbMissing => "Plug in USB cable",
             Self::UsbNoAdb | Self::UsbNotReady => "Enable USB debugging on phone",
+            Self::UsbNoDriver => "Phone needs a USB driver",
             Self::UsbUnauthorized => "Allow USB debugging prompt",
             Self::UsbOffline => "Phone is offline",
             Self::UsbRelay => "Waiting for Kite on your phone",
@@ -50,7 +52,14 @@ impl Link {
         match self {
             Self::Ready => "",
             Self::UsbMissing => "Use a data cable, and turn on USB debugging on the phone.",
-            Self::UsbNoAdb | Self::UsbNotReady => "Turn it on in Developer options.",
+            Self::UsbNoAdb => {
+                "Turn it on in Developer options. Already on? Plug the cable in again and pick File \
+                 transfer on the phone."
+            }
+            Self::UsbNotReady => "Turn it on in Developer options.",
+            Self::UsbNoDriver => {
+                "Install the USB driver of the phone's maker on this computer, or use WiFi."
+            }
             Self::UsbUnauthorized => "Unlock the phone and approve the prompt.",
             Self::UsbOffline => "Unplug the phone and plug it in again.",
             Self::UsbRelay => "Open Kite on the phone and turn it on.",
@@ -79,6 +88,7 @@ pub fn usb_link(devices: &[Device], picked: Option<&str>, relay: bool) -> Link {
     match state {
         None => Link::UsbMissing,
         Some("no-adb") => Link::UsbNoAdb,
+        Some("no-driver") => Link::UsbNoDriver,
         Some("unauthorized") => Link::UsbUnauthorized,
         Some("offline") => Link::UsbOffline,
         Some(_) => Link::UsbNotReady,
@@ -128,6 +138,7 @@ pub fn phone_note(state: &str) -> String {
     match state {
         state if probeable(state) => String::new(),
         "no-adb" => "USB media device. On Android, turn on USB debugging.".into(),
+        "no-driver" => "Windows has no driver for this phone's USB debugging.".into(),
         "unauthorized" => "Allow USB debugging on the phone.".into(),
         "offline" => "Offline. Unplug the phone and plug it in again.".into(),
         other => format!("State: {other}"),
@@ -352,6 +363,7 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
         _ => match link {
             Link::UsbMissing => "USB phone not found".into(),
             Link::UsbNoAdb | Link::UsbUnauthorized => "Check USB debugging".into(),
+            Link::UsbNoDriver => "Phone needs a USB driver".into(),
             Link::UsbOffline => "USB phone offline".into(),
             Link::UsbNotReady => "USB phone unavailable".into(),
             Link::UsbRelay => "Waiting for Kite on USB".into(),
@@ -581,6 +593,7 @@ mod tests {
         assert_eq!(usb_link(&[], None, false), Link::UsbMissing);
         for (state, link) in [
             ("no-adb", Link::UsbNoAdb),
+            ("no-driver", Link::UsbNoDriver),
             ("unauthorized", Link::UsbUnauthorized),
             ("offline", Link::UsbOffline),
             ("bootloader", Link::UsbNotReady),
