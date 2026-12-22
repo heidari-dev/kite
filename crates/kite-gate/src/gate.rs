@@ -116,6 +116,14 @@ impl Drop for Place {
 /// after the app has closed must not keep its place.
 fn pass(computer: TcpStream, from: Ipv4Addr, app: &UnixAddr) -> io::Result<()> {
     computer.set_nodelay(true)?;
+    // As the app does for the computers it takes in itself, see `kite_relay::wifi::notice_a_lost_peer`.
+    let socket = socket2::SockRef::from(&computer);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(5))
+        .with_retries(3);
+    socket.set_tcp_keepalive(&keepalive)?;
+    socket.set_tcp_user_timeout(Some(Duration::from_secs(30)))?;
     let mut app = UnixStream::connect_addr(app)?;
     app.write_all(&from.octets())?;
     let (mut from_computer, mut to_app) = (computer.try_clone()?, app.try_clone()?);

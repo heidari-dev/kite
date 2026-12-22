@@ -571,7 +571,7 @@ async fn connect(c: Connect) -> io::Result<()> {
     started.serve(&shared, shutdown).await
 }
 
-/// Connects to the relay. Over TCP, keepalive notices a peer that vanished without closing.
+/// Connects to the relay.
 async fn dial(
     transport: &Transport,
     tun: bool,
@@ -581,10 +581,7 @@ async fn dial(
         Transport::Wifi(_) => return Err(io::Error::other("the WiFi address was not resolved")),
         Transport::Tcp(relay) => {
             let s = dial_tcp(relay, tun).await?;
-            let keepalive = socket2::TcpKeepalive::new()
-                .with_time(Duration::from_secs(30))
-                .with_interval(Duration::from_secs(10));
-            socket2::SockRef::from(&s).set_tcp_keepalive(&keepalive)?;
+            kite_relay::wifi::notice_a_lost_peer(&s)?;
             kite_link::Stream::Tcp(s)
         }
         // Over USB the stream is either in memory (direct USB / usbmuxd bridge) or on loopback

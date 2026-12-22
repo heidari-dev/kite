@@ -731,8 +731,23 @@ check_leaks unit
 echo "unit RSS with the tunnel up: $(rss "$unit_pid")"
 /usr/bin/kite disconnect || unit_fail "kite disconnect through the unit"
 
-echo "== the phone's user turns Kite off"
 unit_state() { /usr/bin/kite status | sed -n 's/^state: //p'; }
+echo "== the network swallows everything: both sides notice"
+/usr/bin/kite connect --tcp "$RELAY3" --tun || unit_fail "kite connect before the silence"
+gone_before=$(grep -c "^10.200.0.2:" "$BIN/relay3.log" || true)
+phone iptables -I INPUT -p tcp --dport 7002 -j DROP
+silent=$SECONDS
+for _ in $(seq 100); do
+  [ "$(unit_state)" != connected ] && [ "$(grep -c "^10.200.0.2:" "$BIN/relay3.log")" -gt "$gone_before" ] && break
+  sleep 0.5
+done
+echo "noticed after $((SECONDS - silent)) s"
+[ "$(unit_state)" != connected ] || unit_fail "the computer still says connected"
+[ "$(grep -c "^10.200.0.2:" "$BIN/relay3.log")" -gt "$gone_before" ] || { cat "$BIN/relay3.log" >&2; fail "the phone still counts the computer"; }
+phone iptables -D INPUT -p tcp --dport 7002 -j DROP
+/usr/bin/kite disconnect || unit_fail "kite disconnect after the silence"
+
+echo "== the phone's user turns Kite off"
 /usr/bin/kite connect --tcp "$RELAY3" --tun || unit_fail "kite connect before the goodbye"
 pkill -USR1 -f "relay-dev $RELAY3" || fail "no relay to turn off"
 states=

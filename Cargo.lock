@@ -3068,6 +3068,7 @@ name = "kite-gate"
 version = "0.1.0-rc.2"
 dependencies = [
  "libc",
+ "socket2",
 ]
 
 [[package]]
