@@ -173,7 +173,8 @@ pub fn explain(raw: &str) -> (String, String) {
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     // First: it matters more than why the tunnel ended.
     let plain = if has(&["stays blocked"]) {
-        "The kill switch blocks the Internet. Try again, or turn the kill switch off and connect to lift it."
+        "The kill switch blocks the Internet. Try again, or turn the kill switch off and connect to lift it. \
+         Without the phone, restarting the computer lifts it."
     } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["not paired", "no paired"]) {

@@ -43,6 +43,8 @@
     <string name="usb">USB</string>
     <string name="wifi">WiFi</string>
     <string name="need_usb_debugging">Turn on USB debugging &#8250;</string>
+    <!-- Later builds of Android 17 do not tell apps whether it is on. -->
+    <string name="check_usb_debugging">Check that USB debugging is on &#8250;</string>
     <string name="need_wifi">Join a WiFi network or turn on the hotspot.</string>
     <string name="wifi_blocked">Your VPN blocks WiFi. USB still works.</string>
     <string name="wifi_blocked_fix">Your VPN blocks WiFi. How to fix &#8250;</string>
