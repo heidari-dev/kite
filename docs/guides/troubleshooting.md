@@ -85,6 +85,27 @@ Kite needs a data connection over USB before it can check whether the phone is r
 - A browser that uses its own secure DNS or its own proxy setting can skip parts of this. Try
   another browser or <https://ifconfig.me> in a terminal: `curl https://ifconfig.me`.
 
+## It connects, but my address is the phone's real one
+
+You use a VPN app on the phone, and websites still see the address of your mobile network. To be sure
+which address that is:
+
+1. On the phone, turn the VPN app off and open <https://ifconfig.me>. This is the phone's real address.
+   Then turn the app on again.
+2. On the computer, connect with Kite and open the same page.
+
+If both are the same, the computer's traffic does not go through the VPN:
+
+- **The app is not running as an Android VPN.** Kite follows the VPN that Android itself uses, the one
+  that shows a small key in the status bar. Many apps can also run as a proxy only, often called
+  **Proxy only**, which gives no key: the phone's browser may use it, Kite does not. Choose the VPN mode
+  in the app's settings.
+- **The app leaves Kite out.** If it has a list of apps that use the VPN (per-app VPN, split tunnelling),
+  Kite must be among them.
+
+To keep the real address from getting out when the VPN stops, see
+[Always-on VPN](faq.md#why-does-my-vpn-address-show-up).
+
 ## The connection drops
 
 - Android: the system stopped Kite. Turn on **Keep running in the background** in its Settings, and

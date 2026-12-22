@@ -3,8 +3,8 @@
 ## What does Kite do?
 
 It lets a computer use a phone's internet connection, the way tethering does, with one difference:
-the computer's traffic leaves through whatever the phone itself uses, which can be a VPN, a proxy or
-the plain mobile network. Start with the [guides](README.md).
+the computer's traffic leaves through whatever the phone itself uses, which can be a VPN or the plain
+mobile network. Start with the [guides](README.md).
 
 ## Why does my VPN address show up?
 
@@ -13,6 +13,10 @@ operating system, and on most phones they do not enter the VPN. Kite works diffe
 on the phone receives each request from the computer and opens a real connection of its own, so the
 connection is treated like one from any other app on the phone. If the phone's VPN is on, the
 website sees the VPN's address. Names are looked up on the phone too, so DNS follows the VPN.
+
+This holds for an app that runs as an Android VPN. One that only opens a proxy on the phone (often called
+**Proxy only**) does not carry Kite's traffic, which then leaves with the phone's real address:
+[how to check](troubleshooting.md#it-connects-but-my-address-is-the-phones-real-one).
 
 The phone's VPN can read which names you look up. [Encrypted DNS](../cli.md#kite-encrypted-dns) stops
 that, but the VPN still sees which sites you open.

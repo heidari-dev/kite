@@ -3,14 +3,14 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/heidari-dev/kite/badge)](https://scorecard.dev/viewer/?uri=github.com/heidari-dev/kite)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16570/badge)](https://www.bestpractices.dev/projects/16570)
 
-Share your phone's internet with your computer over USB or WiFi, through the phone's VPN or proxy.
+Share your phone's internet with your computer over USB or WiFi, through the phone's VPN.
 
 <!-- Demo GIF goes here: the computer's address before and after pressing Connect.
      Add it as assets/demo.gif and replace this comment with an image tag. -->
 
 Normal USB tethering is routed by the kernel and skips the phone's VPN. Kite instead opens a real
 socket on the phone for every connection the computer makes, so traffic leaves through whatever the
-phone itself is using: a VPN, a proxy, or the plain mobile network. The phone can be an Android
+phone itself is using: a VPN, or the plain mobile network. The phone can be an Android
 phone or an iPhone, and the computer runs Linux, Windows or macOS.
 
 ## Kite and native tethering
