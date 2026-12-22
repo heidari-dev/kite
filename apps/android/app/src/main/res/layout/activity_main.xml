@@ -496,6 +496,19 @@
                     android:text="@string/help" />
 
                 <Button
+                    android:id="@+id/guide"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:paddingStart="0dp"
+                    android:text="@string/open_guide"
+                    android:textAllCaps="false"
+                    android:textColor="@color/kite_button"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <Button
                     android:id="@+id/usb_help"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"
@@ -507,6 +520,15 @@
                     android:textColor="@color/kite_button"
                     android:textSize="16sp"
                     android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/version"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/kite_text_secondary"
+                    android:textIsSelectable="true"
+                    android:textSize="14sp" />
 
                 <LinearLayout
                     android:id="@+id/diagnostics"

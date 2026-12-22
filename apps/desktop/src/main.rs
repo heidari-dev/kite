@@ -351,6 +351,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
 
     let ui = AppWindow::new()?;
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.on_pair_digit(|code, index| {
         usize::try_from(index)
             .ok()

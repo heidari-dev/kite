@@ -234,6 +234,8 @@ class MainActivity : Activity() {
             show()
         }
         findViewById<View>(R.id.usb_help).setOnClickListener { openDeveloperOptions() }
+        findViewById<View>(R.id.guide).setOnClickListener { openGuide() }
+        label(R.id.version, getString(R.string.version, packageManager.getPackageInfo(packageName, 0).versionName))
         findViewById<View>(R.id.add_computer).setOnClickListener { addComputer() }
         findViewById<View>(R.id.copy_diagnostics).setOnClickListener {
             val details = findViewById<TextView>(R.id.diagnostics_text).text
@@ -1096,6 +1098,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Kite itself sends nothing: the browser opens the page. */
+    private fun openGuide() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GUIDE)))
+        } catch (e: ActivityNotFoundException) {
+            // No browser on this phone.
+        }
+    }
+
     private fun openDeveloperOptions() {
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -1216,6 +1227,7 @@ class MainActivity : Activity() {
     private companion object {
         /** How long choosing WiFi keeps pairing open; the relay's own window is as long. */
         const val PAIRING_OPEN_MS = 120_000L
+        const val GUIDE = "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md"
         /** The relay keeps a connect request this long. */
         const val CONNECT_MS = 15_000L
         /** The shortest window the speed is measured over; motion.md samples at most twice a second. */
