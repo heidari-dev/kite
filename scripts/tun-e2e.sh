@@ -460,7 +460,7 @@ pc curl -sS --max-time 5 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "traf
 check_leaks "kill switch, kite killed"
 # The next start with the kill switch builds on that block: a program that keeps sending must not get a
 # packet out in between.
-pc python3 - <<'PY' &
+pc python3 - kite-sender <<'PY' &
 import socket, time
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 while True:
@@ -470,10 +470,9 @@ while True:
         pass
     time.sleep(0.0005)
 PY
-sender=$!
 start_kite --kill-switch
-kill "$sender" 2>/dev/null || true
-wait "$sender" 2>/dev/null || true
+# By name: what runs in the background here is a shell around it.
+pkill -f kite-sender || fail "the sender was not running"
 check_leaks "kill switch, started again over the block"
 pc curl -sS --max-time 20 https://1.1.1.1/cdn-cgi/trace | grep -q '^ip=' || fail "no traffic after starting over the block"
 # One that fails leaves the block. Here it is the device: another program has one with its name.
