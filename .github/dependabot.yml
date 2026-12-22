@@ -1,7 +1,13 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /
+    # The fuzz targets have locks of their own, outside the workspace. In one group, so they are tested
+    # with the versions that ship.
+    directories:
+      - /
+      - /crates/kite-ipc/fuzz
+      - /crates/kite-link/fuzz
+      - /crates/kite-relay/fuzz
     schedule:
       interval: weekly
     groups:
