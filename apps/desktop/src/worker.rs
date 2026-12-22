@@ -432,6 +432,8 @@ struct Worker {
     #[cfg(windows)]
     pending_connect: Option<Request>,
     slow_at: Option<Instant>,
+    /// Since when a phone without a driver is listed.
+    no_driver_at: Option<Instant>,
     /// When the last `PairStart` was answered.
     pair_at: Option<Instant>,
     #[cfg(not(windows))]
@@ -505,6 +507,7 @@ impl Worker {
             #[cfg(windows)]
             pending_connect: None,
             slow_at: None,
+            no_driver_at: None,
             pair_at: None,
             #[cfg(not(windows))]
             display_answer: None,
@@ -886,7 +889,14 @@ impl Worker {
         self.slow_at = Some(Instant::now());
         match call(&self.socket, &Request::Devices {}, POLL_WAIT).await {
             Ok(r) => {
-                self.view.devices = r.devices.unwrap_or_default();
+                let mut devices = r.devices.unwrap_or_default();
+                // Windows sees a phone a moment before adb lists it; only one that stays so has no driver.
+                if !devices.iter().any(|d| d.state == "no-driver") {
+                    self.no_driver_at = None;
+                } else if self.no_driver_at.get_or_insert_with(Instant::now).elapsed() < SLOW {
+                    devices.retain(|d| d.state != "no-driver");
+                }
+                self.view.devices = devices;
                 self.view.devices_error = None;
             }
             Err(CallError::Refused(m)) => {
@@ -1074,6 +1084,29 @@ mod tests {
         assert_eq!(w.view.devices.len(), 1);
         w.poll(true).await;
         assert_eq!(lists(), 3, "a phone is listed: asked every few seconds");
+    }
+
+    #[tokio::test]
+    async fn a_phone_without_a_driver_is_shown_once_it_stays_so() {
+        let (path, _) = daemon("driver", |req| match req {
+            Request::Devices {} => Response {
+                devices: Some(vec![Device {
+                    serial: "R5CT".into(),
+                    state: "no-driver".into(),
+                }]),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let mut w = worker(path);
+        w.poll(true).await;
+        assert!(
+            w.view.devices.is_empty(),
+            "adb may still be about to list it"
+        );
+        w.no_driver_at = Some(Instant::now() - SLOW);
+        w.poll(true).await;
+        assert_eq!(w.view.devices.len(), 1);
     }
 
     #[tokio::test]
