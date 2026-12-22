@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -44,11 +45,23 @@ class RelayService : Service() {
         }
     }
 
-    /** The cable was pulled out. adb does not always close its connection then, so the relay is told. */
+    /**
+     * The cable to a computer was pulled out. adb does not always close its connection then, so the relay
+     * is told. Two signs, because phones differ: the USB link, and power that came over USB. A charger
+     * that goes while adb runs over WiFi is neither.
+     */
     private val cable = object : BroadcastReceiver() {
+        private val signs = HashMap<String?, Boolean>()
+
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == USB_STATE && intent.getBooleanExtra(USB_CONNECTED, false)) return
-            worker.execute { running?.unplugged() }
+            val plugged = if (intent.action == USB_STATE) {
+                intent.getBooleanExtra(USB_CONNECTED, false)
+            } else {
+                intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB
+            }
+            if (signs.put(intent.action, plugged) == true && !plugged) {
+                worker.execute { running?.unplugged() }
+            }
         }
     }
     private var watchingCable = false
@@ -81,7 +94,7 @@ class RelayService : Service() {
             fail(e)
             return START_NOT_STICKY
         }
-        val unplugged = IntentFilter(USB_STATE).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) }
+        val unplugged = IntentFilter(USB_STATE).apply { addAction(Intent.ACTION_BATTERY_CHANGED) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(cable, unplugged, Context.RECEIVER_NOT_EXPORTED)
         } else {

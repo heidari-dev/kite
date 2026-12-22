@@ -24,6 +24,10 @@ folder = tempfile.mkdtemp()
 sock = os.path.join(folder, "kite.sock")
 # Longer than a lost link is dialled again, and than auto-connect waits before its first tries.
 QUIET = 14
+# Cleared while the cable is out: the computer then finds no phone.
+cable = threading.Event()
+cable.set()
+carried = []
 ADB_PORT = 5038
 
 
@@ -36,6 +40,8 @@ def answer(client):
     server.sendall(request)
     if request.endswith(b"host:devices-l"):
         reply = b"".join(iter(lambda: server.recv(4096), b""))
+        if not cable.is_set():
+            reply = reply[:4] + b"0000"
         lines = b"".join(line + b" usb:1-1\n" for line in reply[8:].splitlines() if line)
         client.sendall(reply[:4] + b"%04x" % len(lines) + lines)
         client.close()
@@ -50,8 +56,19 @@ def answer(client):
             source.close()
             to.close()
 
+    carried.append(client)
     threading.Thread(target=copy, args=(client, server), daemon=True).start()
     copy(server, client)
+
+
+def pull_cable():
+    """What the computer sees of it: no phone, and every connection over the cable is dead."""
+    cable.clear()
+    while carried:
+        try:
+            carried.pop().shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # it had ended before
 
 
 def adb_server():
@@ -300,7 +317,26 @@ try:
     adb("shell", "dumpsys", "battery", "reset")
     # The cable was there all the time, so the computer dials again and is let in.
     until("the computer is back", lambda: is_state("connected")() and shows("Connected"), 20)
+
+    # A pulled cable is no Disconnect: with auto-connect on, the next cable connects by itself.
+    ask("set_auto_connect", on=True)
+    time.sleep(5)  # auto-connect has seen the tunnel up
+    pull_cable()
+    until("the computer gives up", is_state("idle"), 30)
+    time.sleep(5)
+    cable.set()
+    until("the next cable connects by itself", is_state("connected"), 40)
+    until("the phone says Connected", lambda: shows("Connected"), 10)
+    # And a Disconnect is no pulled cable, on either side.
     ask("disconnect")
+    stays_idle("Disconnect on the computer after a new cable")
+    connect_from_phone()
+    tap("kite")
+    until("the computer is told", is_state("idle"), 5)
+    stays_idle("turned off on the phone after a new cable")
+    tap("kite")
+    until("the phone is on", lambda: not is_off())
+    ask("set_auto_connect", on=False)
 
     # Quick hands: the two sides still agree at the end of each round.
     for _ in range(3):

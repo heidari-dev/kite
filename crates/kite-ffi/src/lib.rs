@@ -724,8 +724,9 @@ async fn accept(
                     // once it has proved it is paired, as over WiFi.
                     if peer.is_ok_and(|uid| allowed.contains(&uid)) && tunnels.len() < MAX_TUNNELS {
                         let shared = shared.clone();
+                        // Before the task runs, so it hears of a cable that goes right now.
+                        let mut off = shared.usb_off.subscribe();
                         tunnels.spawn(async move {
-                            let mut off = shared.usb_off.subscribe();
                             tokio::select! {
                                 () = shared.usb_tunnel(stream) => {}
                                 _ = off.changed() => {}

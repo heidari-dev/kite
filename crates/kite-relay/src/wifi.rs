@@ -127,7 +127,8 @@ impl Drop for Ticket {
 }
 
 /// Ends the connection within about half a minute once its other end is gone without a word: asleep,
-/// switched off or out of reach. Both ends use it, so neither shows a connection that is over.
+/// switched off or out of reach. Both ends use it, so neither shows a connection that is over. On Windows
+/// and macOS that is for a quiet connection; with data on its way the system decides when to give up.
 pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
     let socket = socket2::SockRef::from(stream);
     let keepalive = socket2::TcpKeepalive::new()
