@@ -17,7 +17,11 @@ object Theme {
     }
 
     /** The app is in English on every phone: a phone in Persian or Arabic would write the numbers in its own digits. */
-    fun english() = Configuration().apply { setLocale(Locale.ENGLISH) }
+    fun english() = Configuration().apply {
+        setLocale(Locale.ENGLISH)
+        // Up to Android 11 the system's formatter looks at this one, not at the configuration.
+        Locale.setDefault(Locale.ENGLISH)
+    }
 
     /** What an activity adds to the system's configuration: the language and, after a pick, the look. */
     fun override(context: Context): Configuration {
