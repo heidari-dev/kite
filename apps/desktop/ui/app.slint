@@ -594,6 +594,64 @@ component PhoneRow inherits Rectangle {
     }
 }
 
+/// What blocking Microsoft's connections costs, asked in place before it is turned on.
+component BlockMicrosoftCard inherits Rectangle {
+    callback cancel();
+    callback turn-on();
+    callback revealed(length, length);
+
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: Theme.primary;
+    background: Theme.surface;
+    min-height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Text {
+            text: "Block Microsoft connections?";
+            font-size: 14px * Theme.text-scale;
+            font-weight: 700;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Security updates of Windows and Defender stop too.";
+            font-size: 14px * Theme.text-scale;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "OneDrive, Office, Outlook and Teams work offline only. Edge keeps browsing, but is not updated.";
+            font-size: 14px * Theme.text-scale;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "It is your choice. When you turn this off, Windows may download everything it missed.";
+            font-size: 14px * Theme.text-scale;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 4px;
+            spacing: 8px;
+            alignment: end;
+            Btn {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+                revealed(y, h) => { root.revealed(y, h); }
+            }
+            Btn {
+                text: "Turn on";
+                primary: true;
+                clicked => { root.turn-on(); }
+                revealed(y, h) => { root.revealed(y, h); }
+            }
+        }
+    }
+}
+
 /// One half of the theme switch: a radio button drawn as an icon.
 component ThemeHalf inherits Rectangle {
     in property <string> label;
@@ -898,6 +956,12 @@ export component AppWindow inherits Window {
     in property <bool> auto-connect;
     in property <bool> allow-phone-connect;
     in property <bool> encrypted-dns;
+    in property <bool> can-block-microsoft;
+    in property <bool> block-microsoft;
+    /// It is on, and Windows did not let it go up for this connection.
+    in property <bool> block-microsoft-failed;
+    /// The switch was turned on and waits for the answer to its question.
+    property <bool> asking-microsoft;
     /// The daemon counts data; one from before that has none of the following.
     in property <bool> counts-data;
     in property <string> data-used;
@@ -944,6 +1008,7 @@ export component AppWindow inherits Window {
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
     callback set-encrypted-dns(bool);
+    callback set-block-microsoft(bool);
     callback reset-data();
     callback toggle-data-limit(bool);
     /// Sets the typed limit, or says why not.
@@ -1003,7 +1068,7 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
-    changed settings-page => { self.removing = ""; self.limit-error = ""; }
+    changed settings-page => { self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; }
     changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
@@ -1642,6 +1707,29 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    if root.can-block-microsoft && !root.asking-microsoft: Toggle {
+                        text: "Block Microsoft connections";
+                        subtitle: !root.block-microsoft ? "Updates, Store, OneDrive, Office and more"
+                            : root.block-microsoft-failed ? "Not blocked: Windows refused it. Turn it off and on again."
+                            : "While Kite is connected. No security updates.";
+                        checked: root.block-microsoft;
+                        toggled(on) => {
+                            if on {
+                                root.asking-microsoft = true;
+                            } else {
+                                root.set-block-microsoft(false);
+                            }
+                        }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    if root.can-block-microsoft && root.asking-microsoft: BlockMicrosoftCard {
+                        cancel => { root.asking-microsoft = false; }
+                        turn-on => {
+                            root.asking-microsoft = false;
+                            root.set-block-microsoft(true);
+                        }
+                        revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
                         text: "Auto-connect on USB plug-in";

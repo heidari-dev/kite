@@ -136,6 +136,9 @@ pub enum Cmd {
     SetEncryptedDns {
         on: bool,
     },
+    SetBlockMicrosoft {
+        on: bool,
+    },
     ResetData,
     SetDataLimit {
         bytes: Option<u64>,
@@ -179,6 +182,7 @@ impl std::fmt::Debug for Cmd {
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
             Self::SetEncryptedDns { on } => write!(f, "SetEncryptedDns {{ on: {on} }}"),
+            Self::SetBlockMicrosoft { on } => write!(f, "SetBlockMicrosoft {{ on: {on} }}"),
             Self::ResetData => f.write_str("ResetData"),
             Self::SetDataLimit { bytes } => write!(f, "SetDataLimit {{ bytes: {bytes:?} }}"),
             Self::SetSpeedLimit { mbps } => write!(f, "SetSpeedLimit {{ mbps: {mbps:?} }}"),
@@ -253,8 +257,8 @@ pub struct View {
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
     pub action_answers: u64,
-    /// Counts the answers to `SetAutoConnect`, `SetAllowPhoneConnect`, `SetEncryptedDns` and the ones about
-    /// data.
+    /// Counts the answers to `SetAutoConnect`, `SetAllowPhoneConnect`, `SetEncryptedDns`, `SetBlockMicrosoft`
+    /// and the ones about data.
     pub setting_answers: u64,
     /// Why the daemon refused the last of those; the switch shows the daemon's value again.
     pub setting_refused: Option<String>,
@@ -624,6 +628,7 @@ impl Worker {
                 self.setting(Request::SetAllowPhoneConnect { on }).await;
             }
             Cmd::SetEncryptedDns { on } => self.setting(Request::SetEncryptedDns { on }).await,
+            Cmd::SetBlockMicrosoft { on } => self.setting(Request::SetBlockMicrosoft { on }).await,
             Cmd::ResetData => self.setting(Request::ResetData {}).await,
             Cmd::SetDataLimit { bytes } => self.setting(Request::SetDataLimit { bytes }).await,
             Cmd::SetSpeedLimit { mbps } => self.setting(Request::SetSpeedLimit { mbps }).await,
@@ -1245,12 +1250,14 @@ mod tests {
         w.command(Cmd::SetAutoConnect { on: true }).await;
         w.command(Cmd::SetAutoConnect { on: false }).await;
         w.command(Cmd::SetEncryptedDns { on: true }).await;
+        w.command(Cmd::SetBlockMicrosoft { on: true }).await;
         assert_eq!(w.view.message, None);
         let asked = asked.lock().unwrap();
         assert_eq!(asked[0], Request::SetAutoConnect { on: true });
         assert_eq!(asked[1], Request::SetAutoConnect { on: false });
         assert_eq!(asked[2], Request::SetEncryptedDns { on: true });
-        assert_eq!(w.view.setting_answers, 3);
+        assert_eq!(asked[3], Request::SetBlockMicrosoft { on: true });
+        assert_eq!(w.view.setting_answers, 4);
         assert_eq!(w.view.setting_refused, None);
     }
 
