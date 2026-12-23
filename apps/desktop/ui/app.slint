@@ -1582,7 +1582,8 @@ export component AppWindow inherits Window {
                                     }
                                     changed has-focus => {
                                         if self.has-focus {
-                                            root.reveal(self.absolute-position.y, self.height);
+                                            // With room for what is wrong with a number, below it.
+                                            root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
                                         } else {
                                             root.take-limit();
                                         }
