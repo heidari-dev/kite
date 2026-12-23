@@ -718,7 +718,7 @@ PY
 }
 # get N: how long N bytes take, in ms.
 get() { pc curl -sS --max-time 40 -o /dev/null -w '%{time_total}' "http://$HOST_IP:8005/$1" | awk '{print int($1 * 1000)}'; }
-between() { [ "$2" -ge "$1" ] && [ "$2" -le "$3" ] || fail "$4: $2 is not between $1 and $3"; }
+between() { if [ "$2" -lt "$1" ] || [ "$2" -gt "$3" ]; then fail "$4: $2 is not between $1 and $3"; fi; }
 data reset
 kite_cli connect --tcp "$RELAY2" --tun "${sock[@]}" || fail "connect to count"
 before=$(used)

@@ -155,8 +155,8 @@ function Adapter-Deletes([datetime]$Since) {
         Where-Object { $_.Message -match 'SWD\\Wintun\\\{6B697465-' }).Count
 }
 function Assert-Up([bool]$KillSwitch) {
-    Wait-For 'the tunnel routes' { (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
-    if (-not (Adapter)) { Fail 'no adapter kite0' }
+    # Windows can list the routes of a new adapter a moment before the adapter.
+    Wait-For 'the tunnel routes' { (Adapter) -and (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
     if (-not (Get-NetIPAddress -InterfaceAlias kite0 -AddressFamily IPv4 | Where-Object IPAddress -eq '198.18.0.1')) { Fail 'kite0 has no address' }
     # A VPN that copies the default gateway for the host route to its server needs one on kite0's /30.
     if ((Defaults4)[0].NextHop -ne '198.18.0.2') { Fail "the default route goes through $((Defaults4)[0].NextHop), not 198.18.0.2" }

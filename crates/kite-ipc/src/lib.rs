@@ -152,12 +152,12 @@ pub fn bytes_from_gb(text: &str) -> Option<u64> {
     Some(bytes).filter(|b| DATA_LIMITS.contains(b))
 }
 
-/// An amount of data as people read it: `0 MB`, `640 MB`, `3.2 GB`, `118 GB`. Cut, not rounded, so that
+/// An amount of data as people read it: `0 MB`, `64 MB`, `0.6 GB`, `3.2 GB`, `118 GB`. Cut, not rounded, so that
 /// a limit does not look reached before it is.
 pub fn format_bytes(bytes: u64) -> String {
     let (gb, tenths) = (bytes / 1_000_000_000, bytes / 100_000_000 % 10);
     match (gb, tenths) {
-        (0, _) => format!("{} MB", bytes / 1_000_000),
+        (0, 0) => format!("{} MB", bytes / 1_000_000),
         (100.., _) | (_, 0) => format!("{gb} GB"),
         _ => format!("{gb}.{tenths} GB"),
     }
@@ -727,7 +727,8 @@ mod tests {
             (0, "0 MB"),
             (400_000, "0 MB"),
             (12_600_000, "12 MB"),
-            (999_999_999, "999 MB"),
+            (99_999_999, "99 MB"),
+            (999_999_999, "0.9 GB"),
             (3_270_000_000, "3.2 GB"),
             (4_999_999_999, "4.9 GB"),
             (5_000_000_000, "5 GB"),
