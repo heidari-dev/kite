@@ -356,6 +356,8 @@ component DataUsed inherits VerticalLayout {
     in property <string> note;
     /// 0 to 1; below 0 there is no limit.
     in property <float> part: -1;
+    vertical-stretch: 0;
+    alignment: start;
     spacing: 6px;
     HorizontalLayout {
         spacing: 8px;
@@ -1529,7 +1531,13 @@ export component AppWindow inherits Window {
                                     Btn {
                                         text: "Reset counter";
                                         description: "Starts counting again from zero";
-                                        clicked => { root.reset-data(); root.limit-error = ""; }
+                                        clicked => {
+                                            root.reset-data();
+                                            // A limit that was refused for what was used may fit now.
+                                            if root.limit-error != "" {
+                                                root.limit-error = root.set-data-limit(root.limit-text);
+                                            }
+                                        }
                                         revealed(y, h) => { root.reveal(y, h); }
                                     }
                                 }
@@ -1556,6 +1564,9 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                     text: root.data-limit;
+                                    // Typing ends the binding above.
+                                    property <string> kept: root.data-limit;
+                                    changed kept => { if !root.limit-typed { self.text = self.kept; } }
                                     font-size: 15px * Theme.text-scale;
                                     color: Theme.text;
                                     single-line: true;
@@ -1620,6 +1631,9 @@ export component AppWindow inherits Window {
                                     width: 116px * min(Theme.text-scale, 1.25);
                                     model: root.speed-limits;
                                     current-index: root.speed-limit;
+                                    // A choice ends the binding above.
+                                    property <int> kept: root.speed-limit;
+                                    changed kept => { self.current-index = self.kept; }
                                     selected => { root.set-speed-limit(self.current-index); }
                                     accessible-label: "Speed limit";
                                     accessible-description: "Makes the data last longer";
