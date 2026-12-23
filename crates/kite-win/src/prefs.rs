@@ -13,7 +13,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetWindowRect, GetWindowThreadProcessId, SetWindowPos, SystemParametersInfoW,
@@ -87,7 +87,7 @@ pub fn notify(title: &str, text: &str) -> bool {
     data.hWnd = icon;
     data.uID = TRAY_ICON;
     data.uFlags = NIF_INFO;
-    data.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+    data.dwInfoFlags = NIIF_NONE;
     fill(&mut data.szInfoTitle, title);
     fill(&mut data.szInfo, text);
     // SAFETY: `data` is initialised, says its own size, and lives through the call.
