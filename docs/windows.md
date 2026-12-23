@@ -69,13 +69,6 @@ itself crashes the block stays, so you are not left unprotected; connect again, 
 to get your normal connection back. Programs that already had a connection open when you connected
 keep it until they close it.
 
-### Blocking Microsoft's connections
-
-**Block Microsoft connections** in Settings keeps Windows Update, the Store, OneDrive, Office and more
-off your phone's data while Kite is connected. Security updates of Windows and Defender stop as well, so
-turn it off now and then, on a connection where the size does not matter. Edge and websites keep working.
-What it covers is in [cli.md](cli.md#kite-block-microsoft).
-
 ### Phones with a driver of their own
 
 Kite first reaches the phone's ADB interface itself, through WinUSB, which Windows 10 and 11 bind to
