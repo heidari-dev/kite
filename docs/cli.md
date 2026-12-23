@@ -14,6 +14,7 @@ kite disconnect
 kite devices
 kite auto-connect [on|off]
 kite encrypted-dns [on|off]
+kite data [reset | limit GB | limit off | speed MBPS | speed off]
 kite status
 kite restore
 kite allow USER
@@ -22,7 +23,7 @@ kite --help | -h | help
 ```
 
 On Linux, macOS and Windows the tunnel is owned by the [daemon](#kite-daemon) (a systemd unit, a launchd daemon, a Windows
-service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns` and `status` talk to it. `pair`,
+service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns`, `data` and `status` talk to it. `pair`,
 `peers` and `connect` also take `--foreground`: they then run in the `kite` process itself, with the
 key and the paired phones of the user who runs it, and need no daemon. Every command takes `--socket
 PATH` to reach a daemon that listens somewhere other than `/run/kite/kite.sock` (`/var/run/kite/kite.sock` on macOS; on Windows the pipe
@@ -436,6 +437,41 @@ lookups. It still sees the address of every site you open, and for most sites th
 browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
 both from it.
 
+## kite data
+
+```
+kite data
+kite data reset
+kite data limit GB | off
+kite data speed MBPS | off
+```
+
+Without an argument it shows what the daemon carried to and from the phone since the counter started,
+and the two limits:
+
+```
+used: 3.2 GB
+since: 2026-12-01
+data limit: 5 GB
+speed limit: off
+```
+
+- `reset` starts the counter again from zero. Nothing else does: not a restart, and not a new month.
+- `limit GB` disconnects once that much is used, up and down together. After that nothing connects, not
+  by itself and not from the phone, until you raise the limit, turn it off or reset the counter. With
+  the kill switch on, everything stays blocked then, as after any other lost connection, until
+  `kite disconnect`. Without it the computer goes back to its other connections, also to a hotspot of
+  the same phone.
+- `speed MBPS` goes no faster than that, each way, for all programs together. It applies to the running
+  tunnel too. Name lookups are counted but do not wait.
+
+GB are 1000 MB, as phones and operators count them. The counter holds what goes through the daemon's
+tunnel, in all modes. It does not hold what the phone uses by itself, a `--foreground` tunnel, the few
+percent that packet headers and the phone's VPN add, or what the phone had already fetched for a download
+that a program broke off. So set the limit somewhat below what your plan has
+left. The daemon writes the counter down after every 10 MB, or once a minute when there is less, so a
+computer that loses power forgets little more than that. The desktop app has all of this in Settings.
+
 ## kite status
 
 Prints the tunnel of the daemon:
@@ -443,6 +479,7 @@ Prints the tunnel of the daemon:
 ```
 auto-connect: off
 encrypted DNS: off
+data used: 3.2 GB of 5 GB
 state: connected
 relay: 192.168.1.50:7000
 mode: SOCKS5 proxy
@@ -452,7 +489,8 @@ uptime: 42s
 ```
 
 `auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
-`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns). `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
+`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns). `data used` is the counter of
+[kite data](#kite-data), with the limit if there is one. `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
 `last error` says why. `mode` is `all traffic through the tunnel` in TUN mode. With no daemon, it
 shows a tunnel started with `--foreground` instead: that kite listens on
 `$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`

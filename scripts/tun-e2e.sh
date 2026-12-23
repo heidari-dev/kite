@@ -678,6 +678,118 @@ for cycle in 1 2 3 4 5; do
   done
 done
 echo "five immediate TUN reconnects passed"
+
+echo "== the daemon counts, slows down and stops at the limit"
+# GET /N sends N bytes; POST takes a body.
+python3 - "$HOST_IP" <<'PY' &
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        n = int(self.path[1:])
+        self.send_response(200)
+        self.send_header("Content-Length", str(n))
+        self.end_headers()
+        try:
+            self.wfile.write(b"x" * n)
+        except OSError:
+            pass
+    def do_POST(self):
+        left = int(self.headers["Content-Length"])
+        while left:
+            left -= len(self.rfile.read(min(left, 65536)))
+        self.send_response(204)
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer((sys.argv[1], 8005), H).serve_forever()
+PY
+pids+=($!)
+sleep 1
+data() { kite_cli data "$@" "${sock[@]}" > /dev/null || fail "kite data $*"; }
+# The daemon's own number; the command rounds it.
+used() {
+  "${as_nobody[@]}" -c "exec python3 - $RUN/kite.sock" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(b'{"cmd":"status"}\n')
+print(json.loads(s.makefile().readline())["status"]["data"]["used"])
+PY
+}
+# get N: how long N bytes take, in ms.
+get() { pc curl -sS --max-time 40 -o /dev/null -w '%{time_total}' "http://$HOST_IP:8005/$1" | awk '{print int($1 * 1000)}'; }
+between() { if [ "$2" -lt "$1" ] || [ "$2" -gt "$3" ]; then fail "$4: $2 is not between $1 and $3"; fi; }
+data reset
+kite_cli connect --tcp "$RELAY2" --tun "${sock[@]}" || fail "connect to count"
+before=$(used)
+full=$(get 40000000)
+now=$(used)
+echo "40 MB in $full ms without a limit, counted as $((now - before))"
+between 40000000 $((now - before)) 40200000 "bytes counted for 40 MB down"
+head -c 5000000 /dev/zero > "$BIN/up"
+pc curl -sS --max-time 20 --data-binary "@$BIN/up" "http://$HOST_IP:8005/" || fail "upload"
+between 5000000 $(($(used) - now)) 5100000 "bytes counted for 5 MB up"
+# 8 Mbps is a megabyte a second, for all together and in each direction.
+data speed 8
+slow=$(get 4000000)
+between 3700 "$slow" 5000 "4 MB down at 8 Mbps, in ms"
+start=$(date +%s%N)
+gets=()
+for _ in 1 2 3 4 5; do
+  get 800000 > /dev/null & gets+=($!)
+done
+pc curl -sS --max-time 20 --data-binary "@$BIN/up" "http://$HOST_IP:8005/" & gets+=($!)
+sleep 0.5
+small=$(get 1000)
+udp_echo || fail "UDP beside downloads at 8 Mbps"
+pc dig +short +time=5 +tries=1 example.com A | grep -q . || fail "a lookup beside downloads at 8 Mbps"
+wait "${gets[@]}"
+both=$((($(date +%s%N) - start) / 1000000))
+echo "8 Mbps: 4 MB in $slow ms; five downloads and an upload together in $both ms, a small page beside them in $small ms"
+between 4500 "$both" 7500 "5 MB up beside 4 MB down at 8 Mbps, in ms"
+between 0 "$small" 2000 "a small page beside downloads at 8 Mbps, in ms"
+data speed off
+between 0 "$(get 40000000)" $((full * 3 + 500)) "40 MB after the speed limit, in ms"
+check_leaks "speed limit"
+# Killed: the counter of a moment ago is still there.
+before=$(used)
+sleep 3
+kill -9 "$daemon_pid"
+wait "$daemon_pid" 2>/dev/null || true
+rm -f "$RUN/kite.sock"
+"${as_nobody[@]}" -c "exec $BIN/kite daemon ${sock[*]} --state-dir $BIN/state" > "$BIN/daemon.log" 2>&1 &
+daemon_pid=$!
+pids+=("$daemon_pid")
+for _ in $(seq 50); do [ -S "$RUN/kite.sock" ] && break; sleep 0.2; done
+between $((before - 10000000)) "$(used)" "$before" "the counter after the daemon was killed"
+# The limit ends the connection, and with the kill switch nothing gets out around the phone.
+data reset
+kite_cli connect --tcp "$RELAY2" --tun --kill-switch "${sock[@]}" || { cat "$BIN/daemon.log" >&2; fail "connect with the kill switch"; }
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+data limit 0.02
+get 5000000 > /dev/null || fail "a download below the data limit"
+pc curl -sS --max-time 20 -o /dev/null "http://$HOST_IP:8005/60000000" 2>/dev/null && fail "a download went past the data limit"
+for _ in $(seq 50); do
+  status=$(kite_cli status "${sock[@]}" || true)
+  grep -q '^state: idle' <<<"$status" && break
+  sleep 0.2
+done
+grep -q '^last error: the data limit is reached' <<<"$status" || fail "the status does not say that the limit is reached: $status"
+echo "a limit of 20000000 stopped at $(used)"
+between 20000000 "$(used)" 21000000 "bytes used at the data limit"
+pc curl -sS --max-time 4 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "TCP got out after the data limit"
+udp_echo 2>/dev/null && fail "UDP got out after the data limit"
+kite_cli connect --tcp "$RELAY2" --tun --kill-switch "${sock[@]}" 2>/dev/null && fail "connected past the data limit"
+check_leaks "data limit with the kill switch"
+data reset
+grep -q 'data limit is reached' <<<"$(kite_cli status "${sock[@]}" 2>&1 || true)" && fail "the limit is still reported after a reset"
+kite_cli connect --tcp "$RELAY2" --tun --kill-switch "${sock[@]}" || fail "connect after the reset"
+get 5000000 > /dev/null || fail "a download after the reset"
+check_leaks "after the data limit"
+data limit off
+kite_cli disconnect "${sock[@]}" || fail "disconnect after the data limit"
 pc curl -sS --max-time 15 -o /dev/null https://1.1.1.1/ || fail "direct path broken after disconnect"
 kill -TERM "$daemon_pid"
 wait "$daemon_pid" || fail "the daemon exited with an error on SIGTERM"

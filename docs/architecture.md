@@ -125,6 +125,19 @@ answer and says nothing for 5 s is left. Questions still open are asked again on
 one without an answer after 11 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
 that are still open when it is turned on are closed. What does not parse as a lookup is dropped, never passed on.
 
+### Data counter and limits
+
+One object of the daemon counts what every stream to the relay reads and writes, over all sessions, and
+holds the data limit and the speed limit (`kite data`). When the limit is reached the session closes the
+tunnel as at a disconnect, so the phone hears a clean end, but reports an error; the kill switch therefore
+keeps its block. `start_connection`, the one place that starts a session, refuses until the limit is
+lifted, and the phone is told that its Connect is not followed.
+
+The speed limit gives each direction a time at which everything so far is through at the set rate. A
+stream that moved some bytes waits until its own are, so streams take turns, and it moves about 25 ms
+worth at a time. Waiting happens where Kite reads and writes the streams, so the yamux and TCP windows
+slow the sender down and no queue grows. Without a limit this costs one atomic read per call.
+
 ## A second VPN on the computer
 
 Where the phone's VPN gives only a way out, a second VPN or proxy on the computer can run over Kite

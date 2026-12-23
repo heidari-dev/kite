@@ -218,6 +218,7 @@ pub(crate) mod tests {
                 encrypted_dns: false,
                 dns_error: None,
                 listen: None,
+                data: None,
             }),
             ..Response::ok()
         }

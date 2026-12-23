@@ -130,6 +130,14 @@ Yes. The computer's traffic goes through the phone's connection, so it counts ag
 The phone does the work of relaying it, which costs some battery. Keep it plugged in for long
 sessions.
 
+## Can Kite stop before my data runs out?
+
+Yes. The window shows how much went through Kite. In Settings, under Data, turn on **Data limit** and type
+how many GB it may use: Kite warns you near it and disconnects when it is reached. **Speed limit** makes
+the data last longer. Kite counts only its own traffic, not what the phone uses by itself, so set the
+limit a little below what your plan has left. With the kill switch on, the computer stays without
+Internet after the limit is reached.
+
 ## Can I use more than one computer?
 
 Yes, once each is paired. A phone serves up to four computers at a time.

@@ -124,6 +124,48 @@ pub enum Request {
     SetEncryptedDns {
         on: bool,
     },
+    /// Starts the counter of used data again from zero, now.
+    ResetData {},
+    /// Disconnects, and connects no more, once that many bytes are used; `None` turns it off.
+    SetDataLimit {
+        bytes: Option<u64>,
+    },
+    /// Goes no faster than this each way, the running tunnel too; `None` turns it off.
+    SetSpeedLimit {
+        mbps: Option<u32>,
+    },
+}
+
+/// A data limit is from 1 MB to a million GB.
+pub const DATA_LIMITS: std::ops::RangeInclusive<u64> = 1_000_000..=1_000_000_000_000_000;
+/// A speed limit in Mbps.
+pub const SPEED_LIMITS: std::ops::RangeInclusive<u32> = 1..=1000;
+
+/// Reads a data limit such as `5` or `0.5`, in GB of 1000 MB as phones and operators count them.
+pub fn bytes_from_gb(text: &str) -> Option<u64> {
+    let text = text.trim();
+    // No sign, exponent or `inf`, which `parse` would take.
+    if text.len() > 16 || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let bytes = (text.parse::<f64>().ok()? * 1e9).round() as u64;
+    Some(bytes).filter(|b| DATA_LIMITS.contains(b))
+}
+
+/// An amount of data as people read it: `0 MB`, `64 MB`, `0.6 GB`, `3.2 GB`, `118 GB`. Cut, not rounded, so that
+/// a limit does not look reached before it is.
+pub fn format_bytes(bytes: u64) -> String {
+    let (gb, tenths) = (bytes / 1_000_000_000, bytes / 100_000_000 % 10);
+    match (gb, tenths) {
+        (0, 0) => format!("{} MB", bytes / 1_000_000),
+        (100.., _) | (_, 0) => format!("{gb} GB"),
+        _ => format!("{gb}.{tenths} GB"),
+    }
+}
+
+/// A data limit as it was set: `5 GB`, `0.25 GB`.
+pub fn format_limit(bytes: u64) -> String {
+    format!("{} GB", bytes as f64 / 1e9)
 }
 
 impl Request {
@@ -195,6 +237,12 @@ impl Request {
             {
                 return bad("key");
             }
+            Self::SetDataLimit { bytes: Some(bytes) } if !DATA_LIMITS.contains(bytes) => {
+                return Err("the data limit goes from 0.001 to 1000000 GB".into());
+            }
+            Self::SetSpeedLimit { mbps: Some(mbps) } if !SPEED_LIMITS.contains(mbps) => {
+                return Err("the speed limit goes from 1 to 1000 Mbps".into());
+            }
             _ => {}
         }
         Ok(())
@@ -263,6 +311,28 @@ pub struct Status {
     /// Proxy mode: where the proxy listens.
     #[serde(default)]
     pub listen: Option<SocketAddr>,
+    /// Always there, but not from a daemon that does not count yet.
+    #[serde(default)]
+    pub data: Option<DataUse>,
+}
+
+/// What Kite carried, over all connections, and what it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataUse {
+    /// Bytes to and from the phone since `since`.
+    pub used: u64,
+    /// When the counter started, in seconds since 1970.
+    pub since: u64,
+    pub limit: Option<u64>,
+    /// The speed limit, each way.
+    pub mbps: Option<u32>,
+}
+
+impl DataUse {
+    /// The limit is reached: the daemon has disconnected and connects no more.
+    pub fn full(&self) -> bool {
+        self.limit.is_some_and(|l| self.used >= l)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +640,7 @@ mod tests {
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
                 listen: None,
+                data: None,
             }),
             ..Response::default()
         };
@@ -586,5 +657,89 @@ mod tests {
         assert!(!String::from_utf8(Response::ok().line())
             .unwrap()
             .contains("status"));
+    }
+
+    #[test]
+    fn data_and_speed_limits_are_checked() {
+        let bytes = |b: &str| parse(&format!(r#"{{"cmd":"set_data_limit","bytes":{b}}}"#));
+        assert_eq!(
+            bytes("5000000000"),
+            Ok(Request::SetDataLimit {
+                bytes: Some(5_000_000_000)
+            })
+        );
+        assert_eq!(bytes("null"), Ok(Request::SetDataLimit { bytes: None }));
+        for bad in ["0", "999999", "1000000000000001", "-1", "1.5", "\"5\""] {
+            assert!(bytes(bad).is_err(), "{bad}");
+        }
+        let mbps = |m: &str| parse(&format!(r#"{{"cmd":"set_speed_limit","mbps":{m}}}"#));
+        assert_eq!(mbps("2"), Ok(Request::SetSpeedLimit { mbps: Some(2) }));
+        for bad in ["0", "1001", "-1", "0.5", "99999999999"] {
+            assert!(mbps(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse(r#"{"cmd":"reset_data"}"#), Ok(Request::ResetData {}));
+        assert!(parse(r#"{"cmd":"reset_data","x":1}"#).is_err());
+    }
+
+    #[test]
+    fn a_status_from_a_daemon_that_does_not_count_is_read() {
+        let old = r#"{"ok":true,"status":{"state":"idle","transport":null,"mode":null,"kill_switch":false,"error":null,"pairing":false}}"#;
+        assert_eq!(
+            Response::parse(old.as_bytes())
+                .unwrap()
+                .status
+                .unwrap()
+                .data,
+            None
+        );
+    }
+
+    #[test]
+    fn reads_and_writes_amounts_of_data() {
+        for (text, bytes) in [
+            ("5", 5_000_000_000),
+            (" 0.5 ", 500_000_000),
+            ("1.25", 1_250_000_000),
+            ("0.001", 1_000_000),
+            ("1000000", 1_000_000_000_000_000),
+        ] {
+            assert_eq!(bytes_from_gb(text), Some(bytes), "{text}");
+        }
+        for bad in [
+            "",
+            ".",
+            "0",
+            "0.0001",
+            "1000001",
+            "-5",
+            "+5",
+            "5e3",
+            "inf",
+            "nan",
+            "1.2.3",
+            "5 GB",
+            "\u{6f5}",
+            "00000000000000005",
+        ] {
+            assert_eq!(bytes_from_gb(bad), None, "{bad}");
+        }
+        for (bytes, text) in [
+            (0, "0 MB"),
+            (400_000, "0 MB"),
+            (12_600_000, "12 MB"),
+            (99_999_999, "99 MB"),
+            (999_999_999, "0.9 GB"),
+            (3_270_000_000, "3.2 GB"),
+            (4_999_999_999, "4.9 GB"),
+            (5_000_000_000, "5 GB"),
+            (118_900_000_000, "118 GB"),
+            (u64::MAX, "18446744073 GB"),
+        ] {
+            assert_eq!(format_bytes(bytes), text, "{bytes}");
+        }
+        for text in ["5", "0.25", "12.345", "1000000"] {
+            let limit = format_limit(bytes_from_gb(text).unwrap());
+            assert_eq!(limit, format!("{text} GB"));
+        }
     }
 }

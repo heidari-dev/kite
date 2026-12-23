@@ -15,6 +15,8 @@ mod auto;
 mod client;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod daemon;
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+mod data;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod flows;
 mod proxy;
@@ -63,6 +65,9 @@ const USAGE: &str = "usage:
   kite encrypted-dns [on|off]
       With --tun, look names up in DNS over TLS, through the phone like everything else. Off until
       turned on; a change applies at once. Without an argument, show the setting.
+  kite data [reset | limit GB | limit off | speed MBPS | speed off]
+      Show how much was sent and received through the phone, start counting again, disconnect
+      when that much is used, or go no faster than MBPS each way.
   kite status
       Show the running tunnel, and whether auto-connect and encrypted DNS are on.
   kite restore
@@ -156,6 +161,7 @@ fn run(args: &[String], socket: &Path, foreground: bool) -> io::Result<()> {
         Some("disconnect" | "devices") => daemon_only(args, socket),
         Some("auto-connect") => auto_connect(&args[1..], socket),
         Some("encrypted-dns") => encrypted_dns(&args[1..], socket),
+        Some("data") => data_command(&args[1..], socket),
         Some("status") => block_on(status(socket), false),
         Some("restore") => block_on(restore(), false),
         Some("allow") => allow(&args[1..]),
@@ -310,6 +316,36 @@ fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
     )
 }
 
+/// `data [reset | limit GB|off | speed MBPS|off]`, which the daemon keeps.
+#[cfg(any(unix, windows))]
+fn data_command(args: &[String], socket: &Path) -> io::Result<()> {
+    use kite_ipc::Request;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let request = match args[..] {
+        [] => None,
+        ["reset"] => Some(Request::ResetData {}),
+        ["limit", "off"] => Some(Request::SetDataLimit { bytes: None }),
+        ["limit", gb] => {
+            let bytes = kite_ipc::bytes_from_gb(gb).ok_or_else(|| {
+                usage("limit takes a number of GB from 0.001 to 1000000, such as 5 or 0.5, or off")
+            })?;
+            Some(Request::SetDataLimit { bytes: Some(bytes) })
+        }
+        ["speed", "off"] => Some(Request::SetSpeedLimit { mbps: None }),
+        ["speed", mbps] => Some(Request::SetSpeedLimit {
+            mbps: Some(
+                mbps.parse()
+                    .map_err(|_| usage("speed takes whole Mbps, or off"))?,
+            ),
+        }),
+        _ => return Err(usage("data takes reset, limit GB or speed MBPS")),
+    };
+    if let Some(Err(why)) = request.as_ref().map(Request::check) {
+        return Err(usage(why));
+    }
+    block_on(client::data(socket, request), false)
+}
+
 #[cfg(any(unix, windows))]
 fn on_off(command: &str, args: &[String]) -> io::Result<Option<bool>> {
     match args {
@@ -322,6 +358,11 @@ fn on_off(command: &str, args: &[String]) -> io::Result<Option<bool>> {
 
 #[cfg(not(any(unix, windows)))]
 fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn data_command(args: &[String], socket: &Path) -> io::Result<()> {
     daemon_only(args, socket)
 }
 

@@ -2,6 +2,7 @@
 //! they come to a local port; in TUN mode tun2proxy hands them over in memory. The relay speaks
 //! SOCKS5 on each stream, so this side never parses it.
 
+use crate::data::{Data, Way};
 use kite_link::dot::{self, Question};
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
@@ -16,6 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, Sleep};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Most concurrent streams, with a phone that takes as many. The relay may keep a stream for a moment
@@ -95,6 +97,8 @@ pub struct Bytes {
     pub up: AtomicU64,
     /// From the phone to the computer.
     pub down: AtomicU64,
+    /// Counts the same bytes over all sessions, and may slow them down.
+    pub data: Arc<Data>,
 }
 
 /// Where local connections come from.
@@ -187,12 +191,42 @@ impl AsyncWrite for FlowStream {
     }
 }
 
-/// A stream to the relay that adds what passes through it to [`Bytes`].
+/// A stream to the relay that adds what passes through it to [`Bytes`] and keeps the speed limit.
 struct Counted<T> {
     inner: T,
     bytes: Arc<Bytes>,
     /// The target sent everything.
     ended: Arc<AtomicBool>,
+    /// Name lookups are counted but never wait, so that a slow connection still answers.
+    lookup: bool,
+    /// The speed limit's turn, one per [`Way`].
+    turn: [Option<Pin<Box<Sleep>>>; 2],
+}
+
+impl<T> Counted<T> {
+    fn new(inner: T, bytes: Arc<Bytes>, lookup: bool) -> Self {
+        Self {
+            inner,
+            bytes,
+            ended: Arc::default(),
+            lookup,
+            turn: [None, None],
+        }
+    }
+
+    fn poll_turn(&mut self, way: Way, cx: &mut Context<'_>) -> Poll<()> {
+        if let Some(turn) = &mut self.turn[way as usize] {
+            std::task::ready!(turn.as_mut().poll(cx));
+            self.turn[way as usize] = None;
+        }
+        Poll::Ready(())
+    }
+
+    fn wait(&mut self, way: Way, until: Option<Instant>) {
+        if let Some(until) = until.filter(|_| !self.lookup) {
+            self.turn[way as usize] = Some(Box::pin(tokio::time::sleep_until(until)));
+        }
+    }
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
@@ -201,11 +235,17 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        std::task::ready!(self.poll_turn(Way::Down, cx));
+        let room = buf.remaining().min(self.bytes.data.share());
+        let mut part = ReadBuf::new(buf.initialize_unfilled_to(room));
+        let r = Pin::new(&mut self.inner).poll_read(cx, &mut part);
+        let n = part.filled().len();
+        buf.advance(n);
         if r.is_ready() {
-            let n = (buf.filled().len() - before) as u64;
+            let n = n as u64;
             self.bytes.down.fetch_add(n, Ordering::Relaxed);
+            let until = self.bytes.data.count(Way::Down, n);
+            self.wait(Way::Down, until);
             if n == 0 && matches!(r, Poll::Ready(Ok(()))) {
                 self.ended.store(true, Ordering::Relaxed);
             }
@@ -220,9 +260,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
+        std::task::ready!(self.poll_turn(Way::Up, cx));
+        let data = &data[..data.len().min(self.bytes.data.share())];
         let r = Pin::new(&mut self.inner).poll_write(cx, data);
         if let Poll::Ready(Ok(n)) = r {
             self.bytes.up.fetch_add(n as u64, Ordering::Relaxed);
+            let until = self.bytes.data.count(Way::Up, n as u64);
+            self.wait(Way::Up, until);
         }
         r
     }
@@ -346,11 +390,7 @@ async fn resolve(
         let (opener, bytes) = (opener.clone(), bytes.clone());
         async move {
             let inner = open(&opener).await.ok_or(io::ErrorKind::NotConnected)?;
-            let mut stream = Counted {
-                inner,
-                bytes,
-                ended: Arc::default(),
-            };
+            let mut stream = Counted::new(inner, bytes, true);
             connect(&mut stream, to).await?;
             Ok(stream)
         }
@@ -504,12 +544,8 @@ async fn pipe<L>(
     let Some(stream) = open(&opener).await else {
         return;
     };
-    let ended = Arc::new(AtomicBool::new(false));
-    let mut stream = Counted {
-        inner: stream,
-        bytes,
-        ended: ended.clone(),
-    };
+    let mut stream = Counted::new(stream, bytes, plain.is_some());
+    let ended = stream.ended.clone();
     let copy = async {
         stream.write_all(&first[..n]).await?;
         stream.flush().await?;

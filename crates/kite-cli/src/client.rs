@@ -2,7 +2,9 @@
 //! (protocol in `kite-ipc`).
 
 use crate::{read_code, Connect, Transport};
-use kite_ipc::{read_line, Mode, Request, Response, State, MAX_RESPONSE};
+use kite_ipc::{
+    format_bytes, format_limit, read_line, Mode, Request, Response, State, MAX_RESPONSE,
+};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -185,6 +187,49 @@ pub async fn encrypted_dns(socket: &Path, on: Option<bool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Sends the change, if there is one, and says how the counter and the limits stand.
+pub async fn data(socket: &Path, change: Option<Request>) -> io::Result<()> {
+    if let Some(change) = change {
+        call(socket, &change).await?;
+    }
+    let data = state(socket).await?.data.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the running service is older than this command; restart it",
+        )
+    })?;
+    println!("used: {}", format_bytes(data.used));
+    println!("since: {}", utc_date(data.since));
+    println!(
+        "data limit: {}",
+        data.limit.map_or_else(|| "off".into(), format_limit)
+    );
+    println!(
+        "speed limit: {}",
+        data.mbps
+            .map_or_else(|| "off".into(), |m| format!("{m} Mbps"))
+    );
+    if data.full() {
+        println!("the data limit is reached: nothing connects until it is raised or reset");
+    }
+    Ok(())
+}
+
+/// The day in UTC, as `2026-12-01`.
+fn utc_date(secs: u64) -> String {
+    // Days to a date in the Gregorian calendar, counted from March so that leap days come last
+    // (Howard Hinnant's civil_from_days). The cap is the year 9999.
+    let days = (secs / 86_400).min(2_932_896) + 719_468;
+    let of_era = days % 146_097;
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + days / 146_097 * 400 + u64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02}")
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
@@ -197,6 +242,12 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     let s = state(socket).await?;
     println!("auto-connect: {}", on_off(s.auto_connect));
     println!("encrypted DNS: {}", on_off(s.encrypted_dns));
+    if let Some(data) = &s.data {
+        let limit = data
+            .limit
+            .map_or_else(String::new, |l| format!(" of {}", format_limit(l)));
+        println!("data used: {}{limit}", format_bytes(data.used));
+    }
     let (Some(relay), Some(mode)) = (s.transport, s.mode) else {
         let why = s.error.unwrap_or_else(|| "not connected".into());
         return Err(io::Error::new(io::ErrorKind::NotFound, why));
@@ -278,5 +329,24 @@ pub async fn peers(socket: &Path, args: &[String]) -> io::Result<()> {
             Ok(())
         }
         _ => Err(crate::usage("peers takes no arguments, or remove KEY")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_day_is_written_as_the_calendar_has_it() {
+        for (secs, day) in [
+            (0, "1970-01-01"),
+            (951_782_399, "2000-02-28"),
+            (951_782_400, "2000-02-29"),
+            (951_868_800, "2000-03-01"),
+            (1_796_083_200, "2026-12-01"),
+            (1_798_761_599, "2026-12-31"),
+            (4_107_542_400, "2100-03-01"),
+            (u64::MAX, "9999-12-31"),
+        ] {
+            assert_eq!(super::utc_date(secs), day);
+        }
     }
 }

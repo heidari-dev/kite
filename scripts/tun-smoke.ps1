@@ -155,8 +155,8 @@ function Adapter-Deletes([datetime]$Since) {
         Where-Object { $_.Message -match 'SWD\\Wintun\\\{6B697465-' }).Count
 }
 function Assert-Up([bool]$KillSwitch) {
-    Wait-For 'the tunnel routes' { (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
-    if (-not (Adapter)) { Fail 'no adapter kite0' }
+    # Windows can list the routes of a new adapter a moment before the adapter.
+    Wait-For 'the tunnel routes' { (Adapter) -and (Defaults4).Count -eq 1 -and (Dns-Of kite0) -contains '1.1.1.1' }
     if (-not (Get-NetIPAddress -InterfaceAlias kite0 -AddressFamily IPv4 | Where-Object IPAddress -eq '198.18.0.1')) { Fail 'kite0 has no address' }
     # A VPN that copies the default gateway for the host route to its server needs one on kite0's /30.
     if ((Defaults4)[0].NextHop -ne '198.18.0.2') { Fail "the default route goes through $((Defaults4)[0].NextHop), not 198.18.0.2" }
@@ -505,6 +505,17 @@ try {
     if (-not ((& $Kite status --socket $pipe) -match 'kill switch: on')) { Fail 'status does not show the kill switch' }
     $r = [Kite.Ethernet]::Udp((Ethernet).ifIndex, 200, 1200)
     if ($r -notmatch '^200 of 200 back') { Fail "the kill switch blocks the Ethernet adapter: $r" }
+    # More than a megabyte has gone through by now, so this limit ends the connection at once.
+    Kite @('data', 'limit', '0.001')
+    Wait-For 'the data limit to end the connection' { (& $Kite status --socket $pipe 2>&1) -match 'state: idle' }
+    Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
+    Assert-Blocked 'kill switch on, data limit reached'
+    & $Kite connect --tcp $relay --tun --kill-switch --socket $pipe 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { Fail 'kite connected past the data limit' }
+    Kite @('data', 'limit', 'off')
+    Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
+    Assert-Up $true
+    Write-Host 'data limit: it ends the connection, nothing gets out, and it connects again without it'
     Stop-Process -Id $relayProc.Id -Force
     Wait-For 'the tunnel to notice the lost relay' { (& $Kite status --socket $pipe) -match 'state: reconnecting' }
     Drop-TunnelRoutes

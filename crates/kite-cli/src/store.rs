@@ -174,6 +174,63 @@ impl Store {
         }
     }
 
+    /// The counter of used data and when it started. A file that cannot be read starts it again: there is
+    /// nothing better to go on.
+    pub fn data_used(&self) -> Option<(u64, u64)> {
+        let text = self.short_file("data-used")?;
+        let (used, since) = text.trim().split_once(' ')?;
+        Some((used.parse().ok()?, since.parse().ok()?))
+    }
+
+    pub fn save_data_used(&self, used: u64, since: u64) -> io::Result<()> {
+        write_private(
+            &self.dir.join("data-used"),
+            format!("{used} {since}\n").as_bytes(),
+        )
+    }
+
+    pub fn data_limit(&self) -> Option<u64> {
+        let limit = self.short_file("data-limit")?.trim().parse().ok()?;
+        kite_ipc::DATA_LIMITS.contains(&limit).then_some(limit)
+    }
+
+    pub fn set_data_limit(&self, bytes: Option<u64>) -> io::Result<()> {
+        self.set_number("data-limit", bytes)
+    }
+
+    /// In Mbps.
+    pub fn speed_limit(&self) -> Option<u32> {
+        let mbps = self.short_file("speed-limit")?.trim().parse().ok()?;
+        kite_ipc::SPEED_LIMITS.contains(&mbps).then_some(mbps)
+    }
+
+    pub fn set_speed_limit(&self, mbps: Option<u32>) -> io::Result<()> {
+        self.set_number("speed-limit", mbps.map(u64::from))
+    }
+
+    /// One short line of ours; `None` if it is not there or not to be trusted.
+    fn short_file(&self, name: &str) -> Option<String> {
+        let mut text = String::new();
+        open_private(&self.dir.join(name))
+            .ok()?
+            .take(MAX_LAST_FILE)
+            .read_to_string(&mut text)
+            .ok()?;
+        Some(text)
+    }
+
+    /// Writes the file `name`, or removes it for `None`.
+    fn set_number(&self, name: &str, number: Option<u64>) -> io::Result<()> {
+        let path = self.dir.join(name);
+        if let Some(number) = number {
+            return write_private(&path, format!("{number}\n").as_bytes());
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// On unless the user turned it off. The name differs from rc.2's `phone-connect-disabled`, whose
     /// switch read like auto-connect and was turned off by mistake: everyone starts with it on.
     pub fn allow_phone_connect(&self) -> bool {
@@ -443,6 +500,30 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(!store.auto_connect());
         // Encrypted DNS the other way: nobody else can turn it off.
+        // The counter and the limits, which a damaged file does not turn into something else.
+        assert_eq!(
+            (store.data_used(), store.data_limit(), store.speed_limit()),
+            (None, None, None)
+        );
+        store.save_data_used(3_200_000_000, 1_796_083_200).unwrap();
+        store.set_data_limit(Some(5_000_000_000)).unwrap();
+        store.set_speed_limit(Some(2)).unwrap();
+        assert_eq!(store.data_used(), Some((3_200_000_000, 1_796_083_200)));
+        assert_eq!(
+            (store.data_limit(), store.speed_limit()),
+            (Some(5_000_000_000), Some(2))
+        );
+        store.set_data_limit(None).unwrap();
+        store.set_data_limit(None).unwrap();
+        assert_eq!(store.data_limit(), None);
+        write_private(&store.dir.join("data-used"), b"3200000000\n").unwrap();
+        write_private(&store.dir.join("data-limit"), b"0\n").unwrap();
+        write_private(&store.dir.join("speed-limit"), b"99999999999\n").unwrap();
+        assert_eq!(
+            (store.data_used(), store.data_limit(), store.speed_limit()),
+            (None, None, None)
+        );
+
         store.set_encrypted_dns(true).unwrap();
         let path = store.dir.join("encrypted-dns");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();

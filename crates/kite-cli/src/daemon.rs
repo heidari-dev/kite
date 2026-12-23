@@ -9,12 +9,13 @@
 //! so a slow request never stalls it and it never stalls a request.
 
 use crate::auto::{self, Last};
+use crate::data::Data;
 use crate::session::{self, Params, Shared};
 use crate::store::{hex, Store};
 use crate::Transport;
 use kite_ipc::{
-    read_line, Device, DisplayPairing, Mode, PairedPhone, Request, Response, State, Stats, Status,
-    MAX_LISTED, MAX_REQUEST,
+    read_line, DataUse, Device, DisplayPairing, Mode, PairedPhone, Request, Response, State, Stats,
+    Status, MAX_LISTED, MAX_REQUEST,
 };
 use kite_relay::noise::KEY_LEN;
 use kite_relay::pair::{self, PairAttempt};
@@ -85,7 +86,15 @@ pub async fn run_with(
         },
         ..Inner::default()
     };
+    let data = Arc::<Data>::default();
+    if let Some((used, since)) = store.data_used() {
+        data.restore(used, since);
+    }
+    data.set_limit(store.data_limit());
+    data.set_rate(store.speed_limit());
     let daemon = Arc::new(Daemon {
+        kept: Mutex::new((data.used(), Instant::now())),
+        data,
         store,
         inner: Mutex::new(inner),
         probe_slot: Arc::new(Semaphore::new(1)),
@@ -98,6 +107,7 @@ pub async fn run_with(
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
+                daemon.keep_data_used(false);
                 daemon.auto_connect().await;
                 if let Some(request) = daemon.phone_connection_request().await {
                     let _ = daemon.start_unasked(request, true).await;
@@ -129,6 +139,7 @@ pub async fn run_with(
     daemon.inner().closing = true;
     poll.abort();
     daemon.disconnect().await;
+    daemon.keep_data_used(true);
     kite_link::adb::stop_started().await;
     Ok(())
 }
@@ -207,6 +218,9 @@ fn log(req: &Request) {
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
+        Request::ResetData {} => "reset_data".into(),
+        Request::SetDataLimit { bytes } => format!("data_limit {bytes:?}"),
+        Request::SetSpeedLimit { mbps } => format!("speed_limit {mbps:?}"),
         Request::PairStart { .. } => "pair_start".into(),
         Request::Pair { .. } => "pair".into(),
         Request::PairDisplayStart { .. } | Request::PairDisplayWifiStart { .. } => {
@@ -222,6 +236,10 @@ fn log(req: &Request) {
 
 struct Daemon {
     store: Store,
+    /// Counts for every session, and holds the limits.
+    data: Arc<Data>,
+    /// The counter as the store has it, and since when.
+    kept: Mutex<(u64, Instant)>,
     inner: Mutex<Inner>,
     /// A direct USB stream must finish closing before a pairing or tunnel can use the device.
     probe_slot: Arc<Semaphore>,
@@ -381,6 +399,27 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            Request::ResetData {} => {
+                self.data.reset();
+                match self.store.save_data_used(0, self.data.since()) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
+            Request::SetDataLimit { bytes } => match self.store.set_data_limit(bytes) {
+                Ok(()) => {
+                    self.data.set_limit(bytes);
+                    Response::ok()
+                }
+                Err(e) => Response::err(e.to_string()),
+            },
+            Request::SetSpeedLimit { mbps } => match self.store.set_speed_limit(mbps) {
+                Ok(()) => {
+                    self.data.set_rate(mbps);
+                    Response::ok()
+                }
+                Err(e) => Response::err(e.to_string()),
+            },
             Request::PairStart { transport } => self.pair_start(transport, false).await,
             Request::PairDisplayStart { serial } => {
                 self.pair_start(kite_ipc::Transport::Usb { serial }, true)
@@ -433,6 +472,12 @@ impl Daemon {
 
     fn status(&self) -> Response {
         let inner = self.inner();
+        let data = Some(DataUse {
+            used: self.data.used(),
+            since: self.data.since(),
+            limit: self.data.limit(),
+            mbps: self.data.rate(),
+        });
         let pairing = matches!(&inner.pairing, Pairing::Waiting(_, d) if Instant::now() < *d);
         let status = match &inner.session {
             None => Status {
@@ -447,9 +492,18 @@ impl Daemon {
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
                 listen: None,
+                data,
             },
             Some(a) => {
                 let s = a.shared.snapshot();
+                let of_the_limit = |e: &str| e.starts_with(crate::data::LIMIT_REACHED);
+                let error = match s.error {
+                    // The limit was raised or the counter reset since; the block of the kill switch stays.
+                    Some(e) if of_the_limit(&e) && !self.data.full() => {
+                        a.shared.blocks().then(|| STILL_BLOCKED.to_string())
+                    }
+                    e => e,
+                };
                 Status {
                     state: s.state,
                     transport: Some(a.transport.clone()),
@@ -458,13 +512,14 @@ impl Daemon {
                         State::Idle => a.shared.blocks(),
                         _ => a.kill_switch,
                     },
-                    error: s.error,
+                    error,
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
                     encrypted_dns: self.store.encrypted_dns(),
                     dns_error: a.shared.dns.error(),
                     listen: (a.mode == Mode::Proxy).then_some(a.listen),
+                    data,
                 }
             }
         };
@@ -552,6 +607,9 @@ impl Daemon {
         if inner.closing {
             return Response::err("the daemon is shutting down");
         }
+        if self.data.full() {
+            return Response::err(crate::data::LIMIT_REACHED);
+        }
         if let Some(old) = &mut inner.session {
             if !old.idle() {
                 return Response::err("already connected; disconnect first");
@@ -575,7 +633,7 @@ impl Daemon {
         let shown = params.transport.to_string();
         let listen = params.listen;
         let tun = params.tun;
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
@@ -621,10 +679,36 @@ impl Daemon {
         }
     }
 
+    /// Writes the counter to the store: when much was used or a minute has passed, so that a computer
+    /// that loses power forgets little, or `now`.
+    fn keep_data_used(&self, now: bool) {
+        const MUCH: u64 = 10_000_000;
+        const A_WHILE: Duration = Duration::from_secs(60);
+        let used = self.data.used();
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = used.abs_diff(kept.0);
+        let now = now || self.data.full();
+        if new == 0 || !now && new < MUCH && kept.1.elapsed() < A_WHILE {
+            return;
+        }
+        if let Err(e) = self.store.save_data_used(used, self.data.since()) {
+            eprintln!("kite: cannot keep the data counter: {e}");
+        }
+        *kept = (used, Instant::now());
+    }
+
+    /// Whether a phone may start a connection: not once the data limit is reached, which its Connect
+    /// button then says as it does for the switch.
+    fn takes_phone(&self) -> bool {
+        self.store.allow_phone_connect() && !self.data.full()
+    }
+
     /// One look at the USB bus for "connect when the phone is plugged in". Nothing is asked of
     /// the bus while the setting is off or a tunnel is up.
     async fn auto_connect(&self) {
-        let busy = |i: &Inner| i.closing || i.session.as_ref().is_some_and(|a| !a.idle());
+        let busy = |i: &Inner| {
+            i.closing || self.data.full() || i.session.as_ref().is_some_and(|a| !a.idle())
+        };
         {
             let mut inner = self.inner();
             // Not before the tunnel is down: until then it says Connected, which lets go again below.
@@ -765,7 +849,7 @@ impl Daemon {
     async fn phone_connection_request(&self) -> Option<Request> {
         {
             let inner = self.inner();
-            if !self.store.allow_phone_connect()
+            if !self.takes_phone()
                 || inner.closing
                 || inner.session.as_ref().is_some_and(|a| !a.idle())
                 || !self.store.phones().is_ok_and(|p| !p.is_empty())
@@ -865,7 +949,7 @@ impl Daemon {
             Err(error) => return Response::err(error.to_string()),
         };
         let phones = phones.as_slice();
-        let takes_requests = self.store.allow_phone_connect();
+        let takes_requests = self.takes_phone();
         let attempt = |authenticated| async move {
             let mut stream =
                 tokio::time::timeout_at(deadline, crate::dial(transport, false, &self.store))
@@ -1201,6 +1285,8 @@ mod tests {
 
     fn daemon_at(running: &Running) -> Daemon {
         Daemon {
+            data: Arc::default(),
+            kept: Mutex::new((0, Instant::now())),
             store: Store::at(running.dir.join("state")).unwrap(),
             inner: Mutex::new(Inner::default()),
             probe_slot: Arc::new(Semaphore::new(1)),
@@ -1473,14 +1559,9 @@ mod tests {
         d.end().await;
     }
 
-    #[tokio::test]
-    async fn removing_a_phone_ends_the_open_tunnel_and_the_redial() {
-        use kite_relay::noise::StaticKey;
-        // Removing needs no administrator: it only takes trust away.
-        let d = start("unpair").await;
-        // A phone that has this daemon paired.
-        let store = Store::at(d.dir.join("state")).unwrap();
-        let phone = Arc::new(StaticKey::generate().unwrap());
+    /// A phone that has the daemon with this store paired, and where it listens.
+    async fn phone(store: &Store) -> SocketAddr {
+        let phone = Arc::new(kite_relay::noise::StaticKey::generate().unwrap());
         store.add_phone(phone.public().unwrap()).unwrap();
         let pairing = Arc::new(kite_relay::pair::Pairing::new(vec![store
             .key()
@@ -1496,10 +1577,205 @@ mod tests {
                     let Some(s) = kite_relay::pair::accept(stream, &phone, &pairing).await? else {
                         return Ok(());
                     };
-                    kite_relay::pair::serve(s, kite_relay::Config::default(), &pairing).await
+                    let cfg = kite_relay::Config {
+                        allow_loopback: true,
+                        ..kite_relay::Config::default()
+                    };
+                    kite_relay::pair::serve(s, cfg, &pairing).await
                 });
             }
         });
+        addr
+    }
+
+    /// Asks a server that sends `n` bytes, through the proxy at `proxy`, and says how many came.
+    async fn download(proxy: SocketAddr, n: usize) -> usize {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port().to_be_bytes();
+        let send = async {
+            let (mut s, _) = server.accept().await.unwrap();
+            let _ = s.write_all(&vec![7; n]).await;
+        };
+        let take = async {
+            let mut s = tokio::net::TcpStream::connect(proxy).await.unwrap();
+            let request = [5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, port[0], port[1]];
+            s.write_all(&request).await.unwrap();
+            let mut reply = [0; 12];
+            s.read_exact(&mut reply).await.unwrap();
+            let (mut all, mut buf) = (0, vec![0; 64 * 1024]);
+            while let Ok(got @ 1..) = s.read(&mut buf).await {
+                all += got;
+            }
+            all
+        };
+        timeout(Duration::from_secs(20), async {
+            tokio::join!(send, take).1
+        })
+        .await
+        .expect("the download hangs")
+    }
+
+    #[tokio::test]
+    async fn the_data_limit_ends_the_connection_and_starts_none_until_it_is_lifted() {
+        let d = start("limit").await;
+        let store = Store::at(d.dir.join("state")).unwrap();
+        let addr = phone(&store).await;
+        let proxy = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let connect = format!(
+            r#"{{"cmd":"connect","transport":{{"type":"tcp","addr":"{addr}"}},"mode":"proxy","listen":"{proxy}"}}"#
+        );
+        let status = || async { ask(&d.socket, r#"{"cmd":"status"}"#).await.status.unwrap() };
+        let becomes = |state: State| async move {
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let s = status().await;
+                    if s.state == state {
+                        return s;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("not {state:?}"))
+        };
+
+        assert!(ask(&d.socket, &connect).await.ok);
+        becomes(State::Connected).await;
+        assert_eq!(download(proxy, 1_500_000).await, 1_500_000);
+        let used = status().await.data.unwrap().used;
+        // What came, and the few bytes that asked for it.
+        assert!((1_500_000..1_501_000).contains(&used), "{used}");
+
+        let limit = r#"{"cmd":"set_data_limit","bytes":3000000}"#;
+        assert!(ask(&d.socket, limit).await.ok);
+        assert_eq!(status().await.state, State::Connected);
+        let got = download(proxy, 20_000_000).await;
+        assert!(got < 3_000_000, "{got} came past the limit");
+        let s = becomes(State::Idle).await;
+        let error = s.error.unwrap();
+        assert!(error.starts_with(crate::data::LIMIT_REACHED), "{error}");
+        assert!(s.data.unwrap().full());
+
+        // Neither the user, nor the phone, nor a new daemon gets past it.
+        let refused = ask(&d.socket, &connect).await;
+        assert_eq!(refused.error.as_deref(), Some(crate::data::LIMIT_REACHED));
+        let _ = d.stop.send(());
+        d.task.await.unwrap().unwrap();
+        let stop = Arc::new(tokio::sync::Notify::new());
+        // Windows may keep the first daemon's pipe for a moment, which refuses the second.
+        let second = async {
+            loop {
+                let opts = Options {
+                    socket: d.socket.clone(),
+                    state: d.dir.join("state"),
+                };
+                let stop = stop.clone();
+                let task = tokio::spawn(run(opts, stop.notified_owned()));
+                while !task.is_finished() {
+                    if os::connect(&d.socket).await.is_ok() {
+                        return Some(task);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let Ok(Some(task)) = timeout(Duration::from_secs(10), second).await else {
+            panic!("the second daemon did not start");
+        };
+        let kept = status().await.data.unwrap();
+        assert!(kept.full() && kept.used >= 3_000_000, "{kept:?}");
+        assert!(!ask(&d.socket, &connect).await.ok);
+
+        // Raising it, or starting to count again, lets it connect.
+        assert!(
+            ask(&d.socket, r#"{"cmd":"set_data_limit","bytes":4000000}"#)
+                .await
+                .ok
+        );
+        assert!(ask(&d.socket, &connect).await.ok);
+        becomes(State::Connected).await;
+        download(proxy, 20_000_000).await;
+        becomes(State::Idle).await;
+        assert!(ask(&d.socket, r#"{"cmd":"reset_data"}"#).await.ok);
+        let s = status().await;
+        assert_eq!((s.error, s.data.unwrap().used), (None, 0));
+        assert!(ask(&d.socket, &connect).await.ok);
+        becomes(State::Connected).await;
+        // One below what is used ends it at once.
+        assert_eq!(download(proxy, 1_500_000).await, 1_500_000);
+        assert!(
+            ask(&d.socket, r#"{"cmd":"set_data_limit","bytes":1000000}"#)
+                .await
+                .ok
+        );
+        becomes(State::Idle).await;
+
+        stop.notify_one();
+        task.await.unwrap().unwrap();
+        std::fs::remove_dir_all(d.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_speed_limit_slows_a_running_connection_and_is_kept() {
+        let d = start("speed").await;
+        let store = Store::at(d.dir.join("state")).unwrap();
+        let addr = phone(&store).await;
+        let proxy = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap()
+        };
+        let connect = format!(
+            r#"{{"cmd":"connect","transport":{{"type":"tcp","addr":"{addr}"}},"mode":"proxy","listen":"{proxy}"}}"#
+        );
+        assert!(ask(&d.socket, &connect).await.ok);
+        let connected = async {
+            let status = r#"{"cmd":"status"}"#;
+            while ask(&d.socket, status).await.status.unwrap().state != State::Connected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), connected)
+            .await
+            .expect("the tunnel did not come up");
+        assert!(
+            ask(&d.socket, r#"{"cmd":"set_speed_limit","mbps":8}"#)
+                .await
+                .ok
+        );
+        assert_eq!(store.speed_limit(), Some(8));
+        // 2 MB over four connections at 1 MB a second.
+        let start = Instant::now();
+        let all = tokio::join!(
+            download(proxy, 500_000),
+            download(proxy, 500_000),
+            download(proxy, 500_000),
+            download(proxy, 500_000),
+        );
+        let took = start.elapsed().as_secs_f64();
+        assert_eq!(all, (500_000, 500_000, 500_000, 500_000));
+        assert!((1.7..2.6).contains(&took), "{took}");
+        assert!(
+            ask(&d.socket, r#"{"cmd":"set_speed_limit","mbps":null}"#)
+                .await
+                .ok
+        );
+        // The same amount, which an unoptimised build still carries well below the two seconds of the limit.
+        let start = Instant::now();
+        assert_eq!(download(proxy, 2_000_000).await, 2_000_000);
+        let took = start.elapsed().as_secs_f64();
+        assert!(took < 1.7, "{took}");
+        d.end().await;
+    }
+
+    #[tokio::test]
+    async fn removing_a_phone_ends_the_open_tunnel_and_the_redial() {
+        // Removing needs no administrator: it only takes trust away.
+        let d = start("unpair").await;
+        let store = Store::at(d.dir.join("state")).unwrap();
+        let addr = phone(&store).await;
 
         let connect = format!(
             r#"{{"cmd":"connect","transport":{{"type":"tcp","addr":"{addr}"}},"mode":"proxy","listen":"127.0.0.1:0"}}"#

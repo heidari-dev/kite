@@ -984,6 +984,7 @@ mod tests {
             encrypted_dns: false,
             dns_error: None,
             listen: None,
+            data: None,
         }
     }
 
@@ -1530,6 +1531,7 @@ mod recovery_tests {
                 encrypted_dns: false,
                 dns_error: None,
                 listen: None,
+                data: None,
             }),
             ..Response::ok()
         }
