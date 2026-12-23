@@ -459,15 +459,18 @@ speed limit: off
 - `reset` starts the counter again from zero. Nothing else does: not a restart, and not a new month.
 - `limit GB` disconnects once that much is used, up and down together. After that nothing connects, not
   by itself and not from the phone, until you raise the limit, turn it off or reset the counter. With
-  the kill switch on, everything stays blocked then, as after any other lost connection.
+  the kill switch on, everything stays blocked then, as after any other lost connection, until
+  `kite disconnect`. Without it the computer goes back to its other connections, also to a hotspot of
+  the same phone.
 - `speed MBPS` goes no faster than that, each way, for all programs together. It applies to the running
-  tunnel at once. Name lookups are counted but do not wait.
+  tunnel too. Name lookups are counted but do not wait.
 
 GB are 1000 MB, as phones and operators count them. The counter holds what goes through the daemon's
-tunnel, in all modes; it does not hold what the phone uses by itself, a `--foreground` tunnel, or the few
-percent that packet headers and the phone's VPN add. So set the limit somewhat below what your plan has
+tunnel, in all modes. It does not hold what the phone uses by itself, a `--foreground` tunnel, the few
+percent that packet headers and the phone's VPN add, or what the phone had already fetched for a download
+that a program broke off. So set the limit somewhat below what your plan has
 left. The daemon writes the counter down after every 10 MB, or once a minute when there is less, so a
-computer that loses power forgets no more than that. The desktop app has all of this in Settings.
+computer that loses power forgets little more than that. The desktop app has all of this in Settings.
 
 ## kite status
 
