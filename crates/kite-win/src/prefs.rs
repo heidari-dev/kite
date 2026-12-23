@@ -12,9 +12,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIM_MODIFY, NOTIFYICONDATAW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
+    FindWindowExW, GetWindowRect, GetWindowThreadProcessId, SetWindowPos, SystemParametersInfoW,
+    HWND_MESSAGE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
 };
 
 /// Whether "Animation effects" is on; `None` when Windows does not say.
@@ -55,6 +58,48 @@ pub fn text_scale_percent() -> Option<u32> {
         )
     };
     (status == ERROR_SUCCESS).then_some(data)
+}
+
+/// Shows a notification from this process's tray icon. `false` when there is none or Windows says no.
+pub fn notify(title: &str, text: &str) -> bool {
+    // The hidden window and the icon number that Slint's tray registers its icon with.
+    let class: Vec<u16> = "SlintSystemTrayWindow\0".encode_utf16().collect();
+    const TRAY_ICON: u32 = 1;
+    let mut icon = std::ptr::null_mut();
+    loop {
+        // SAFETY: `class` is NUL-terminated UTF-16 that outlives the call, a null title matches any, and
+        // `icon` is null or the window the last call returned.
+        icon = unsafe { FindWindowExW(HWND_MESSAGE, icon, class.as_ptr(), std::ptr::null()) };
+        if icon.is_null() {
+            return false;
+        }
+        let mut process = 0;
+        // SAFETY: `icon` is a window handle, which may be gone by now (the call then returns 0), and
+        // `process` is a u32 that Windows writes.
+        unsafe { GetWindowThreadProcessId(icon, &raw mut process) };
+        if process == std::process::id() {
+            break;
+        }
+    }
+    // SAFETY: NOTIFYICONDATAW is plain data; all zeroes is a valid value of it.
+    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = icon;
+    data.uID = TRAY_ICON;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_NONE;
+    fill(&mut data.szInfoTitle, title);
+    fill(&mut data.szInfo, text);
+    // SAFETY: `data` is initialised, says its own size, and lives through the call.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) != 0 }
+}
+
+/// Copies `text`, cut to leave the last unit of `to` as the terminating NUL.
+fn fill(to: &mut [u16], text: &str) {
+    let room = to.len().saturating_sub(1);
+    for (to, unit) in to.iter_mut().zip(text.encode_utf16().take(room)) {
+        *to = unit;
+    }
 }
 
 fn hwnd(handle: &WindowHandle<'_>) -> Option<HWND> {
