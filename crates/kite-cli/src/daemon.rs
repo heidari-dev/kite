@@ -1673,7 +1673,7 @@ mod tests {
                     state: d.dir.join("state"),
                 };
                 let stop = stop.clone();
-                let task = tokio::spawn(run(opts, async move { stop.notified().await }));
+                let task = tokio::spawn(run(opts, stop.notified_owned()));
                 while !task.is_finished() {
                     if os::connect(&d.socket).await.is_ok() {
                         return task;
