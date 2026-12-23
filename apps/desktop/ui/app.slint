@@ -1582,8 +1582,7 @@ export component AppWindow inherits Window {
                                     }
                                     changed has-focus => {
                                         if self.has-focus {
-                                            // With room for what is wrong with a number, below it.
-                                            root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
+                                            root.reveal(self.absolute-position.y, self.height);
                                         } else {
                                             root.take-limit();
                                         }
@@ -1592,6 +1591,8 @@ export component AppWindow inherits Window {
                                         root.limit-text = self.text;
                                         root.limit-error = "";
                                         root.limit-typed = true;
+                                        // With room for what may be wrong with the number, below it.
+                                        root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
                                         limit-timer.restart();
                                     }
                                     accepted => { root.take-limit(); }
