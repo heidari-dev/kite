@@ -199,6 +199,9 @@ pub async fn block_microsoft(socket: &Path, on: Option<bool>) -> io::Result<()> 
         )
     })?;
     println!("block Microsoft connections: {}", on_off(on));
+    if on {
+        println!("while connected, Windows and Defender get no security updates");
+    }
     Ok(())
 }
 

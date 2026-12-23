@@ -174,8 +174,9 @@ impl Store {
         }
     }
 
-    /// Whether "block Microsoft connections" is on: the file `block-microsoft` is there. One that other
-    /// users can write counts as off, because it holds back security updates.
+    /// Whether "block Microsoft connections" is on: the file `block-microsoft` is there. It holds
+    /// back security updates, so on Unix one that other users can write counts as off; on Windows the
+    /// directory is closed to them.
     pub fn block_microsoft(&self) -> bool {
         open_private(&self.dir.join("block-microsoft")).is_ok()
     }

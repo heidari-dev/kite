@@ -80,21 +80,25 @@ fn failed(question: &[u8], code: u8) -> Vec<u8> {
     m
 }
 
-/// The answer that a name does not exist (NXDOMAIN), if `message` is a DNS query with one question and
-/// `refused` says so of its name, given in lower case and without the last dot.
-pub fn no_such_name(message: &[u8], refused: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+/// The name a DNS query asks for, in lower case and without the last dot. None if `message` is not a query
+/// with one question.
+pub fn name(message: &[u8]) -> Option<String> {
     let end = question_end(message)?;
-    let mut name = Vec::new();
+    let mut name = String::new();
     let mut rest = &message[HEADER..end - 5];
     while let Some((len, more)) = rest.split_first() {
         let (label, more) = more.split_at_checked(usize::from(*len))?;
-        name.extend_from_slice(label);
-        name.push(b'.');
+        name += &String::from_utf8_lossy(label).to_ascii_lowercase();
+        name.push('.');
         rest = more;
     }
     name.pop();
-    let name = String::from_utf8(name).ok()?.to_ascii_lowercase();
-    refused(&name).then(|| failed(&message[..end], 3))
+    Some(name)
+}
+
+/// The answer to such a query that its name does not exist (NXDOMAIN).
+pub fn no_such_name(message: &[u8]) -> Option<Vec<u8>> {
+    Some(failed(&message[..question_end(message)?], 3))
 }
 
 /// Where the question of a DNS query ends.
@@ -195,7 +199,7 @@ fn frame(id: u16, message: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Cuts the next whole message off `buf`.
-fn unframe(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+pub fn unframe(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     let (len, rest) = buf.split_first_chunk::<2>()?;
     let len = usize::from(u16::from_be_bytes(*len));
     let message = rest.get(..len)?.to_vec();
@@ -215,9 +219,8 @@ pub fn fuzz(data: &[u8]) {
         let Some(q) = unframe(&mut buf).and_then(|m| Question::new(m, tx.clone())) else {
             break;
         };
-        if let Some(no) = no_such_name(&q.message, |_| true) {
-            assert!(question_end(&no).is_none());
-        }
+        assert!(name(&q.message).is_some());
+        assert!(question_end(&no_such_name(&q.message).unwrap()).is_none());
         q.fail();
         assert!(question_end(&rx.try_recv().unwrap()).is_none());
         pending.add(q, &mut out);

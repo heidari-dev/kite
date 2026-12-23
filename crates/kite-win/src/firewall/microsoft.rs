@@ -248,7 +248,7 @@ fn open_dynamic() -> io::Result<Engine> {
     let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
     session.flags = FWPM_SESSION_FLAG_DYNAMIC;
     // Another program's open transaction must not hold up the tunnel for long.
-    session.txnWaitTimeoutInMSec = 5000;
+    session.txnWaitTimeoutInMSec = 2000;
     let mut engine: HANDLE = null_mut();
     // SAFETY: the local engine (null server), the default authentication, a valid session and a
     // writable out value.
