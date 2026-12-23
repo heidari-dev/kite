@@ -399,8 +399,12 @@ try:
         fail("it went past the limit")
     until("the phone no longer says Connected", lambda: not shows("Connected"), 10)
     shot("data-limit")
+    note(f"phone at the limit: {[t for _, t, _ in screen() if t]}")
     ask("set_allow_phone_connect", on=True)
-    tap("kite")
+    time.sleep(6)
+    if offers_connect():
+        tap("action")
+        note("the phone's Connect was tapped at the limit")
     end = time.monotonic() + 25
     while time.monotonic() < end:
         if not is_state("idle")():

@@ -25,7 +25,7 @@ jobs:
         run: |
           cargo build -p kite-relay --example screens-computer
           # Older Android has neither of the two.
-          sed -i 's/^\( *adb shell pm grant.*POST_NOTIFICATIONS\)$/\1 || true/; s/^\(adb shell cmd uimode.*\)$/\1 || true/' scripts/android-screens.sh
+          sed -i 's/^\( *adb shell pm grant.*POST_NOTIFICATIONS\)$/\1 || true/; s/^\( *adb shell cmd \(uimode\|locale\).*\)$/\1 || true/' scripts/android-screens.sh
           sed -i 's/^    adb("shell", "pm", "grant".*$/    subprocess.run(["adb", "shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"])/; s/^adb("shell", "cmd", "uimode".*$//' scripts/android-and-computer.py
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
