@@ -404,6 +404,7 @@ mod tests {
                 encrypted_dns: false,
                 dns_error: None,
                 listen: None,
+                data: None,
             }),
             paired: 1,
             ..View::default()

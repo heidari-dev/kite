@@ -137,6 +137,17 @@ impl Phones {
 }
 
 impl Shared {
+    /// For a session that `data` counts and limits.
+    pub fn counting(data: Arc<crate::data::Data>) -> Self {
+        Self {
+            bytes: Arc::new(Bytes {
+                data,
+                ..Bytes::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Unpairs a phone: a tunnel open to it ends at once and it is not dialled again.
     pub fn unpair(&self, key: &[u8; KEY_LEN]) {
         self.phones.list().retain(|k| k != key);
@@ -167,6 +178,17 @@ impl Shared {
     pub fn lifted(&self) {
         self.blocks.store(false, Ordering::Relaxed);
         self.live().error = None;
+    }
+
+    /// The data limit was raised or its counter reset: an ended session no longer says it is reached,
+    /// only that traffic is `still_blocked` if it is.
+    pub fn limit_lifted(&self, still_blocked: &str) {
+        let error = self.blocks().then(|| still_blocked.to_string());
+        let mut live = self.live();
+        let said = |e: &str| e.starts_with(crate::data::LIMIT_REACHED);
+        if live.error.as_deref().is_some_and(said) {
+            live.error = error;
+        }
     }
 
     /// Call it before [`Shared::finish`], so nobody sees the end without the block.
@@ -400,8 +422,37 @@ impl Started {
 }
 
 /// Serves `source` through `first`, and with `reconnect` through a new tunnel each time the
-/// link is lost, until `shutdown` completes.
+/// link is lost, until `shutdown` completes or the data limit is reached (an error).
 async fn keep(
+    link: &Link,
+    first: Tunnel,
+    source: &mut Source,
+    shared: &Shared,
+    reconnect: bool,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    let mut full = false;
+    let ended = {
+        let stop = async {
+            tokio::select! {
+                biased;
+                () = shutdown => {}
+                () = shared.bytes.data.filled() => full = true,
+            }
+        };
+        keep_until(link, first, source, shared, reconnect, stop).await
+    };
+    // The phone hears the same clean close as at a disconnect, but the kill switch keeps blocking:
+    // what would go around the phone now is what the user turned it on for.
+    if full {
+        eprintln!("kite: {} data limit reached", stamp());
+        return Err(crate::data::limit_reached());
+    }
+    ended
+}
+
+/// [`keep`], without the data limit.
+async fn keep_until(
     link: &Link,
     first: Tunnel,
     source: &mut Source,
