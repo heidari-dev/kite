@@ -550,7 +550,7 @@ mod tests {
         );
         assert_eq!(amount(&data(32 * GB / 10, None)), "3.2 GB");
         let d = data(45 * GB / 10, Some(5 * GB));
-        assert_eq!(near_note(&d), "Almost at your limit. 500 MB left.");
+        assert_eq!(near_note(&d), "Almost at your limit. 0.5 GB left.");
         // Whatever error the daemon reports, the limit is not a failure.
         let mut v = view(Some(State::Idle), Some("the data limit is reached"));
         v.status.as_mut().unwrap().data = Some(d);
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn a_notice_comes_once_for_each_step_to_the_limit() {
         let at = |used| data(used * GB / 10, Some(5 * GB));
-        let near = "Almost at your data limit: 500 MB left of 5 GB.";
+        let near = "Almost at your data limit: 0.5 GB left of 5 GB.";
         assert_eq!(data_notice(None, Some(&at(45))), None);
         assert_eq!(
             data_notice(Some(&at(44)), Some(&at(45))).as_deref(),
