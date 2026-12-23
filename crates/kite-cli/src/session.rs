@@ -180,17 +180,6 @@ impl Shared {
         self.live().error = None;
     }
 
-    /// The data limit was raised or its counter reset: an ended session no longer says it is reached,
-    /// only that traffic is `still_blocked` if it is.
-    pub fn limit_lifted(&self, still_blocked: &str) {
-        let error = self.blocks().then(|| still_blocked.to_string());
-        let mut live = self.live();
-        let said = |e: &str| e.starts_with(crate::data::LIMIT_REACHED);
-        if live.error.as_deref().is_some_and(said) {
-            live.error = error;
-        }
-    }
-
     /// Call it before [`Shared::finish`], so nobody sees the end without the block.
     pub fn set_blocks(&self) {
         self.blocks.store(true, Ordering::Relaxed);
@@ -446,6 +435,11 @@ async fn keep(
     // what would go around the phone now is what the user turned it on for.
     if full {
         eprintln!("kite: {} data limit reached", stamp());
+        // It may have cut off a search for the phone, which the block was opened for.
+        if link.lookup {
+            let phone = *link.reached.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = link.permit(phone, false).await;
+        }
         return Err(crate::data::limit_reached());
     }
     ended

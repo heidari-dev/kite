@@ -401,7 +401,6 @@ impl Daemon {
             }
             Request::ResetData {} => {
                 self.data.reset();
-                self.limit_lifted();
                 match self.store.save_data_used(0, self.data.since()) {
                     Ok(()) => Response::ok(),
                     Err(e) => Response::err(e.to_string()),
@@ -410,7 +409,6 @@ impl Daemon {
             Request::SetDataLimit { bytes } => match self.store.set_data_limit(bytes) {
                 Ok(()) => {
                     self.data.set_limit(bytes);
-                    self.limit_lifted();
                     Response::ok()
                 }
                 Err(e) => Response::err(e.to_string()),
@@ -498,6 +496,14 @@ impl Daemon {
             },
             Some(a) => {
                 let s = a.shared.snapshot();
+                let of_the_limit = |e: &str| e.starts_with(crate::data::LIMIT_REACHED);
+                let error = match s.error {
+                    // The limit was raised or the counter reset since; the block of the kill switch stays.
+                    Some(e) if of_the_limit(&e) && !self.data.full() => {
+                        a.shared.blocks().then(|| STILL_BLOCKED.to_string())
+                    }
+                    e => e,
+                };
                 Status {
                     state: s.state,
                     transport: Some(a.transport.clone()),
@@ -506,7 +512,7 @@ impl Daemon {
                         State::Idle => a.shared.blocks(),
                         _ => a.kill_switch,
                     },
-                    error: s.error,
+                    error,
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
@@ -689,12 +695,6 @@ impl Daemon {
             eprintln!("kite: cannot keep the data counter: {e}");
         }
         *kept = (used, Instant::now());
-    }
-
-    fn limit_lifted(&self) {
-        if let Some(a) = self.inner().session.as_ref().filter(|_| !self.data.full()) {
-            a.shared.limit_lifted(STILL_BLOCKED);
-        }
     }
 
     /// Whether a phone may start a connection: not once the data limit is reached, which its Connect
