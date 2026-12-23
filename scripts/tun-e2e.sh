@@ -780,7 +780,7 @@ grep -q '^last error: the data limit is reached' <<<"$status" || fail "the statu
 echo "a limit of 20000000 stopped at $(used)"
 between 20000000 "$(used)" 21000000 "bytes used at the data limit"
 pc curl -sS --max-time 4 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "TCP got out after the data limit"
-udp_echo && fail "UDP got out after the data limit"
+udp_echo 2>/dev/null && fail "UDP got out after the data limit"
 kite_cli connect --tcp "$RELAY2" --tun --kill-switch "${sock[@]}" 2>/dev/null && fail "connected past the data limit"
 check_leaks "data limit with the kill switch"
 data reset
