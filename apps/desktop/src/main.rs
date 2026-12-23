@@ -1035,22 +1035,6 @@ fn change_data(cmds: &UnboundedSender<Cmd>, cmd: Cmd, change: impl FnOnce(&mut k
     });
 }
 
-/// The day the counter started, here: `1 December`, with the year if it is another one.
-fn since(secs: u64) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    let at = i64::try_from(secs)
-        .ok()
-        .and_then(|secs| Local.timestamp_opt(secs, 0).single());
-    at.map_or_else(String::new, |at| {
-        let format = if at.year() == Local::now().year() {
-            "%-d %B"
-        } else {
-            "%-d %B %Y"
-        };
-        at.format(format).to_string()
-    })
-}
-
 /// The window and tray share one in-flight request.
 fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
@@ -1261,7 +1245,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_limit_reached(limit_reached);
         if let Some(d) = data {
             ui.set_data_used(kite_ipc::format_bytes(d.used).into());
-            ui.set_data_since(since(d.since).into());
+            ui.set_data_since(present::since(d.since, &jiff::tz::TimeZone::system()).into());
             ui.set_data_amount(present::amount(d).into());
             ui.set_data_part(
                 d.limit

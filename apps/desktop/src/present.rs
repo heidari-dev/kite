@@ -236,6 +236,23 @@ pub fn amount(d: &DataUse) -> String {
     )
 }
 
+/// The day the counter started, here: `1 December`, with the year if it is another one.
+pub fn since(secs: u64, here: &jiff::tz::TimeZone) -> String {
+    let at = i64::try_from(secs)
+        .ok()
+        .and_then(|secs| jiff::Timestamp::from_second(secs).ok());
+    at.map_or_else(String::new, |at| {
+        let at = at.to_zoned(here.clone());
+        let this_year = jiff::Timestamp::now().to_zoned(here.clone()).year();
+        let format = if at.year() == this_year {
+            "%-d %B"
+        } else {
+            "%-d %B %Y"
+        };
+        at.strftime(format).to_string()
+    })
+}
+
 /// The warning under the bar, near the limit.
 pub fn near_note(d: &DataUse) -> String {
     match d.limit {
@@ -591,6 +608,18 @@ mod tests {
             data_notice(Some(&data(GB, None)), Some(&data(2 * GB, None))),
             None
         );
+    }
+
+    #[test]
+    fn the_counter_starts_on_the_users_own_day() {
+        // 21:00 on 31 December 2024 in UTC, half past midnight in Tehran.
+        let at = 1_735_678_800;
+        let tehran = jiff::tz::TimeZone::get("Asia/Tehran").unwrap();
+        assert_eq!(since(at, &tehran), "1 January 2025");
+        assert_eq!(since(at, &jiff::tz::TimeZone::UTC), "31 December 2024");
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert_eq!(since(now, &tehran).split(' ').count(), 2);
+        assert_eq!(since(u64::MAX, &tehran), "");
     }
 
     #[test]
