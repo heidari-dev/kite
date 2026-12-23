@@ -66,13 +66,35 @@ impl Question {
 
     /// Tells the program that the lookup failed (SERVFAIL).
     fn fail(&self) {
-        let mut m = self.message[..self.end].to_vec();
-        // An answer; the opcode and "recursion desired" stay as they were asked.
-        m[2] = m[2] & 0x79 | 0x80;
-        m[3] = 0x82;
-        m[6..HEADER].fill(0);
-        let _ = self.answer.try_send(m);
+        let _ = self.answer.try_send(failed(&self.message[..self.end], 2));
     }
+}
+
+/// The answer to `question`, without its records, that says why there is none.
+fn failed(question: &[u8], code: u8) -> Vec<u8> {
+    let mut m = question.to_vec();
+    // An answer; the opcode and "recursion desired" stay as they were asked.
+    m[2] = m[2] & 0x79 | 0x80;
+    m[3] = 0x80 | code;
+    m[6..HEADER].fill(0);
+    m
+}
+
+/// The answer that a name does not exist (NXDOMAIN), if `message` is a DNS query with one question and
+/// `refused` says so of its name, given in lower case and without the last dot.
+pub fn no_such_name(message: &[u8], refused: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+    let end = question_end(message)?;
+    let mut name = Vec::new();
+    let mut rest = &message[HEADER..end - 5];
+    while let Some((len, more)) = rest.split_first() {
+        let (label, more) = more.split_at_checked(usize::from(*len))?;
+        name.extend_from_slice(label);
+        name.push(b'.');
+        rest = more;
+    }
+    name.pop();
+    let name = String::from_utf8(name).ok()?.to_ascii_lowercase();
+    refused(&name).then(|| failed(&message[..end], 3))
 }
 
 /// Where the question of a DNS query ends.
@@ -193,6 +215,9 @@ pub fn fuzz(data: &[u8]) {
         let Some(q) = unframe(&mut buf).and_then(|m| Question::new(m, tx.clone())) else {
             break;
         };
+        if let Some(no) = no_such_name(&q.message, |_| true) {
+            assert!(question_end(&no).is_none());
+        }
         q.fail();
         assert!(question_end(&rx.try_recv().unwrap()).is_none());
         pending.add(q, &mut out);
