@@ -136,6 +136,13 @@ pub enum Cmd {
     SetEncryptedDns {
         on: bool,
     },
+    ResetData,
+    SetDataLimit {
+        bytes: Option<u64>,
+    },
+    SetSpeedLimit {
+        mbps: Option<u32>,
+    },
     /// Forgets a paired phone, by its full key.
     RemovePeer {
         key: String,
@@ -172,6 +179,9 @@ impl std::fmt::Debug for Cmd {
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
             Self::SetEncryptedDns { on } => write!(f, "SetEncryptedDns {{ on: {on} }}"),
+            Self::ResetData => f.write_str("ResetData"),
+            Self::SetDataLimit { bytes } => write!(f, "SetDataLimit {{ bytes: {bytes:?} }}"),
+            Self::SetSpeedLimit { mbps } => write!(f, "SetSpeedLimit {{ mbps: {mbps:?} }}"),
             Self::RemovePeer { .. } => f.write_str("RemovePeer { .. }"),
             Self::PairStart { .. } => f.write_str("PairStart { .. }"),
             #[cfg(not(windows))]
@@ -243,7 +253,8 @@ pub struct View {
     /// Lets the window acknowledge a reply even if two attempts have the same outcome.
     pub pair_answers: u64,
     pub action_answers: u64,
-    /// Counts the answers to `SetAutoConnect`, `SetAllowPhoneConnect` and `SetEncryptedDns`.
+    /// Counts the answers to `SetAutoConnect`, `SetAllowPhoneConnect`, `SetEncryptedDns` and the ones about
+    /// data.
     pub setting_answers: u64,
     /// Why the daemon refused the last of those; the switch shows the daemon's value again.
     pub setting_refused: Option<String>,
@@ -282,8 +293,20 @@ impl View {
         None
     }
 
-    /// The last connection attempt or link ended with an error and nothing is running.
+    /// The counter and its limit, when the limit keeps everything from connecting.
+    pub fn limit_reached(&self) -> Option<&kite_ipc::DataUse> {
+        let s = self.status.as_ref()?;
+        s.data
+            .as_ref()
+            .filter(|d| d.full() && s.state == State::Idle)
+    }
+
+    /// The last connection attempt or link ended with an error and nothing is running. The data limit is
+    /// not one: it did what the user asked for.
     pub fn failure(&self) -> Option<&str> {
+        if self.limit_reached().is_some() {
+            return None;
+        }
         let s = self.status.as_ref()?;
         s.error.as_deref().filter(|_| s.state == State::Idle)
     }
@@ -601,6 +624,9 @@ impl Worker {
                 self.setting(Request::SetAllowPhoneConnect { on }).await;
             }
             Cmd::SetEncryptedDns { on } => self.setting(Request::SetEncryptedDns { on }).await,
+            Cmd::ResetData => self.setting(Request::ResetData {}).await,
+            Cmd::SetDataLimit { bytes } => self.setting(Request::SetDataLimit { bytes }).await,
+            Cmd::SetSpeedLimit { mbps } => self.setting(Request::SetSpeedLimit { mbps }).await,
             Cmd::RemovePeer { key } => {
                 self.ask(Request::RemovePeer { key }, COMMAND_WAIT).await;
                 self.read_peers().await;

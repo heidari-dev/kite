@@ -3045,6 +3045,7 @@ dependencies = [
 name = "kite-desktop"
 version = "0.1.0-rc.2"
 dependencies = [
+ "chrono",
  "kite-ipc",
  "kite-win",
  "serde",
@@ -3052,6 +3053,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "zbus",
 ]
 
 [[package]]

@@ -36,6 +36,9 @@ export global Theme {
     out property <color> primary: dark ? #FF8A66 : #B63E1C;
     out property <color> primary-hover: dark ? #FFA286 : #9C3417;
     out property <color> on-primary: dark ? #161B22 : #FFFFFF;
+    // Used up to the limit, and close to it.
+    out property <color> good: dark ? #6CC394 : #2B7A54;
+    out property <color> warning: dark ? #E0A03A : #945607;
     out property <color> focus: dark ? #F6F1E7 : #1F2630;
     out property <color> kite-ink: dark ? #FF9B7C : #9C3417;
     out property <color> kite-face: #B63E1C;
@@ -345,6 +348,55 @@ component Note inherits Text {
     font-size: 13px * Theme.text-scale;
     wrap: word-wrap;
     color: Theme.muted;
+}
+
+/// How much of the phone's data is used. With a limit, a bar says how far it is.
+component DataUsed inherits VerticalLayout {
+    in property <string> amount;
+    in property <string> note;
+    /// 0 to 1; below 0 there is no limit.
+    in property <float> part: -1;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Note {
+            horizontal-stretch: 0;
+            text: "Data used";
+            wrap: no-wrap;
+            accessible-role: AccessibleRole.none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.amount;
+            accessible-label: "Data used: " + root.amount;
+            horizontal-alignment: right;
+            font-size: 13px * Theme.text-scale;
+            font-weight: 700;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+    if root.part >= 0: Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.text.with-alpha(0.12);
+        clip: true;
+        Rectangle {
+            x: 0px;
+            width: parent.width * min(root.part, 1);
+            height: parent.height;
+            border-radius: 3px;
+            background: root.part >= 1 ? Theme.primary : root.note != "" ? Theme.warning : Theme.good;
+        }
+    }
+    if root.note != "": Text {
+        text: root.note;
+        accessible-live-region: AccessibleLiveness.polite;
+        font-size: 13px * Theme.text-scale;
+        font-weight: 600;
+        color: Theme.warning;
+        wrap: word-wrap;
+    }
 }
 
 component Toggle inherits Rectangle {
@@ -844,6 +896,19 @@ export component AppWindow inherits Window {
     in property <bool> auto-connect;
     in property <bool> allow-phone-connect;
     in property <bool> encrypted-dns;
+    /// The daemon counts data; one from before that has none of the following.
+    in property <bool> counts-data;
+    in property <string> data-used;
+    in property <string> data-since;
+    /// Such as "3.2 GB of 5 GB", or only what is used.
+    in property <string> data-amount;
+    in property <float> data-part: -1;
+    in property <string> data-note;
+    in property <bool> data-limit-on;
+    in property <string> data-limit;
+    in property <bool> limit-reached;
+    in property <[string]> speed-limits;
+    in property <int> speed-limit;
     in property <bool> locked;
     in property <string> link-pill;
     in property <string> summary-name;
@@ -877,6 +942,11 @@ export component AppWindow inherits Window {
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
     callback set-encrypted-dns(bool);
+    callback reset-data();
+    callback toggle-data-limit(bool);
+    /// Sets the typed limit, or says why not.
+    callback set-data-limit(string) -> string;
+    callback set-speed-limit(int);
     callback remove-phone(string);
     callback set-dark(bool);
     callback pair-start();
@@ -910,6 +980,12 @@ export component AppWindow inherits Window {
     property <bool> settings-closed;
     /// "Error details" was opened from the first page, so Back goes there.
     property <bool> details-from-home;
+    /// The limit as it is being typed. It is set after a pause, so that 5 is not set on the way to 50.
+    property <string> limit-text;
+    property <bool> limit-typed: false;
+    property <string> limit-error;
+    /// "Change limit" opened Settings, for its field.
+    property <bool> to-limit;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
@@ -925,9 +1001,17 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
-    changed settings-page => { self.removing = ""; }
+    changed settings-page => { self.removing = ""; self.limit-error = ""; }
+    changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
+    }
+
+    function take-limit() {
+        if root.limit-typed {
+            root.limit-typed = false;
+            root.limit-error = root.set-data-limit(root.limit-text);
+        }
     }
 
     function primary-action() {
@@ -957,6 +1041,12 @@ export component AppWindow inherits Window {
         interval: 1500ms;
         running: root.copied || root.command-copied;
         triggered => { root.copied = false; root.command-copied = false; }
+    }
+
+    limit-timer := Timer {
+        interval: 1500ms;
+        running: root.limit-typed;
+        triggered => { root.take-limit(); }
     }
 
     content := Flickable {
@@ -1200,6 +1290,12 @@ export component AppWindow inherits Window {
                     Stat { text: root.uptime; label: "Connected for " + root.uptime; }
                 }
             }
+            if !root.settings-page && root.counts-data && !root.pairing && root.blocker == ""
+                && (root.show-speed || root.limit-reached): DataUsed {
+                amount: root.data-amount;
+                part: root.data-part;
+                note: root.data-note;
+            }
             if !root.settings-page: Rectangle { vertical-stretch: 1; }
             // Before the Cancel row, so the keyboard reaches Done first.
             if !root.settings-page && root.pair-phone-fingerprint != "": PairDone {
@@ -1210,7 +1306,32 @@ export component AppWindow inherits Window {
                 clicked => { root.pair-confirm(); }
                 revealed(y, h) => { root.reveal(y, h); }
             }
-            if !root.settings-page && root.blocker == "": HorizontalLayout {
+            if !root.settings-page && root.blocker == "" && root.limit-reached && !root.pairing: HorizontalLayout {
+                spacing: 8px;
+                Btn {
+                    min-height: 48px;
+                    horizontal-stretch: 1;
+                    accent: true;
+                    text: "Change limit";
+                    description: "Opens the data limit in Settings";
+                    clicked => {
+                        content.content-y = 0px;
+                        root.to-limit = true;
+                        root.settings-page = true;
+                    }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+                Btn {
+                    min-height: 48px;
+                    horizontal-stretch: 1;
+                    primary: true;
+                    text: "Reset counter";
+                    description: root.headline + ". " + root.detail;
+                    clicked => { root.reset-data(); }
+                    revealed(y, h) => { root.reveal(y, h); }
+                }
+            }
+            if !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing): HorizontalLayout {
                 spacing: 8px;
                 Btn {
                     min-height: 48px;
@@ -1244,8 +1365,9 @@ export component AppWindow inherits Window {
                     accessible-description: root.show-details && !root.details-from-home ? "Back to settings"
                         : "Back to the connection page";
                     quiet: true;
-                    init => { self.take-focus(); }
+                    init => { if !root.to-limit { self.take-focus(); } }
                     clicked => {
+                        root.take-limit();
                         content.content-y = 0px;
                         if root.show-details && !root.details-from-home {
                             root.show-details = false;
@@ -1379,6 +1501,131 @@ export component AppWindow inherits Window {
                         enabled: root.mode == 0;
                         toggled(on) => { root.set-encrypted-dns(on); }
                         revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    if root.counts-data: VerticalLayout {
+                        spacing: 5px;
+                        Heading { text: "Data"; }
+                        Rectangle {
+                            border-radius: 8px;
+                            background: Theme.surface;
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Note { text: "Used since " + root.data-since; }
+                                    Text {
+                                        text: root.data-used;
+                                        color: Theme.text;
+                                        font-size: 19px * Theme.text-scale;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    Btn {
+                                        text: "Reset counter";
+                                        description: "Starts counting again from zero";
+                                        clicked => { root.reset-data(); root.limit-error = ""; }
+                                        revealed(y, h) => { root.reveal(y, h); }
+                                    }
+                                }
+                            }
+                        }
+                        Toggle {
+                            text: "Data limit";
+                            subtitle: "Disconnect when this much is used";
+                            checked: root.data-limit-on;
+                            toggled(on) => { root.toggle-data-limit(on); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        if root.data-limit-on: Rectangle {
+                            height: 40px;
+                            border-radius: 8px;
+                            border-width: limit.has-focus ? 2px : 1px;
+                            border-color: limit.has-focus ? Theme.focus : (root.limit-error != "" ? Theme.primary : Theme.line);
+                            background: Theme.surface;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                limit := TextInput {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.data-limit;
+                                    font-size: 15px * Theme.text-scale;
+                                    color: Theme.text;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    accessible-label: "Data limit in GB";
+                                    accessible-description: root.limit-error;
+                                    init => {
+                                        if root.to-limit {
+                                            root.to-limit = false;
+                                            self.focus();
+                                            self.select-all();
+                                        }
+                                    }
+                                    changed has-focus => {
+                                        if self.has-focus {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        } else {
+                                            root.take-limit();
+                                        }
+                                    }
+                                    edited => {
+                                        root.limit-text = self.text;
+                                        root.limit-error = "";
+                                        root.limit-typed = true;
+                                        limit-timer.restart();
+                                    }
+                                    accepted => { root.take-limit(); }
+                                }
+                                Text {
+                                    horizontal-stretch: 0;
+                                    text: "GB";
+                                    font-size: 15px * Theme.text-scale;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                    accessible-role: AccessibleRole.none;
+                                }
+                            }
+                        }
+                        if root.data-limit-on && root.limit-error != "": Note {
+                            text: root.limit-error;
+                            accessible-live-region: AccessibleLiveness.polite;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: "Speed limit";
+                                    font-size: 14px * Theme.text-scale;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                }
+                                Note { text: "Makes the data last longer"; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                ComboBox {
+                                    min-height: 40px;
+                                    width: 116px * min(Theme.text-scale, 1.25);
+                                    model: root.speed-limits;
+                                    current-index: root.speed-limit;
+                                    selected => { root.set-speed-limit(self.current-index); }
+                                    accessible-label: "Speed limit";
+                                    accessible-description: "Makes the data last longer";
+                                }
+                            }
+                        }
                     }
                     Toggle {
                         text: "Auto-connect on USB plug-in";

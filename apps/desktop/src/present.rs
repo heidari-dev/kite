@@ -2,7 +2,7 @@
 
 use crate::kite::Show;
 use crate::worker::{Discovery, Icon, View};
-use kite_ipc::{Device, Mode, State, Transport};
+use kite_ipc::{format_bytes, format_limit, DataUse, Device, Mode, State, Transport};
 
 /// Phones listed at most; the daemon's answer is bounded but a window is not a log.
 pub const MAX_PHONES: usize = 8;
@@ -210,7 +210,125 @@ pub fn explain(raw: &str) -> (String, String) {
     (plain.into(), raw.into())
 }
 
+/// Where the counter is, on the way to the limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Below,
+    /// Nine tenths are used.
+    Near,
+    Full,
+}
+
+pub fn level(d: &DataUse) -> Level {
+    match d.limit {
+        Some(_) if d.full() => Level::Full,
+        Some(limit) if d.used >= limit / 10 * 9 => Level::Near,
+        _ => Level::Below,
+    }
+}
+
+/// What is used, with the limit if there is one: `3.2 GB of 5 GB`.
+pub fn amount(d: &DataUse) -> String {
+    let used = format_bytes(d.used);
+    d.limit.map_or_else(
+        || used.clone(),
+        |limit| format!("{used} of {}", format_limit(limit)),
+    )
+}
+
+/// The warning under the bar, near the limit.
+pub fn near_note(d: &DataUse) -> String {
+    match d.limit {
+        Some(limit) if level(d) == Level::Near => {
+            format!(
+                "Almost at your limit. {} left.",
+                format_bytes(limit - d.used)
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// What to tell the user outside the window when the counter has come from `old` to `new`. Nothing when
+/// the app has only just started, or when the counter did not cross anything.
+pub fn data_notice(old: Option<&DataUse>, new: Option<&DataUse>) -> Option<String> {
+    let (old, new) = (old?, new?);
+    let limit = new.limit?;
+    if level(new) <= level(old) {
+        return None;
+    }
+    Some(match level(new) {
+        Level::Full => format!(
+            "Data limit reached. Kite disconnected at {}.",
+            format_limit(limit)
+        ),
+        _ => format!(
+            "Almost at your data limit: {} left of {}.",
+            format_bytes(limit - new.used),
+            format_limit(limit)
+        ),
+    })
+}
+
+/// The limit that turning the switch on sets: 5 GB, or the next step of 5 that leaves a gigabyte.
+pub fn first_limit(used: u64) -> u64 {
+    const GB: u64 = 1_000_000_000;
+    ((used.saturating_add(GB)) / (5 * GB) + 1) * 5 * GB
+}
+
+/// The limit someone typed. One that is used up already would only end the connection.
+pub fn typed_limit(text: &str, used: u64) -> Result<u64, String> {
+    let bytes = kite_ipc::bytes_from_gb(text).ok_or("Type a number of GB, such as 5 or 0.5.")?;
+    if bytes <= used {
+        return Err(format!(
+            "{} is used already. Type more than that, or reset the counter.",
+            format_bytes(used)
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The choices in Settings, in Mbps; the first is no limit.
+pub const SPEEDS: [u32; 5] = [1, 2, 5, 10, 20];
+
+/// The rows for them, and which one is set. A speed set with the command gets a row of its own.
+pub fn speed_rows(mbps: Option<u32>) -> (Vec<String>, usize) {
+    let mut speeds = SPEEDS.to_vec();
+    let at = mbps.map_or(0, |m| {
+        1 + speeds.iter().position(|s| *s == m).unwrap_or_else(|| {
+            speeds.push(m);
+            speeds.len() - 1
+        })
+    });
+    let rows = std::iter::once("No limit".into())
+        .chain(speeds.iter().map(|m| format!("{m} Mbps")))
+        .collect();
+    (rows, at)
+}
+
+/// The page once the data limit has ended the connection.
+fn limit_card(v: &View, data: &DataUse) -> Card {
+    let at = data.limit.map_or_else(String::new, format_limit);
+    let blocks = v.status.as_ref().is_some_and(|s| s.kill_switch);
+    Card {
+        icon: v.icon(),
+        headline: "Data limit reached",
+        detail: if blocks {
+            format!("Kite disconnected at {at}. The kill switch keeps the Internet blocked.")
+        } else {
+            format!("Kite disconnected at {at}, so the phone's data is not used any more.")
+        },
+        details: String::new(),
+        action: Action::Connect,
+        label: "Connect",
+        enabled: false,
+    }
+}
+
 pub fn card(v: &View, mode: Mode, link: Link) -> Card {
+    if let Some(data) = v.limit_reached() {
+        return limit_card(v, data);
+    }
     let busy = |headline, detail: &str| Card {
         icon: v.icon(),
         headline,
@@ -359,6 +477,7 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
         ),
         Some(State::Connecting) => "Connecting".into(),
         Some(State::Reconnecting) => "Reconnecting".into(),
+        _ if v.limit_reached().is_some() => "Data limit reached".into(),
         _ if v.failure().is_some() => "Not connected".into(),
         _ => match link {
             Link::UsbMissing => "USB phone not found".into(),
@@ -409,6 +528,97 @@ mod tests {
             paired: 1,
             ..View::default()
         }
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    fn data(used: u64, limit: Option<u64>) -> DataUse {
+        DataUse {
+            used,
+            since: 0,
+            limit,
+            mbps: None,
+        }
+    }
+
+    #[test]
+    fn the_data_limit_warns_and_then_takes_over_the_page() {
+        let d = data(32 * GB / 10, Some(5 * GB));
+        assert_eq!(
+            (amount(&d).as_str(), near_note(&d).as_str()),
+            ("3.2 GB of 5 GB", "")
+        );
+        assert_eq!(amount(&data(32 * GB / 10, None)), "3.2 GB");
+        let d = data(45 * GB / 10, Some(5 * GB));
+        assert_eq!(near_note(&d), "Almost at your limit. 500 MB left.");
+        // Whatever error the daemon reports, the limit is not a failure.
+        let mut v = view(Some(State::Idle), Some("the data limit is reached"));
+        v.status.as_mut().unwrap().data = Some(d);
+        assert!(v.failure().is_some());
+        v.status.as_mut().unwrap().data = Some(data(5 * GB, Some(5 * GB)));
+        assert_eq!(v.failure(), None);
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!(c.headline, "Data limit reached");
+        assert!(c.detail.contains("at 5 GB, so"));
+        assert_eq!(tray_line(&v, USB, None), "Data limit reached");
+        v.status.as_mut().unwrap().kill_switch = true;
+        assert!(card(&v, Mode::Tun, USB)
+            .detail
+            .contains("keeps the Internet blocked"));
+        // The last bytes of a tunnel that is closing.
+        v.status.as_mut().unwrap().state = State::Connected;
+        assert_eq!(card(&v, Mode::Tun, USB).headline, "Connected");
+    }
+
+    #[test]
+    fn a_notice_comes_once_for_each_step_to_the_limit() {
+        let at = |used| data(used * GB / 10, Some(5 * GB));
+        let near = "Almost at your data limit: 500 MB left of 5 GB.";
+        assert_eq!(data_notice(None, Some(&at(45))), None);
+        assert_eq!(
+            data_notice(Some(&at(44)), Some(&at(45))).as_deref(),
+            Some(near)
+        );
+        assert_eq!(data_notice(Some(&at(45)), Some(&at(46))), None);
+        let full = "Data limit reached. Kite disconnected at 5 GB.";
+        assert_eq!(
+            data_notice(Some(&at(46)), Some(&at(50))).as_deref(),
+            Some(full)
+        );
+        assert_eq!(data_notice(Some(&at(50)), Some(&at(50))), None);
+        assert_eq!(data_notice(Some(&at(50)), Some(&at(0))), None);
+        assert_eq!(
+            data_notice(Some(&data(GB, None)), Some(&data(2 * GB, None))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_limit_leaves_something_to_use() {
+        for (used, limit) in [(0, 5), (32, 5), (39, 5), (41, 10), (100, 15), (1180, 120)] {
+            assert_eq!(first_limit(used * GB / 10), limit * GB, "{used}");
+        }
+        assert_eq!(typed_limit(" 7.5 ", GB), Ok(7_500_000_000));
+        assert!(typed_limit("1", GB)
+            .unwrap_err()
+            .starts_with("1 GB is used already"));
+        for text in ["", "0", "-3", "abc", "1e9"] {
+            assert!(
+                typed_limit(text, 0)
+                    .unwrap_err()
+                    .starts_with("Type a number"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_speed_from_the_command_gets_its_own_row() {
+        assert_eq!(speed_rows(None).1, 0);
+        let (rows, at) = speed_rows(Some(5));
+        assert_eq!((rows.len(), rows[at].as_str()), (6, "5 Mbps"));
+        let (rows, at) = speed_rows(Some(8));
+        assert_eq!((rows.len(), rows[at].as_str()), (7, "8 Mbps"));
     }
 
     #[test]
