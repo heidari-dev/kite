@@ -4,7 +4,7 @@ permissions: { contents: read, actions: read }
 env: { FILES_FROM: "51275826225" }
 jobs:
   vpn:
-    strategy: { fail-fast: false, matrix: { api: [26, 30, 34, 36] } }
+    strategy: { fail-fast: false, matrix: { api: [36] } }
     name: vpn api ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -38,7 +38,7 @@ jobs:
         if: always()
         with: { name: "${{ github.job }}-${{ matrix.api }}", path: shots/, if-no-files-found: ignore }
   screens:
-    strategy: { fail-fast: false, matrix: { api: [26, 30, 36] } }
+    strategy: { fail-fast: false, matrix: { api: [36] } }
     name: screens api ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 45

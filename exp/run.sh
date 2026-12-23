@@ -1,3 +1,9 @@
+# A fresh emulator is busy for a while; its own apps then "are not responding" over Kite.
+adb shell settings put global hide_error_dialogs 1
+for i in $(seq 30); do
+  l=$(adb shell cat /proc/loadavg | cut -d. -f1); [ "${l:-9}" -lt 3 ] && break; sleep 5
+done
+echo "emulator load $l after $((i * 5)) s"
 mkdir -p shots
 if [ "$1" = vpn ]; then
   sudo env "PATH=$PATH" "HOME=$HOME" timeout 1500 python3 -u exp/full-check.py kite.apk exp/vpn/vpn.apk shots
