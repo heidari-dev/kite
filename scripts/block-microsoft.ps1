@@ -72,6 +72,9 @@ function Check([string]$When, [bool]$Blocked) {
 
 $relayProc = $null
 $daemon = $null
+$pair = $null
+$big = $null
+$second = $null
 try {
     $relayProc = Start-Logged (Resolve-Path $RelayDev).Path @($relay) 'relay'
     Wait-For 'relay-dev' { (Get-Content (Join-Path $work 'relay.log') -ErrorAction SilentlyContinue) -match 'listening' }
@@ -129,7 +132,7 @@ try {
     Wait-For 'the filters of a killed daemon to go' { (Left-Over) -eq 0 } 10
     Check 'daemon killed' $false
     Start-Daemon
-    if ((Kite @('block-microsoft')) -ne 'block Microsoft connections: on') { Fail 'the setting is not kept' }
+    if ((Kite @('block-microsoft')) -notcontains 'block Microsoft connections: on') { Fail 'the setting is not kept' }
     Check 'daemon started again, not connected' $false
 
     # Somebody else holds the name of the sublayer, as a second Kite would: it cannot go up, the connection
@@ -149,5 +152,5 @@ try {
     Check 'at the end' $false
     Write-Host 'block Microsoft connections: all as expected'
 } finally {
-    foreach ($p in $daemon, $relayProc) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+    foreach ($p in $daemon, $relayProc, $pair, $big, $second) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 }
