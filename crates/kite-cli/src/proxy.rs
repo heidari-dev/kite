@@ -51,6 +51,8 @@ type OpenRequest = oneshot::Sender<yamux::Stream>;
 pub struct Dns {
     on: watch::Sender<bool>,
     error: Mutex<Option<String>>,
+    /// "Block Microsoft connections" is up: the names of its list do not exist, encrypted or not.
+    refuses: AtomicBool,
 }
 
 impl Default for Dns {
@@ -58,11 +60,26 @@ impl Default for Dns {
         Self {
             on: watch::channel(false).0,
             error: Mutex::default(),
+            refuses: AtomicBool::new(false),
         }
     }
 }
 
 impl Dns {
+    pub fn refuse_microsoft(&self, on: bool) {
+        self.refuses.store(on, Ordering::Relaxed);
+    }
+
+    pub fn refuses(&self) -> bool {
+        self.refuses.load(Ordering::Relaxed)
+    }
+
+    /// The answer to a lookup that does not go on.
+    fn refusal(&self, message: &[u8]) -> Option<Vec<u8>> {
+        self.refuses()
+            .then(|| dot::no_such_name(message, crate::microsoft::refused))?
+    }
+
     pub fn set(&self, on: bool) {
         self.on.send_replace(on);
         self.say(None);
@@ -418,6 +435,14 @@ where
     request.extend_from_slice(&to.port().to_be_bytes());
     s.write_all(&request).await?;
     s.flush().await?;
+    connected(s).await
+}
+
+/// Reads the answers to a SOCKS5 greeting and request sent in one piece.
+async fn connected<S>(s: &mut S) -> io::Result<()>
+where
+    S: AsyncRead + Unpin,
+{
     let mut reply = [0; 6];
     s.read_exact(&mut reply).await?;
     let address = match (reply[3], reply[5]) {
@@ -448,15 +473,35 @@ fn asks_dns(first: &[u8]) -> Option<bool> {
     }
 }
 
-/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
-async fn lookups<L>(mut local: L, ask: mpsc::Sender<Question>) -> io::Result<()>
+/// The answer to tun2proxy's greeting, then to its request: connected.
+const CONNECTED: [u8; 12] = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+
+/// Answers the refused questions of a plain lookup. Returns the first that may go on, with its length,
+/// and whatever comes after it goes on unseen: tun2proxy asks one question per flow.
+async fn screen<L>(local: &mut L, dns: &Dns) -> io::Result<Vec<u8>>
 where
     L: AsyncRead + AsyncWrite + Unpin,
 {
-    // The greeting's answer, then the request's: connected.
-    local
-        .write_all(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await?;
+    local.write_all(&CONNECTED).await?;
+    loop {
+        let len = local.read_u16().await?;
+        let mut framed = vec![0; 2 + usize::from(len)];
+        framed[..2].copy_from_slice(&len.to_be_bytes());
+        local.read_exact(&mut framed[2..]).await?;
+        let Some(no) = dns.refusal(&framed[2..]) else {
+            return Ok(framed);
+        };
+        local.write_all(&(no.len() as u16).to_be_bytes()).await?;
+        local.write_all(&no).await?;
+    }
+}
+
+/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
+async fn lookups<L>(mut local: L, dns: &Dns, ask: mpsc::Sender<Question>) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    local.write_all(&CONNECTED).await?;
     let (mut r, mut w) = tokio::io::split(local);
     let (answer, mut answers) = mpsc::channel::<Vec<u8>>(16);
     let asked = async move {
@@ -471,6 +516,12 @@ where
             let Ok(Ok(message)) = tokio::time::timeout(QUESTION_TIMEOUT, read).await else {
                 return;
             };
+            if let Some(no) = dns.refusal(&message) {
+                if answer.send(no).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             // Not DNS: it must not go out as it is, and no resolver can answer it.
             let Some(question) = Question::new(message, answer.clone()) else {
                 return;
@@ -519,17 +570,27 @@ async fn pipe<L>(
     };
     // Set for a plain lookup, which ends when encrypted DNS is turned on.
     let mut plain = None;
+    // Its question, if that had to be looked at first.
+    let mut question = None;
     if let Some((dns, ask)) = dns {
         match asks_dns(&first[..n]) {
             Some(false) => {}
             Some(true) if dns.on() => {
                 tokio::select! {
                     () = gone => {}
-                    _ = lookups(local, ask) => {}
+                    _ = lookups(local, &dns, ask) => {}
                 }
                 return;
             }
-            Some(true) => plain = Some(dns),
+            Some(true) => {
+                if dns.refuses() {
+                    match tokio::time::timeout(QUESTION_TIMEOUT, screen(&mut local, &dns)).await {
+                        Ok(Ok(first)) => question = Some(first),
+                        _ => return,
+                    }
+                }
+                plain = Some(dns);
+            }
             // What cannot be told apart from a lookup does not go on.
             None if dns.on() => return,
             None => {}
@@ -548,6 +609,12 @@ async fn pipe<L>(
     let ended = stream.ended.clone();
     let copy = async {
         stream.write_all(&first[..n]).await?;
+        if let Some(question) = &question {
+            // The program has this answer already.
+            stream.flush().await?;
+            connected(&mut stream).await?;
+            stream.write_all(question).await?;
+        }
         stream.flush().await?;
         tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF).await
     };
@@ -874,6 +941,61 @@ pub(crate) mod tests {
         assert!(open.await.is_err());
         let to: Vec<_> = noted.lock().unwrap().iter().map(|(to, _)| *to).collect();
         assert_eq!(to[..2], [web, plain]);
+    }
+
+    /// A name that "block Microsoft connections" refuses never leaves the computer, and every other lookup
+    /// goes on as it was asked.
+    #[tokio::test]
+    async fn refused_names_do_not_exist_and_others_go_on() {
+        // V10.events.data.microsoft.com, type A.
+        let mut refused = b"\0\x2f\x12\x34\x01\0\0\x01\0\0\0\0\0\0".to_vec();
+        for label in ["V10", "events", "data", "microsoft", "com"] {
+            refused.push(label.len() as u8);
+            refused.extend_from_slice(label.as_bytes());
+        }
+        refused.extend_from_slice(b"\0\0\x01\0\x01");
+        assert_eq!(refused.len(), 2 + 0x2f);
+        let mut answer = refused.clone();
+        answer[4..6].copy_from_slice(&[0x81, 0x83]);
+
+        let (tunnel, phone) = duplex(64 * 1024);
+        let noted = noting_phone(phone);
+        let (p, flows) = flow_proxy(tunnel);
+        let server = "192.0.2.9:53".parse().unwrap();
+        let sent = |i: usize| noted.lock().unwrap().get(i).map(|(_, sent)| sent.clone());
+
+        p.dns.refuse_microsoft(true);
+        let mut s = open_flow(&flows, server).await;
+        for _ in 0..2 {
+            s.write_all(&refused).await.unwrap();
+            let mut got = vec![0; answer.len()];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, answer);
+        }
+        assert_eq!(sent(0), None);
+        // The next question of the same flow is not refused.
+        s.write_all(LOOKUP).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        assert_eq!(sent(0).unwrap()[..LOOKUP.len()], *LOOKUP);
+
+        p.dns.set(true);
+        let mut s = open_flow(&flows, server).await;
+        s.write_all(&refused).await.unwrap();
+        let mut got = vec![0; answer.len()];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, answer);
+        assert_eq!(sent(1), None);
+        p.dns.set(false);
+
+        // Off: it goes to the phone like any other.
+        p.dns.refuse_microsoft(false);
+        let mut s = open_flow(&flows, server).await;
+        s.write_all(&refused).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        // All that this phone takes.
+        assert_eq!(sent(1).unwrap(), refused[..48]);
     }
 
     /// With encrypted DNS on, a flow that does not say where it goes, or that is not DNS on port 53,

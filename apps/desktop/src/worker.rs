@@ -1009,6 +1009,8 @@ mod tests {
             allow_phone_connect: true,
             encrypted_dns: false,
             dns_error: None,
+            block_microsoft: None,
+            block_microsoft_error: None,
             listen: None,
             data: None,
         }
@@ -1556,6 +1558,8 @@ mod recovery_tests {
                 allow_phone_connect: true,
                 encrypted_dns: false,
                 dns_error: None,
+                block_microsoft: None,
+                block_microsoft_error: None,
                 listen: None,
                 data: None,
             }),

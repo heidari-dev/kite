@@ -217,6 +217,7 @@ fn log(req: &Request) {
         Request::Disconnect {} => "disconnect".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
+        Request::SetBlockMicrosoft { on } => format!("block_microsoft {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::ResetData {} => "reset_data".into(),
         Request::SetDataLimit { bytes } => format!("data_limit {bytes:?}"),
@@ -392,6 +393,32 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            Request::SetBlockMicrosoft { on } => {
+                let inner = self.inner();
+                if on && !cfg!(windows) {
+                    return Response::err("Microsoft connections can only be blocked on Windows");
+                }
+                let apply = |on| {
+                    let session = inner.session.as_ref();
+                    session.map_or(Ok(()), |a| a.shared.microsoft.set(on))
+                };
+                // Whichever step fails, the store and the filters end up saying the same.
+                let done = if on {
+                    apply(true)
+                        .and_then(|()| self.store.set_block_microsoft(true))
+                        .inspect_err(|_| {
+                            let _ = apply(self.store.block_microsoft());
+                        })
+                } else {
+                    self.store
+                        .set_block_microsoft(false)
+                        .and_then(|()| apply(false))
+                };
+                match done {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
             Request::SetAllowPhoneConnect { on } => {
                 let _inner = self.inner();
                 match self.store.set_allow_phone_connect(on) {
@@ -491,6 +518,8 @@ impl Daemon {
                 allow_phone_connect: self.store.allow_phone_connect(),
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
+                block_microsoft: self.block_microsoft(),
+                block_microsoft_error: None,
                 listen: None,
                 data,
             },
@@ -518,6 +547,8 @@ impl Daemon {
                     allow_phone_connect: self.store.allow_phone_connect(),
                     encrypted_dns: self.store.encrypted_dns(),
                     dns_error: a.shared.dns.error(),
+                    block_microsoft: self.block_microsoft(),
+                    block_microsoft_error: a.shared.microsoft.error(),
                     listen: (a.mode == Mode::Proxy).then_some(a.listen),
                     data,
                 }
@@ -527,6 +558,10 @@ impl Daemon {
             status: Some(status),
             ..Response::ok()
         }
+    }
+
+    fn block_microsoft(&self) -> Option<bool> {
+        cfg!(windows).then(|| self.store.block_microsoft())
     }
 
     fn stats(&self) -> Response {
@@ -635,6 +670,8 @@ impl Daemon {
         let tun = params.tun;
         let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
+        // Nothing is connected yet, so nothing to put up that could fail.
+        let _ = shared.microsoft.set(self.store.block_microsoft());
         let (stop, stopped) = oneshot::channel();
         let (store, theirs) = (self.store.clone(), shared.clone());
         let probe_slot = self.probe_slot.clone();
@@ -1389,6 +1426,31 @@ mod tests {
             false,
         );
         assert!(!refused.ok);
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn blocking_microsoft_is_off_at_first_and_only_on_windows() {
+        let running = start("microsoft").await;
+        let shown = async || {
+            let status = ask(&running.socket, r#"{"cmd":"status"}"#).await.status;
+            status.unwrap().block_microsoft
+        };
+        assert_eq!(shown().await, cfg!(windows).then_some(false));
+        let on = ask(
+            &running.socket,
+            r#"{"cmd":"set_block_microsoft","on":true}"#,
+        )
+        .await;
+        assert_eq!(on.ok, cfg!(windows));
+        assert_eq!(shown().await, cfg!(windows).then_some(true));
+        let off = ask(
+            &running.socket,
+            r#"{"cmd":"set_block_microsoft","on":false}"#,
+        )
+        .await;
+        assert!(off.ok);
+        assert_eq!(shown().await, cfg!(windows).then_some(false));
         running.end().await;
     }
 

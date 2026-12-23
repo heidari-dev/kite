@@ -187,6 +187,21 @@ pub async fn encrypted_dns(socket: &Path, on: Option<bool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Sets "block Microsoft connections" if `on` is given, and says how it stands.
+pub async fn block_microsoft(socket: &Path, on: Option<bool>) -> io::Result<()> {
+    if let Some(on) = on {
+        call(socket, &Request::SetBlockMicrosoft { on }).await?;
+    }
+    let on = state(socket).await?.block_microsoft.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the running service cannot block Microsoft connections: it is not on Windows, or older than this command",
+        )
+    })?;
+    println!("block Microsoft connections: {}", on_off(on));
+    Ok(())
+}
+
 /// Sends the change, if there is one, and says how the counter and the limits stand.
 pub async fn data(socket: &Path, change: Option<Request>) -> io::Result<()> {
     if let Some(change) = change {
@@ -242,6 +257,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     let s = state(socket).await?;
     println!("auto-connect: {}", on_off(s.auto_connect));
     println!("encrypted DNS: {}", on_off(s.encrypted_dns));
+    if let Some(on) = s.block_microsoft {
+        println!("block Microsoft connections: {}", on_off(on));
+    }
     if let Some(data) = &s.data {
         let limit = data
             .limit
@@ -277,6 +295,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     println!("uptime: {}s", stats.uptime_secs);
     if let Some(error) = s.dns_error {
         println!("encrypted DNS: no server answers, so names do not resolve: {error}");
+    }
+    if let Some(error) = s.block_microsoft_error {
+        println!("Microsoft connections are not blocked: {error}");
     }
     if let Some(error) = s.error {
         println!("last error: {error}");

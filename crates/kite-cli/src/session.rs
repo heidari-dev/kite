@@ -10,6 +10,7 @@
 //! again with backoff until it answers or the user disconnects. Nothing reaches the network
 //! meanwhile, because everything that enters the tunnel ends at a proxy with no tunnel behind it.
 
+use crate::microsoft::Microsoft;
 use crate::proxy::{Bytes, Dns, Flow, Source};
 use crate::store::Store;
 use crate::{dial, proxy, Transport, Tunnel};
@@ -61,6 +62,8 @@ pub struct Shared {
     pub bytes: Arc<Bytes>,
     /// Encrypted DNS, which may change while the session runs.
     pub dns: Arc<Dns>,
+    /// "Block Microsoft connections", which may change while the session runs.
+    pub microsoft: Microsoft,
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
@@ -87,10 +90,12 @@ pub struct Snapshot {
 
 impl Default for Shared {
     fn default() -> Self {
+        let dns = Arc::<Dns>::default();
         Self {
             active: Arc::new(AtomicUsize::new(0)),
             bytes: Arc::default(),
-            dns: Arc::default(),
+            microsoft: Microsoft::new(dns.clone()),
+            dns,
             live: Mutex::new(Live {
                 state: State::Connecting,
                 error: None,
@@ -386,6 +391,7 @@ impl Started {
             flows,
             kill_switch,
         } = self;
+        let _microsoft = shared.microsoft.connected();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(flows) = flows {
             return crate::tun::run(
