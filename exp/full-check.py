@@ -50,6 +50,23 @@ def inside(ns):
             os.setns(old.fileno(), os.CLONE_NEWNET)
 
 
+def past_hang(look=screen):
+    """The emulator's own System UI hangs now and then on Android 16. Answer "Wait", but never for Kite."""
+    nodes = look()
+    hung = [t for _, t, _ in nodes if t.endswith("isn't responding")]
+    if hung and not any("Kite" in t for t in hung):
+        note(f"emulator: {hung[0]}")
+        for _, t, (x, y) in nodes:
+            if t == "Wait":
+                adb("shell", "input", "tap", str(x), str(y))
+        time.sleep(3)
+        return look()
+    return nodes
+
+
+screen = past_hang
+
+
 def first_run():
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "pm", "clear", PKG)
