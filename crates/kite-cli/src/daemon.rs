@@ -1666,7 +1666,7 @@ mod tests {
         d.task.await.unwrap().unwrap();
         let stop = Arc::new(tokio::sync::Notify::new());
         // Windows may keep the first daemon's pipe for a moment, which refuses the second.
-        let task = timeout(Duration::from_secs(10), async {
+        let second = async {
             loop {
                 let opts = Options {
                     socket: d.socket.clone(),
@@ -1676,14 +1676,15 @@ mod tests {
                 let task = tokio::spawn(run(opts, stop.notified_owned()));
                 while !task.is_finished() {
                     if os::connect(&d.socket).await.is_ok() {
-                        return task;
+                        return Some(task);
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }
-        })
-        .await
-        .expect("the second daemon did not start");
+        };
+        let Ok(Some(task)) = timeout(Duration::from_secs(10), second).await else {
+            panic!("the second daemon did not start");
+        };
         let kept = status().await.data.unwrap();
         assert!(kept.full() && kept.used >= 3_000_000, "{kept:?}");
         assert!(!ask(&d.socket, &connect).await.ok);
