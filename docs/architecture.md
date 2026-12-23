@@ -138,6 +138,29 @@ stream that moved some bytes waits until its own are, so streams take turns, and
 worth at a time. Waiting happens where Kite reads and writes the streams, so the yamux and TCP windows
 slow the sender down and no queue grows. Without a limit this costs one atomic read per call.
 
+### Blocking Microsoft's connections
+
+Windows only, off by default (`kite block-microsoft on`). While a session is connected the daemon holds
+block filters at the ALE connect layers, IPv4 and IPv6, in a sublayer of their own
+(`kite-win::firewall::microsoft`). They match who connects: a service by its SID, a program by its file
+name, a packaged app by the package family in its token. Addresses would not do, since Windows Update,
+Microsoft's websites and those of its customers share servers. The WebView2 windows of a sandboxed app
+run under that app's package, and those of other makers' programs do not, so the shared
+`msedgewebview2.exe` needs no filter.
+
+One thing they cannot tell apart: the update service connects as whoever asked it to, a user or the
+system, and so does BITS, which programs of other makers use from the same `svchost.exe`. So while the
+filters are up, Kite also answers lookups in the tunnel for the names of updates and reports with "does not
+exist", in plain and in encrypted mode. The names come from the endpoint lists that Microsoft publishes.
+Lookups that do not go through Kite are not answered there: in proxy mode, with a second VPN's own DNS or
+with DNS over HTTPS set in Windows, only the filters count.
+
+The filters belong to a dynamic session of the filtering engine: Windows removes them when the daemon
+closes it or ends, however it ends. There are only blocks, so beside the kill switch, the DNS guard and
+another VPN's filters they can make a decision stricter and nothing else. They go up in one transaction,
+so a failure leaves none, the connection goes on without them, and `status` reports it. While the setting
+is off the engine is not opened and a lookup is passed on unread, as before.
+
 ## A second VPN on the computer
 
 Where the phone's VPN gives only a way out, a second VPN or proxy on the computer can run over Kite
