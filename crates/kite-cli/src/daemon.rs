@@ -1608,7 +1608,11 @@ mod tests {
             }
             all
         };
-        tokio::join!(send, take).1
+        timeout(Duration::from_secs(20), async {
+            tokio::join!(send, take).1
+        })
+        .await
+        .expect("the download hangs")
     }
 
     #[tokio::test]
@@ -1658,19 +1662,29 @@ mod tests {
         // Neither the user, nor the phone, nor a new daemon gets past it.
         let refused = ask(&d.socket, &connect).await;
         assert_eq!(refused.error.as_deref(), Some(crate::data::LIMIT_REACHED));
-        let (stop, stopped) = oneshot::channel::<()>();
         let _ = d.stop.send(());
         d.task.await.unwrap().unwrap();
-        let opts = Options {
-            socket: d.socket.clone(),
-            state: d.dir.join("state"),
+        let stop = Arc::new(tokio::sync::Notify::new());
+        // Windows may keep the first daemon's pipe for a moment, which refuses the second.
+        let second = async {
+            loop {
+                let opts = Options {
+                    socket: d.socket.clone(),
+                    state: d.dir.join("state"),
+                };
+                let stop = stop.clone();
+                let task = tokio::spawn(run(opts, stop.notified_owned()));
+                while !task.is_finished() {
+                    if os::connect(&d.socket).await.is_ok() {
+                        return Some(task);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
         };
-        let task = tokio::spawn(run(opts, async {
-            let _ = stopped.await;
-        }));
-        while os::connect(&d.socket).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let Ok(Some(task)) = timeout(Duration::from_secs(10), second).await else {
+            panic!("the second daemon did not start");
+        };
         let kept = status().await.data.unwrap();
         assert!(kept.full() && kept.used >= 3_000_000, "{kept:?}");
         assert!(!ask(&d.socket, &connect).await.ok);
@@ -1699,7 +1713,7 @@ mod tests {
         );
         becomes(State::Idle).await;
 
-        let _ = stop.send(());
+        stop.notify_one();
         task.await.unwrap().unwrap();
         std::fs::remove_dir_all(d.dir).unwrap();
     }
@@ -1717,15 +1731,15 @@ mod tests {
             r#"{{"cmd":"connect","transport":{{"type":"tcp","addr":"{addr}"}},"mode":"proxy","listen":"{proxy}"}}"#
         );
         assert!(ask(&d.socket, &connect).await.ok);
-        while ask(&d.socket, r#"{"cmd":"status"}"#)
+        let connected = async {
+            let status = r#"{"cmd":"status"}"#;
+            while ask(&d.socket, status).await.status.unwrap().state != State::Connected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), connected)
             .await
-            .status
-            .unwrap()
-            .state
-            != State::Connected
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            .expect("the tunnel did not come up");
         assert!(
             ask(&d.socket, r#"{"cmd":"set_speed_limit","mbps":8}"#)
                 .await
