@@ -316,7 +316,7 @@ fn limit_card(v: &View, data: &DataUse) -> Card {
         detail: if blocks {
             format!("Kite disconnected at {at}. The kill switch keeps the Internet blocked.")
         } else {
-            format!("Kite disconnected at {at}, so the phone's data is not used any more.")
+            format!("Kite disconnected at {at} and uses no more of the phone's data.")
         },
         details: String::new(),
         action: Action::Connect,
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(v.failure(), None);
         let c = card(&v, Mode::Tun, USB);
         assert_eq!(c.headline, "Data limit reached");
-        assert!(c.detail.contains("at 5 GB, so"));
+        assert!(c.detail.contains("at 5 GB and"));
         assert_eq!(tray_line(&v, USB, None), "Data limit reached");
         v.status.as_mut().unwrap().kill_switch = true;
         assert!(card(&v, Mode::Tun, USB)
