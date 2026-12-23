@@ -9,6 +9,7 @@
 mod daemon;
 mod kite;
 mod launch;
+mod notify;
 mod present;
 mod settings;
 #[cfg(windows)]
@@ -55,6 +56,8 @@ struct State {
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
     encrypted_dns: Option<bool>,
+    data: Option<kite_ipc::DataUse>,
+    speed_limits: Rc<VecModel<SharedString>>,
     settings_sent: u64,
     kite: Kite,
     cloud_ms: f32,
@@ -309,6 +312,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
     let settings_path = Settings::path();
     let paired_phones = Rc::new(VecModel::default());
+    let speed_limits = Rc::new(VecModel::default());
     let phones = Rc::new(VecModel::default());
     let settings = settings_path
         .as_deref()
@@ -332,6 +336,8 @@ fn main() -> Result<(), slint::PlatformError> {
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
+        data: None,
+        speed_limits: speed_limits.clone(),
         settings_sent: 0,
         kite,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
@@ -360,6 +366,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.set_phones(ModelRc::from(phones));
     ui.set_paired_phones(ModelRc::from(paired_phones));
+    ui.set_speed_limits(ModelRc::from(speed_limits));
     if let Some(pick) = with_state(|s| s.settings.theme) {
         apply_theme(&ui, pick);
     }
@@ -396,6 +403,11 @@ fn main() -> Result<(), slint::PlatformError> {
                             s.auto_connect = None;
                             s.allow_phone_connect = None;
                             s.encrypted_dns = None;
+                            s.data = None;
+                        }
+                        if let Some(text) = present::data_notice(data_use(&s.view), data_use(&view))
+                        {
+                            notify::show(&text);
                         }
                         s.view = view;
                         show_kite(s, previous, stopping);
@@ -749,6 +761,45 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_reset_data(move || {
+        change_data(&c, Cmd::ResetData, |d| d.used = 0);
+        r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_toggle_data_limit(move |on| {
+        let used = with_state(|s| s.data.as_ref().or(data_use(&s.view)).map_or(0, |d| d.used));
+        let bytes = on.then(|| present::first_limit(used));
+        change_data(&c, Cmd::SetDataLimit { bytes }, |d| d.limit = bytes);
+        r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_data_limit(move |text| {
+        let used = with_state(|s| s.data.as_ref().or(data_use(&s.view)).map_or(0, |d| d.used));
+        match present::typed_limit(&text, used) {
+            Ok(bytes) => {
+                let bytes = Some(bytes);
+                change_data(&c, Cmd::SetDataLimit { bytes }, |d| d.limit = bytes);
+                r();
+                SharedString::default()
+            }
+            Err(why) => why.into(),
+        }
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_speed_limit(move |i| {
+        let mbps = usize::try_from(i)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| present::SPEEDS.get(i))
+            .copied();
+        // The row past the fixed ones is what is set already.
+        if i > present::SPEEDS.len() as i32 {
+            return;
+        }
+        change_data(&c, Cmd::SetSpeedLimit { mbps }, |d| d.mbps = mbps);
+        r();
+    });
     let handle = ui.as_weak();
     ui.on_set_dark(move |dark| {
         let pick = if dark {
@@ -966,6 +1017,24 @@ fn connect_after_pairing(s: &mut State) {
     }
 }
 
+fn data_use(view: &View) -> Option<&kite_ipc::DataUse> {
+    view.status.as_ref()?.data.as_ref()
+}
+
+/// Sends a change to the counter or its limits, and shows it until the daemon has answered.
+fn change_data(cmds: &UnboundedSender<Cmd>, cmd: Cmd, change: impl FnOnce(&mut kite_ipc::DataUse)) {
+    with_state(|s| {
+        let Some(mut data) = s.data.or(data_use(&s.view).copied()) else {
+            return;
+        };
+        if cmds.send(cmd).is_ok() {
+            change(&mut data);
+            s.data = Some(data);
+            s.settings_sent = s.settings_sent.wrapping_add(1);
+        }
+    });
+}
+
 /// The window and tray share one in-flight request.
 fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
@@ -1058,10 +1127,12 @@ fn render(ui: &AppWindow, tray: &Tray) {
             None if s.settings.wifi => "WiFi",
             None => "USB",
         };
+        let limit_reached = v.limit_reached().is_some();
         let link_status = match card.icon {
             Icon::Connected => "Connected",
             Icon::Connecting => "Connecting",
             _ if v.state() == Some(Tunnel::Reconnecting) => "Reconnecting",
+            _ if limit_reached => "Data limit",
             _ if current_link.ready() => "Ready",
             _ => "Waiting",
         };
@@ -1169,6 +1240,27 @@ fn render(ui: &AppWindow, tray: &Tray) {
             s.encrypted_dns
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.encrypted_dns)),
         );
+        let data = s.data.as_ref().or(data_use(v));
+        ui.set_counts_data(data.is_some());
+        ui.set_limit_reached(limit_reached);
+        if let Some(d) = data {
+            ui.set_data_used(kite_ipc::format_bytes(d.used).into());
+            ui.set_data_since(present::since(d.since, &jiff::tz::TimeZone::system()).into());
+            ui.set_data_amount(present::amount(d).into());
+            ui.set_data_part(
+                d.limit
+                    .map_or(-1.0, |limit| (d.used as f64 / limit as f64).min(1.0) as f32),
+            );
+            ui.set_data_note(present::near_note(d).into());
+            ui.set_data_limit_on(d.limit.is_some());
+            // The number alone: the field has the unit beside it.
+            ui.set_data_limit(d.limit.map_or_else(SharedString::default, |l| {
+                kite_ipc::format_limit(l).trim_end_matches(" GB").into()
+            }));
+            let (rows, at) = present::speed_rows(d.mbps);
+            sync(&s.speed_limits, rows.into_iter().map(Into::into).collect());
+            ui.set_speed_limit(i32::try_from(at).unwrap_or(0));
+        }
         ui.set_settings_note(
             v.setting_refused
                 .as_deref()
