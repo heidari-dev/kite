@@ -10,6 +10,15 @@
 //! - [`firewall`]: the Windows Filtering Platform filters of the kill switch.
 //! - [`usb`]: direct WinUSB access to a phone's ADB child interface under a vendor composite driver.
 
+/// The log is a file under the service. When its disk is full, a line is lost, not the connection: std's own
+/// `eprintln!` panics then, and a release build ends at a panic.
+macro_rules! eprintln {
+    ($($line:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
+
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;

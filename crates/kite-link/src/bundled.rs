@@ -7,6 +7,7 @@
 //! this as SYSTEM, so nothing is ever started from `PATH`, the current directory or a user folder.
 //! The installer checks the signature of the files, see `scripts/fetch-adb.ps1`.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,7 +82,11 @@ pub async fn start() -> bool {
     .await
     .is_ok();
     if up {
-        eprintln!("kite: started the adb server that comes with Kite");
+        // Not `eprintln!`: on a full disk that panics, and the log is a file.
+        let _ = writeln!(
+            io::stderr(),
+            "kite: started the adb server that comes with Kite"
+        );
     }
     up
 }
