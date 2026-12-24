@@ -1034,11 +1034,6 @@ export component AppWindow inherits Window {
     /// The connected or failed page has more to say in "Error details".
     in property <bool> more-details;
 
-    /// A list has the focus and would take the wheel for a new choice. It loses the focus instead when
-    /// `wheel-turned` changes, and the page scrolls.
-    in-out property <bool> wheel-changes;
-    in-out property <int> wheel-turned;
-
     property <bool> settings-page: false;
     in property <string> version;
     property <string> guides: "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md";
@@ -1058,6 +1053,10 @@ export component AppWindow inherits Window {
     property <string> limit-error;
     /// "Change limit" opened Settings, for its field.
     property <bool> to-limit;
+    /// A list has the focus and would take the wheel for a new choice. It loses the focus instead when
+    /// `wheel-turned` changes, and the page scrolls.
+    in-out property <bool> wheel-changes;
+    in-out property <int> wheel-turned;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
