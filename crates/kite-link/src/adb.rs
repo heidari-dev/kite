@@ -51,7 +51,28 @@ pub async fn open(serial: Option<&str>, key_path: &std::path::Path) -> io::Resul
                 r => r,
             }
         }
+        // adb does not see every phone that Windows gave its own driver.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && passed_over(serial).await => {
+            crate::usb::open(serial, key_path).await
+        }
         r => r.map(crate::Stream::Tcp),
+    }
+}
+
+/// Whether the running adb server does not list the phone although it offers USB debugging. Without adb it can
+/// be reached, or at least said what is missing.
+async fn passed_over(serial: Option<&str>) -> bool {
+    let listed = devices_with(|| crate::connect_local(SERVER)).await;
+    let (true, Ok(listed), Ok(native)) = (cfg!(windows), listed, crate::usb::devices().await)
+    else {
+        return false;
+    };
+    let mut native = native.iter().filter(|(_, state)| state != "no-adb");
+    match serial {
+        Some(serial) => {
+            !listed.iter().any(|(s, _)| s == serial) && native.any(|(s, _)| s == serial)
+        }
+        None => listed.is_empty() && native.next().is_some(),
     }
 }
 
@@ -87,16 +108,14 @@ pub async fn devices() -> io::Result<Vec<(String, String)>> {
 }
 
 /// Adds the phones on the bus that the adb server does not list: without USB debugging, or on Windows
-/// without a driver for it. One that has both and is not listed either has to be plugged in again.
+/// without a driver for it, or with one that adb passes over, see [`passed_over`].
 fn add_unreached(adb: &mut Vec<(String, String)>, native: Vec<(String, String)>, windows: bool) {
     for (serial, state) in native {
         if adb.iter().any(|(known, _)| *known == serial) {
             continue;
         }
-        if state != "device" {
+        if state != "device" || windows {
             adb.push((serial, state));
-        } else if windows {
-            adb.push((serial, "offline".into()));
         }
     }
 }
@@ -121,7 +140,7 @@ fn native_media_hints_do_not_override_the_adb_server() {
         let mut adb = vec![("phone".into(), "unauthorized".into())];
         add_unreached(&mut adb, native(), windows);
         if windows {
-            expected.push(("unlisted".into(), "offline".into()));
+            expected.push(("unlisted".into(), "device".into()));
         }
         assert_eq!(adb, expected);
     }
