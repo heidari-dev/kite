@@ -341,6 +341,10 @@ foreign_rule || fail "kite restore removed another program's rule"
 
 echo "== the first resolver is closed"
 start_kite
+# The packets of the direct checks above are not leaks.
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
 phone iptables -t raw -A PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
 for _ in 1 2 3; do
   pc dig +short +time=10 +tries=1 example.com A | grep -q . || fail "no other resolver was asked"
