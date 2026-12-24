@@ -463,8 +463,11 @@ disconnect, Windows may download everything it missed.
   block goes when you turn it off, disconnect, or restart Windows, and also when the service crashes.
 - Also stopped, because Windows does not tell them apart from its updates: downloads that a program hands
   to Windows' background transfer service (BITS) instead of doing them itself, signing in to a Microsoft
-  account in Windows' settings, and services of other makers that run in `svchost.exe` without a service SID
-  or were installed after Kite connected.
+  account in Windows' settings, Windows' services per user (clipboard sync, nearby sharing and the like),
+  and services in `svchost.exe` that have no service SID or were installed after Kite connected.
+- Where Windows runs several services in one process, with little memory or after a tweak that groups them,
+  some of the listed services can still get out. Kite leaves such a process alone, since name lookups may
+  be in it.
 - If Windows refuses the filters, Kite stays connected without them, and `kite status` says so.
 
 ## kite data

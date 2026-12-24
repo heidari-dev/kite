@@ -193,7 +193,8 @@ unsafe impl Send for Block {}
 pub fn block() -> io::Result<Block> {
     let engine = open_dynamic()
         .map_err(|e| io::Error::new(e.kind(), format!("opening the Windows firewall: {e}")))?;
-    let others = others()?;
+    let others = others()
+        .map_err(|e| io::Error::new(e.kind(), format!("reading Windows' services: {e}")))?;
     let mut filters = vec![
         vec![Who::user(&services_sddl(&others)?)?],
         vec![Who::program(HOST), Who::user(&host_sddl(&others))?],
@@ -241,8 +242,8 @@ impl Who {
 }
 
 /// Grants access to the services by their SIDs. One that is not installed has none. The others come first:
-/// with little memory Windows puts many services into one process, whose token has the SIDs of all of them,
-/// and name lookups must not go down with an update service.
+/// with little memory, or when told to, Windows puts many services into one process, whose token has the
+/// SIDs of all of them, and name lookups must not go down with an update service.
 fn services_sddl(others: &str) -> io::Result<String> {
     let mut sddl = format!("O:SYG:SYD:{others}");
     for name in SERVICES {
@@ -288,7 +289,7 @@ fn hosted() -> io::Result<Vec<String>> {
     let path = wide(r"SYSTEM\CurrentControlSet\Services");
     let mut key: HKEY = null_mut();
     // SAFETY: the path lives through the call and `key` is writable.
-    code(unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) })?;
+    check(unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) })?;
     let mut found = Vec::new();
     let mut index = 0;
     let result = loop {
@@ -311,7 +312,7 @@ fn hosted() -> io::Result<Vec<String>> {
         if error == ERROR_NO_MORE_ITEMS {
             break Ok(found);
         }
-        if let Err(e) = code(error) {
+        if let Err(e) = check(error) {
             break Err(e);
         }
         index += 1;
@@ -361,13 +362,6 @@ fn in_host(services: HKEY, name: &[u16]) -> bool {
     };
     let path = String::from_utf16_lossy(&path[..(size as usize / 2).min(path.len())]);
     error == NO_ERROR && path.to_lowercase().contains(HOST)
-}
-
-fn code(error: u32) -> io::Result<()> {
-    match error {
-        NO_ERROR => Ok(()),
-        error => Err(io::Error::from_raw_os_error(error as i32)),
-    }
 }
 
 /// Grants access to the packages' programs, sandboxed ones too, by the attribute Windows puts into

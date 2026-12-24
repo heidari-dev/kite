@@ -151,9 +151,10 @@ run under that app's package, and those of other makers' programs do not, so the
 The update services connect as whoever asked them to, a user or the system, and then the token that a
 filter sees has the SID of no service. So `svchost.exe` gets out only with the SID of a service that is not
 on the list; Kite reads which services there are when the filters go up. One thing this cannot tell apart:
-BITS connects the same way when a user's program hands it a download, so those downloads are refused too.
-With little memory Windows puts many services into one process, whose token has the SIDs of all of them.
-Such a process gets out when it acts for itself, because name lookups may be in it.
+BITS connects the same way when a user's program hands it a download, so those downloads are refused too,
+and so are Windows' services per user, which have no service SID.
+With little memory, or a setting that groups them, Windows puts many services into one process, whose
+token has the SIDs of all of them. Such a process gets out when it acts for itself, because name lookups may be in it.
 
 While the filters are up, Kite also answers lookups in the tunnel for the names of updates and reports with
 "does not exist", in plain and in encrypted mode, so that Windows gives up sooner. The names come from the
