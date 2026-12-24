@@ -95,9 +95,14 @@ impl Reads {
             self.header.extend_from_slice(&bytes[..n]);
             bytes = &bytes[n..];
             if let Ok(header) = self.header.as_slice().try_into() {
-                // A damaged one ends the session where the packets are read.
-                self.left = parse_header(header).map_or(0, |(_, _, _, len)| len);
-                self.header.clear();
+                match parse_header(header) {
+                    Ok((_, _, _, len)) => {
+                        self.left = len;
+                        self.header.clear();
+                    }
+                    // Looks for the next one byte by byte, as `read_first_message` does.
+                    Err(_) => drop(self.header.remove(0)),
+                }
             }
         }
     }
@@ -121,7 +126,30 @@ pub async fn read_message_with<R: AsyncRead + Unpin>(
 ) -> io::Result<Message> {
     let mut header = [0u8; HEADER_LEN];
     r.read_exact(&mut header).await?;
-    let (command, arg0, arg1, len) = parse_header(&header)?;
+    read_data(r, parse_header(&header)?, body).await
+}
+
+/// Reads one packet while connecting. A session that was cut off in a packet leaves the rest of its
+/// data in the phone's pipe, before the answers to this one: that is skipped, up to a whole packet.
+pub async fn read_first_message<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Message> {
+    let mut header = [0u8; HEADER_LEN];
+    r.read_exact(&mut header).await?;
+    for _ in 0..MAX_DATA {
+        // Each header has its first word again at the end, with every bit flipped.
+        if (0..4).all(|i| header[i] == !header[HEADER_LEN - 4 + i]) {
+            break;
+        }
+        header.copy_within(1.., 0);
+        r.read_exact(&mut header[HEADER_LEN - 1..]).await?;
+    }
+    read_data(r, parse_header(&header)?, None).await
+}
+
+async fn read_data<R: AsyncRead + Unpin>(
+    r: &mut R,
+    (command, arg0, arg1, len): (u32, u32, u32, usize),
+    body: Option<std::time::Duration>,
+) -> io::Result<Message> {
     let mut data = vec![0u8; len];
     match body {
         None => {
@@ -253,5 +281,8 @@ mod tests {
         let mut reads = Reads::new(512);
         reads.took(&[0xff; HEADER_LEN]);
         assert_eq!(reads.next(), 512);
+        // It finds the next packet by itself.
+        reads.took(&encode(WRTE, 1, 2, &[0; 600]).unwrap()[..HEADER_LEN]);
+        assert_eq!(reads.next(), 1024);
     }
 }

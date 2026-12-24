@@ -7,6 +7,7 @@
 
 use super::key::AdbKey;
 use super::wire::{self, Message, AUTH, CLSE, CNXN, MAX_DATA, OKAY, OPEN, VERSION, WRTE};
+use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -60,7 +61,14 @@ async fn send<W: AsyncWrite + Unpin>(
 }
 
 async fn recv<R: AsyncRead + Unpin>(r: &mut R, wait: Duration) -> io::Result<Message> {
-    timeout(wait, wire::read_message(r))
+    answer(wait, wire::read_message(r)).await
+}
+
+async fn answer(
+    wait: Duration,
+    message: impl Future<Output = io::Result<Message>>,
+) -> io::Result<Message> {
+    timeout(wait, message)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the phone did not answer"))?
 }
@@ -85,7 +93,7 @@ pub async fn connect<T: AsyncRead + AsyncWrite + Unpin>(
     // The phone asks at most twice; anything more is a refusal or a confused device.
     let mut rounds = 0;
     while rounds < 4 {
-        let m = recv(io, wait).await?;
+        let m = answer(wait, wire::read_first_message(io)).await?;
         match m.command {
             // What an earlier session left in the pipe, before the phone answers this one.
             OKAY | WRTE | CLSE if stale < MAX_STALE => {
@@ -802,5 +810,37 @@ mod tests {
             let all = timeout(Duration::from_secs(1), mine.read_exact(&mut got)).await;
             assert!(all.is_ok(), "{size} bytes did not arrive");
         }
+    }
+
+    /// Kite was killed in the middle of a packet: the rest of its data comes first.
+    #[tokio::test(start_paused = true)]
+    async fn the_rest_of_a_cut_off_packet_is_skipped() {
+        for left in [1, 512, 700, MAX_DATA] {
+            let (tx, packets) = mpsc::unbounded_channel();
+            let mut bus = Bus {
+                packets,
+                reads: wire::Reads::new(512),
+                read: Vec::new(),
+                done: Vec::new(),
+            };
+            let send = |data: &[u8]| {
+                for part in data.chunks(512) {
+                    tx.send(part.to_vec()).unwrap();
+                }
+            };
+            send(&vec![7; left]);
+            let hello = wire::encode(CNXN, VERSION, 4096, &[1; 512]).unwrap();
+            send(&hello[..wire::HEADER_LEN]);
+            send(&hello[wire::HEADER_LEN..]);
+            assert_eq!(connect(&mut bus, &key()).await.unwrap().max, 4096, "{left}");
+            // From here on the reads fit the packets again.
+            send(&wire::encode(OKAY, 5, LOCAL_ID, &[]).unwrap());
+            assert_eq!(open_stream(&mut bus).await.unwrap(), 5);
+        }
+        // Not without end.
+        let (mut host, mut device) = duplex(1 << 18);
+        device.write_all(&vec![7; 2 * MAX_DATA]).await.unwrap();
+        let e = connect(&mut host, &key()).await.map(drop).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 }
