@@ -232,6 +232,8 @@ struct Link {
     lookup: bool,
     /// Where the last tunnel reached the relay.
     reached: Mutex<Option<SocketAddr>>,
+    /// The phone it reached, where it was looked up. A lost link is made again to that one only.
+    phone: Mutex<Option<[u8; KEY_LEN]>>,
     tun: bool,
     key: StaticKey,
     /// For the ADB key and the phone's last address.
@@ -250,7 +252,9 @@ impl Link {
         let stream = dial(&transport, self.tun, &self.store).await?;
         let relay = stream.peer_addr().ok();
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = relay;
-        let known = phones.list().clone();
+        let mut known = phones.list().clone();
+        let phone = *self.phone.lock().unwrap_or_else(PoisonError::into_inner);
+        known.retain(|k| phone.is_none_or(|phone| phone == *k));
         let tunnel = pair::connect(stream, &self.key, &known).await?;
         Ok((tunnel, relay))
     }
@@ -273,20 +277,32 @@ impl Link {
         if self.permit(old, true).await.is_err() {
             return Err(lost);
         }
-        let found = crate::find_phone(self.mark(), &self.store).await;
-        let new = found.as_ref().ok().copied().or(old);
-        // Failing to close the lookup again is not worth losing the new address for.
-        let _ = self.permit(new, false).await;
-        match found {
-            Ok(new) if Some(new) != old => {
-                *self
-                    .transport
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(new.to_string());
-                self.establish(phones).await
+        let found = crate::nearby::candidates(self.mark(), &self.store).await;
+        // With several phones here, only the one of this connection takes the handshake.
+        for new in found
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|at| Some(*at) != old)
+        {
+            // Failing to close the lookup again is not worth losing the new address for.
+            let _ = self.permit(Some(new), false).await;
+            *self
+                .transport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(new.to_string());
+            if let Ok(tunnel) = self.establish(phones).await {
+                return Ok(tunnel);
             }
-            _ => Err(lost),
         }
+        let _ = self.permit(old, false).await;
+        *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = old;
+        if let Some(old) = old {
+            *self
+                .transport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(old.to_string());
+        }
+        Err(lost)
     }
 
     /// The routing mark that lets the lookup past the kill switch (Linux).
@@ -354,16 +370,25 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
     let link = Link {
         // Once, before the tunnel exists, so the first dial does not wait on a lookup twice.
         transport: Mutex::new(crate::resolve(&p.transport, store).await?),
-        lookup: matches!(p.transport, Transport::Wifi(None)),
+        lookup: matches!(p.transport, Transport::Wifi(None) | Transport::WifiPhone(_)),
         reached: Mutex::new(None),
+        phone: Mutex::new(None),
         tun: p.tun,
         key: store.key()?,
         store: store.clone(),
     };
     let (first, relay) = link.establish(&shared.phones).await?;
-    if let (Transport::Wifi(_), Some(at)) = (&p.transport, relay) {
+    if let (Transport::Wifi(_) | Transport::WifiPhone(_), Some(at)) = (&p.transport, relay) {
         // Only a help for the next lookup; the connection is up without it.
         let _ = store.save_last_wifi(at);
+    }
+    if let Some(phone) = first.peer_key() {
+        // Only for the order in which the phones are listed.
+        let _ = store.save_last_phone(&phone);
+        if link.lookup {
+            // Another phone found instead would be another way out.
+            *link.phone.lock().unwrap_or_else(PoisonError::into_inner) = Some(phone);
+        }
     }
     Ok(Started {
         link,

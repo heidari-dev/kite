@@ -20,6 +20,7 @@ mod data;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod flows;
 mod microsoft;
+mod nearby;
 mod proxy;
 #[cfg(target_os = "linux")]
 mod route;
@@ -440,6 +441,8 @@ enum Transport {
     /// The phone on the same WiFi or hotspot: its address (port 47810 if left out), or None to
     /// find it with mDNS. Becomes a `Tcp` one in [`resolve`].
     Wifi(Option<String>),
+    /// As `Wifi(None)`, for the paired phone with this key.
+    WifiPhone([u8; kite_relay::noise::KEY_LEN]),
 }
 
 impl std::fmt::Display for Transport {
@@ -447,7 +450,7 @@ impl std::fmt::Display for Transport {
         match self {
             Transport::Tcp(addr) | Transport::Wifi(Some(addr)) => f.write_str(addr),
             Transport::Usb(_) => f.write_str("usb"),
-            Transport::Wifi(None) => f.write_str("wifi"),
+            Transport::Wifi(None) | Transport::WifiPhone(_) => f.write_str("wifi"),
         }
     }
 }
@@ -456,11 +459,16 @@ impl std::fmt::Display for Transport {
 /// none was given. A name is looked up and an mDNS question is asked once, here, so a link that is
 /// down later (with the kill switch) never waits on either.
 async fn resolve(t: &Transport, store: &store::Store) -> io::Result<Transport> {
-    Ok(match t {
-        Transport::Wifi(Some(addr)) => Transport::Tcp(with_default_port(addr)),
-        Transport::Wifi(None) => Transport::Tcp(find_phone(None, store).await?.to_string()),
-        t => t.clone(),
-    })
+    let want = match t {
+        Transport::Wifi(Some(addr)) => return Ok(Transport::Tcp(with_default_port(addr))),
+        Transport::Wifi(None) => None,
+        Transport::WifiPhone(key) => Some(*key),
+        t => return Ok(t.clone()),
+    };
+    match nearby::look(store, want).await? {
+        nearby::Nearby::One(at) => Ok(Transport::Tcp(at.to_string())),
+        nearby::Nearby::Several(phones) => Err(nearby::several(&phones)),
+    }
 }
 
 fn with_default_port(addr: &str) -> String {
@@ -473,41 +481,6 @@ fn with_default_port(addr: &str) -> String {
         addr.into()
     } else {
         format!("{addr}:{port}")
-    }
-}
-
-/// The phone on this network: whoever answers mDNS, or else whoever listens on the gateway's address
-/// or the phone's last one.
-async fn find_phone(mark: Option<u32>, store: &store::Store) -> io::Result<SocketAddr> {
-    let mut found = kite_link::mdns::discover(mark).await?;
-    if found.is_empty() {
-        let mut candidates: Vec<SocketAddr> = kite_link::knock::gateways()
-            .into_iter()
-            .map(|ip| (ip, kite_relay::wifi::PORT).into())
-            .collect();
-        // Asked once each: on the phone's hotspot both are the same, and it serves few strangers at once.
-        candidates.extend(store.last_wifi().filter(|at| !candidates.contains(at)));
-        found = kite_link::knock::knock(&candidates, mark).await;
-    }
-    let list = || {
-        found
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match found.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no phone answered on this network: is Share over WiFi on, and are both on the same WiFi? \
-             If the phone has a VPN on, allow local network (LAN) access in it, or use USB. \
-             Or give the phone's address: --wifi ADDRESS",
-        )),
-        _ => Err(io::Error::other(format!(
-            "several phones answered ({}); pick one with --wifi ADDRESS",
-            list()
-        ))),
     }
 }
 
@@ -641,7 +614,9 @@ async fn dial(
     store: &store::Store,
 ) -> io::Result<kite_link::Stream> {
     let s = match &resolve(transport, store).await? {
-        Transport::Wifi(_) => return Err(io::Error::other("the WiFi address was not resolved")),
+        Transport::Wifi(_) | Transport::WifiPhone(_) => {
+            return Err(io::Error::other("the WiFi address was not resolved"))
+        }
         Transport::Tcp(relay) => {
             let s = dial_tcp(relay, tun).await?;
             kite_relay::wifi::notice_a_lost_peer(&s)?;

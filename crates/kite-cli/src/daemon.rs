@@ -10,6 +10,7 @@
 
 use crate::auto::{self, Last};
 use crate::data::Data;
+use crate::nearby;
 use crate::session::{self, Params, Shared};
 use crate::store::{hex, Store};
 use crate::Transport;
@@ -266,6 +267,18 @@ struct Inner {
     names: HashMap<[u8; KEY_LEN], String>,
 }
 
+impl Inner {
+    /// A paired phone as the desktop lists it.
+    fn listed(&self, key: &[u8; KEY_LEN], last: Option<[u8; KEY_LEN]>) -> PairedPhone {
+        PairedPhone {
+            key: hex(key),
+            fingerprint: pair::fingerprint(key).unwrap_or_default(),
+            name: self.names.get(key).or(self.serials.get(key)).cloned(),
+            last_used: last.as_ref() == Some(key),
+        }
+    }
+}
+
 /// "Connect when the phone is plugged in", and where its polling stands.
 #[derive(Default)]
 struct Auto {
@@ -456,7 +469,7 @@ impl Daemon {
                     .await
             }
             Request::PairDisplayWifiStart { addr } => {
-                self.pair_start(kite_ipc::Transport::Wifi { addr }, true)
+                self.pair_start(kite_ipc::Transport::Wifi { addr, phone: None }, true)
                     .await
             }
             Request::PairDisplayWait { attempt } => self.pair_display_wait(attempt).await,
@@ -490,14 +503,11 @@ impl Daemon {
 
     fn peers(&self, phones: &[[u8; KEY_LEN]]) -> Response {
         let inner = self.inner();
+        let last = self.store.last_phone();
         let listed = phones
             .iter()
             .take(MAX_LISTED)
-            .map(|k| PairedPhone {
-                key: hex(k),
-                fingerprint: pair::fingerprint(k).unwrap_or_default(),
-                name: inner.names.get(k).or(inner.serials.get(k)).cloned(),
-            })
+            .map(|k| inner.listed(k, last))
             .collect();
         Response {
             paired_phones: Some(listed),
@@ -965,6 +975,10 @@ impl Daemon {
     }
 
     async fn probe(&self, transport: Transport) -> Response {
+        enum Nearby {
+            One(Transport),
+            Several(Vec<(SocketAddr, pair::Phone)>),
+        }
         let _slot = {
             let inner = self.inner();
             let pairing = match &inner.pairing {
@@ -985,10 +999,22 @@ impl Daemon {
         };
         let deadline = Instant::now() + PROBE_TIMEOUT;
         // Once for both attempts below: finding a phone on WiFi takes seconds.
-        let resolved =
-            tokio::time::timeout_at(deadline, crate::resolve(&transport, &self.store)).await;
-        let transport = &match resolved.map_err(io::Error::from).and_then(|found| found) {
-            Ok(transport) => transport,
+        let resolved = tokio::time::timeout_at(deadline, async {
+            if transport != Transport::Wifi(None) {
+                return Ok(Nearby::One(crate::resolve(&transport, &self.store).await?));
+            }
+            Ok(match nearby::look(&self.store, None).await? {
+                nearby::Nearby::One(at) => Nearby::One(Transport::Tcp(at.to_string())),
+                nearby::Nearby::Several(phones) => Nearby::Several(phones),
+            })
+        });
+        let transport = &match resolved
+            .await
+            .map_err(io::Error::from)
+            .and_then(|found| found)
+        {
+            Ok(Nearby::One(transport)) => transport,
+            Ok(Nearby::Several(phones)) => return self.several(phones),
             Err(e) => return Response::err(e.to_string()),
         };
         let phones = match self.store.phones() {
@@ -1048,6 +1074,23 @@ impl Daemon {
                 }
             }
             Err(e) => Response::err(e.to_string()),
+        }
+    }
+
+    /// The answer to a probe that finds several paired phones: the user has to pick one.
+    fn several(&self, phones: Vec<(SocketAddr, pair::Phone)>) -> Response {
+        let last = self.store.last_phone();
+        let keys: Vec<_> = phones.iter().map(|(_, p)| p.key).collect();
+        for (_, phone) in phones {
+            self.learn_name(phone);
+        }
+        let inner = self.inner();
+        Response {
+            pair_requested: Some(false),
+            probe_paired: Some(true),
+            connect_requested: Some(false),
+            nearby: Some(keys.iter().map(|k| inner.listed(k, last)).collect()),
+            ..Response::ok()
         }
     }
 
@@ -1244,7 +1287,13 @@ impl From<kite_ipc::Transport> for Transport {
         match t {
             kite_ipc::Transport::Tcp { addr } => Self::Tcp(addr),
             kite_ipc::Transport::Usb { serial } => Self::Usb(serial),
-            kite_ipc::Transport::Wifi { addr } => Self::Wifi(addr),
+            kite_ipc::Transport::Wifi { addr, phone } => {
+                // The request was checked: a key is 64 hex digits.
+                match phone.and_then(|key| crate::store::decode(&key)) {
+                    Some(key) => Self::WifiPhone(key),
+                    None => Self::Wifi(addr),
+                }
+            }
         }
     }
 }
@@ -1376,6 +1425,7 @@ mod tests {
         let wifi = Request::Connect {
             transport: kite_ipc::Transport::Wifi {
                 addr: Some("192.0.2.1:47810".into()),
+                phone: None,
             },
             mode: Mode::Proxy,
             kill_switch: false,
@@ -1499,6 +1549,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let transport = kite_ipc::Transport::Wifi {
             addr: Some(listener.local_addr().unwrap().to_string()),
+            phone: None,
         };
         // Whatever answers the dial: it reports a match at once, as a rogue that works out the
         // code itself would, and as the real phone does once its user typed the code.
