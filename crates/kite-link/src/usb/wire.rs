@@ -61,6 +61,12 @@ pub fn encode(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> io::Result<Vec
     Ok(out)
 }
 
+/// The longest read: data comes in several, so that the first can be used while the last is on its way.
+pub const CHUNK: usize = 16 * 1024;
+/// Reads of one USB packet kept queued behind the data: for the next header and the start of its data, so
+/// that the bus does not wait for us between the two.
+const AHEAD: usize = 4;
+
 /// How much the next USB read may ask for. A bulk read ends when it is full or at a short packet, and
 /// the phone sends no empty packet after data that fills its last one. So a read that asks for more
 /// than what is left of an ADB packet can wait for ever with the end of the data in it.
@@ -107,9 +113,15 @@ impl Reads {
         }
     }
 
-    /// The rest of the data in whole USB packets, or one packet, which any that comes completes.
-    pub fn next(&self) -> usize {
-        self.left.max(1).next_multiple_of(self.packet)
+    /// The size of the next read to queue behind reads for `queued` bytes, if one is needed: the rest of the
+    /// data in whole USB packets, then a few of one packet, which whatever comes next completes.
+    pub fn next(&self, queued: usize) -> Option<usize> {
+        if self.left > queued {
+            let rest = (self.left - queued).min(CHUNK);
+            return Some(rest.next_multiple_of(self.packet));
+        }
+        let wanted = self.left.next_multiple_of(self.packet) + AHEAD * self.packet;
+        (queued < wanted).then_some(self.packet)
     }
 }
 
@@ -256,33 +268,36 @@ mod tests {
             for len in [0, 1, 24, 511, 512, 513, 1024, 20480, 65535, MAX_DATA] {
                 let bytes = encode(WRTE, 1, 2, &vec![0; len]).unwrap();
                 let mut reads = Reads::new(packet);
-                // Nothing known yet: one packet, which whatever comes completes.
-                assert_eq!(reads.next(), packet);
+                // Nothing known yet: single packets, which whatever comes completes.
+                assert_eq!(reads.next(0), Some(packet));
+                assert_eq!(reads.next((AHEAD - 1) * packet), Some(packet));
+                assert_eq!(reads.next(AHEAD * packet), None);
                 reads.took(&bytes[..HEADER_LEN]);
-                assert_eq!(reads.next(), len.max(1).next_multiple_of(packet));
-                if len > packet {
-                    // A phone that ends a packet early: only the rest is asked for.
-                    reads.took(&bytes[HEADER_LEN..HEADER_LEN + 1]);
-                    assert_eq!(reads.next(), (len - 1).next_multiple_of(packet));
-                    reads.took(&bytes[HEADER_LEN + 1..]);
-                } else {
-                    reads.took(&bytes[HEADER_LEN..]);
+                // The packets that were queued behind the header take the start of the data.
+                let mut queued = (AHEAD - 1) * packet;
+                while let Some(n) = reads.next(queued) {
+                    let rest = len.saturating_sub(queued);
+                    let wanted = rest.clamp(1, CHUNK).next_multiple_of(packet);
+                    assert_eq!(n, wanted, "{len} bytes, {queued} queued");
+                    queued += n;
                 }
-                assert_eq!(reads.next(), packet, "{len}");
+                assert_eq!(queued, len.next_multiple_of(packet) + AHEAD * packet);
+                reads.took(&bytes[HEADER_LEN..]);
+                assert_eq!(reads.next(AHEAD * packet), None);
             }
         }
         // A header in pieces, a damaged one, and a device that names no packet size.
         let mut reads = Reads::new(0);
         let bytes = encode(WRTE, 1, 2, &[0; 100]).unwrap();
         reads.took(&bytes[..10]);
-        assert_eq!(reads.next(), 1);
+        assert_eq!(reads.next(0), Some(1));
         reads.took(&bytes[10..HEADER_LEN]);
-        assert_eq!(reads.next(), 100);
+        assert_eq!(reads.next(0), Some(100));
         let mut reads = Reads::new(512);
         reads.took(&[0xff; HEADER_LEN]);
-        assert_eq!(reads.next(), 512);
+        assert_eq!(reads.next(0), Some(512));
         // It finds the next packet by itself.
         reads.took(&encode(WRTE, 1, 2, &[0; 600]).unwrap()[..HEADER_LEN]);
-        assert_eq!(reads.next(), 1024);
+        assert_eq!(reads.next(0), Some(1024));
     }
 }

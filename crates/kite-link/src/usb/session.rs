@@ -741,8 +741,22 @@ mod tests {
     struct Bus {
         packets: mpsc::UnboundedReceiver<Vec<u8>>,
         reads: wire::Reads,
+        /// The sizes of the reads that wait.
+        queue: std::collections::VecDeque<usize>,
         read: Vec<u8>,
         done: Vec<u8>,
+    }
+
+    impl Bus {
+        fn new(packets: mpsc::UnboundedReceiver<Vec<u8>>) -> Self {
+            Self {
+                packets,
+                reads: wire::Reads::new(512),
+                queue: Default::default(),
+                read: Vec::new(),
+                done: Vec::new(),
+            }
+        }
     }
 
     impl AsyncRead for Bus {
@@ -752,15 +766,16 @@ mod tests {
             buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
             while self.done.is_empty() {
+                while let Some(len) = self.reads.next(self.queue.iter().sum()) {
+                    self.queue.push_back(len);
+                }
                 let Some(p) = ready!(self.packets.poll_recv(cx)) else {
                     return Poll::Ready(Ok(()));
                 };
                 self.read.extend_from_slice(&p);
-                assert!(
-                    self.read.len() <= self.reads.next(),
-                    "more than was asked for"
-                );
-                if p.len() < 512 || self.read.len() == self.reads.next() {
+                assert!(self.read.len() <= self.queue[0], "more than was asked for");
+                if p.len() < 512 || self.read.len() == self.queue[0] {
+                    self.queue.pop_front();
                     self.done = std::mem::take(&mut self.read);
                     let this = &mut *self;
                     this.reads.took(&this.done);
@@ -792,12 +807,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn data_that_fills_its_usb_packets_does_not_wait_for_more() {
         let (tx, packets) = mpsc::unbounded_channel();
-        let bus = Bus {
-            packets,
-            reads: wire::Reads::new(512),
-            read: Vec::new(),
-            done: Vec::new(),
-        };
+        let bus = Bus::new(packets);
         let (mut mine, theirs) = duplex(1 << 17);
         tokio::spawn(serve(bus, theirs, 5, MAX_DATA));
         for size in [
@@ -841,12 +851,7 @@ mod tests {
     async fn the_rest_of_a_cut_off_packet_is_skipped() {
         for left in [1, 512, 700, MAX_DATA] {
             let (tx, packets) = mpsc::unbounded_channel();
-            let mut bus = Bus {
-                packets,
-                reads: wire::Reads::new(512),
-                read: Vec::new(),
-                done: Vec::new(),
-            };
+            let mut bus = Bus::new(packets);
             let send = |data: &[u8]| {
                 for part in data.chunks(512) {
                     tx.send(part.to_vec()).unwrap();
