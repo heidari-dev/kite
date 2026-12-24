@@ -56,6 +56,7 @@ struct State {
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
     encrypted_dns: Option<bool>,
+    block_microsoft: Option<bool>,
     data: Option<kite_ipc::DataUse>,
     speed_limits: Rc<VecModel<SharedString>>,
     settings_sent: u64,
@@ -336,6 +337,7 @@ fn main() -> Result<(), slint::PlatformError> {
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
+        block_microsoft: None,
         data: None,
         speed_limits: speed_limits.clone(),
         settings_sent: 0,
@@ -403,6 +405,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             s.auto_connect = None;
                             s.allow_phone_connect = None;
                             s.encrypted_dns = None;
+                            s.block_microsoft = None;
                             s.data = None;
                         }
                         if let Some(text) = present::data_notice(data_use(&s.view), data_use(&view))
@@ -756,6 +759,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         with_state(|s| {
             if c.send(Cmd::SetEncryptedDns { on }).is_ok() {
                 s.encrypted_dns = Some(on);
+                s.settings_sent = s.settings_sent.wrapping_add(1);
+            }
+        });
+        r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_block_microsoft(move |on| {
+        with_state(|s| {
+            if c.send(Cmd::SetBlockMicrosoft { on }).is_ok() {
+                s.block_microsoft = Some(on);
                 s.settings_sent = s.settings_sent.wrapping_add(1);
             }
         });
@@ -1239,6 +1252,14 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_encrypted_dns(
             s.encrypted_dns
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.encrypted_dns)),
+        );
+        let block = v.status.as_ref().and_then(|st| st.block_microsoft);
+        ui.set_can_block_microsoft(block.is_some());
+        ui.set_block_microsoft(s.block_microsoft.or(block).unwrap_or(false));
+        ui.set_block_microsoft_failed(
+            v.status
+                .as_ref()
+                .is_some_and(|st| st.block_microsoft_error.is_some()),
         );
         let data = s.data.as_ref().or(data_use(v));
         ui.set_counts_data(data.is_some());

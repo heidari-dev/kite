@@ -138,6 +138,13 @@ the data last longer. Kite counts only its own traffic, not what the phone uses 
 limit a little below what your plan has left. With the kill switch on, the computer stays without
 Internet after the limit is reached.
 
+## Can I stop Windows from using up my data?
+
+Yes. In Settings, turn on **Block Microsoft connections**: updates, the Store, OneDrive, Office and other
+programs of Microsoft get no network while Kite is connected. Edge and websites work as before. Security
+updates stop too, and so do the updates of some other programs, Firefox among them. Turn it off now and
+then, on a connection without a limit.
+
 ## Can I use more than one computer?
 
 Yes, once each is paired. A phone serves up to four computers at a time.

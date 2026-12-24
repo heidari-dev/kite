@@ -447,7 +447,7 @@ kite block-microsoft [on|off]
 Windows only. With `on`, Windows' own updates and Microsoft's programs have no network while Kite is
 connected, so they use none of your phone's data. It is off until you turn it on. The daemon keeps the
 choice, and a change applies to the running connection at once, in TUN and in proxy mode. Without an
-argument the command shows the setting.
+argument the command shows the setting. The desktop app has the same switch in Settings.
 
 **Security updates of Windows and Defender stop too.** It is your choice. When you turn it off, or
 disconnect, Windows may download everything it missed.
