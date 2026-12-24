@@ -209,12 +209,8 @@ fn select(phones: Vec<Phone>, serial: Option<&str>) -> io::Result<Phone> {
 struct Reader {
     endpoint: Endpoint<Bulk, In>,
     reads: Reads,
-    /// The bytes that the reads under way ask for.
-    queued: usize,
-    /// What the last read brought, and how much of it has been taken.
+    /// What the last read brought, and how much of it has been taken. Its buffer is the next read's.
     done: Option<(Buffer, usize)>,
-    /// Buffers of earlier reads, to use again.
-    spare: Vec<Buffer>,
 }
 
 impl Reader {
@@ -222,29 +218,7 @@ impl Reader {
         Self {
             reads: Reads::new(endpoint.max_packet_size()),
             endpoint,
-            queued: 0,
             done: None,
-            spare: Vec::new(),
-        }
-    }
-
-    fn queue(&mut self) {
-        while let Some(len) = self.reads.next(self.queued) {
-            let single = len == self.endpoint.max_packet_size();
-            // Two kinds: for one USB packet, and for the data of any ADB packet.
-            let fits = |b: &Buffer| (b.capacity() < MAX_DATA) == single;
-            let mut buffer = match self.spare.iter().position(fits) {
-                Some(i) => self.spare.swap_remove(i),
-                None if single => self.endpoint.allocate(len),
-                None => {
-                    let packet = self.endpoint.max_packet_size();
-                    self.endpoint.allocate(MAX_DATA.next_multiple_of(packet))
-                }
-            };
-            buffer.clear();
-            buffer.set_requested_len(len);
-            self.endpoint.submit(buffer);
-            self.queued += len;
         }
     }
 }
@@ -266,17 +240,20 @@ impl AsyncRead for Reader {
                     return Poll::Ready(Ok(()));
                 }
             }
-            if let Some((buffer, _)) = this.done.take() {
-                this.spare.push(buffer);
+            if this.endpoint.pending() == 0 {
+                let longest = MAX_DATA.next_multiple_of(this.endpoint.max_packet_size());
+                let mut buffer = match this.done.take() {
+                    Some((buffer, _)) => buffer,
+                    None => this.endpoint.allocate(longest),
+                };
+                buffer.clear();
+                buffer.set_requested_len(this.reads.next());
+                this.endpoint.submit(buffer);
             }
-            this.queue();
             let done = ready!(this.endpoint.poll_next_complete(cx));
-            this.queued -= done.buffer.requested_len();
             done.status?;
             this.reads.took(&done.buffer);
             this.done = Some((done.buffer, 0));
-            // Before what came is used, so that the bus does not wait for that.
-            this.queue();
         }
     }
 }
@@ -393,8 +370,7 @@ async fn open_fallback(
         let mut reads = Reads::new(packet);
         Box::new(move |got| {
             reads.took(got);
-            // One read at a time, so there always is a next one.
-            reads.next(0).unwrap_or(packet)
+            reads.next()
         })
     };
     let open = move || kite_win::usb::open_adb(&parent_id, interface, next_read);
