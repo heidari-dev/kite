@@ -60,7 +60,7 @@ encrypted, and the computer cannot reach the phone's own files or apps.
   an iPhone, and pairing in a terminal, show a fingerprint of the computer first, to compare with the
   one on the computer. Over WiFi, open pairing by picking **WiFi** in Kite's first steps or **Add another computer**
   in Settings on Android, or **Pair a computer** on iPhone. Pairing stays open for two minutes, and five wrong tries lock it
-  for a minute.
+  for a minute. An Android phone that still has the computer in its list asks for the code by itself while Kite is open.
 - **Encryption.** Every link, cable or WiFi, uses [Noise](https://noiseprotocol.org/) (25519,
   ChaChaPoly, BLAKE2s) through the `snow` library, with no home-made cryptography. After pairing,
   each side accepts only the other's key.
