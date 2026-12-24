@@ -46,7 +46,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
   devices from seeing each other. Use the phone's hotspot instead.
 - Type the phone's address in the Kite window (or `kite connect --wifi ADDRESS`). The Android app shows
   it in Settings, under **Share over WiFi**. A hotspot is usually `192.168.43.1` on Android and `172.20.10.1` on an iPhone.
-- "Several phones answered": type the address of the one you want.
+- Several phones on the same WiFi: Kite uses the one that is paired and asks when there is more than one. To
+  pair another phone over WiFi, turn **Share over WiFi** off on the others first.
 
 **Over WiFi or the hotspot: it stops when the phone's VPN goes on.**
 - From Android 10, a VPN that takes all of the phone's traffic usually makes Android drop everything

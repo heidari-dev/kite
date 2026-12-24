@@ -219,8 +219,9 @@ kite connect --wifi 192.168.43.1 --tun --kill-switch
 
 The phone listens on port 47810, so `--wifi ADDR` is `--tcp ADDR:47810`. Without an address kite
 sends one mDNS question for `_kite._tcp.local` from an ephemeral port and waits 3 s for answers;
-the phone's address is the one the answer came from. If several phones answer, kite lists them
-and asks for `--wifi ADDRESS`. If none does, it tries port 47810 on the gateway of each network it
+the phone's address is the one the answer came from. If several phones answer, kite asks each
+whether it is paired with this computer. One that is gets used; of several the window lets you pick, and `kite`
+lists their names and asks for `--wifi ADDRESS`. If none answers, it tries port 47810 on the gateway of each network it
 is on (a phone's hotspot is its own gateway; not on macOS) and on the address where it last reached a
 phone over WiFi: a phone with a VPN on often cannot answer mDNS. If that finds nothing either, check
 that the switch is on, that both devices are on the same network and that a VPN on the phone allows the
