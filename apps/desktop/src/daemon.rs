@@ -220,6 +220,7 @@ pub(crate) mod tests {
                 block_microsoft: None,
                 block_microsoft_error: None,
                 phone: None,
+                looking: false,
                 listen: None,
                 data: None,
             }),

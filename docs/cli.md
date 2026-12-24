@@ -408,8 +408,8 @@ Disconnect. With several phones and none of them the remembered one, it does not
 unchanged: a phone that is not paired is refused as before.
 
 When you press Disconnect, or turn Kite off on the phone, while the phone stays plugged in, the
-daemon does not connect again by itself until the phone has been unplugged and plugged in again. USB only: there is no automatic connection over
-WiFi. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
+daemon does not connect again by itself until the phone has been unplugged and plugged in again. USB only: over WiFi
+the daemon only takes up a connection again that was lost, see `kite status`. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
 
 ## kite encrypted-dns
 

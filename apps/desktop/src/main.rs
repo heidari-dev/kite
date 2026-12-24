@@ -49,9 +49,12 @@ struct State {
     discover: tokio::sync::watch::Sender<Option<Transport>>,
     found: Option<(Transport, ProbeResult)>,
     action_pending: Option<Action>,
+    /// The window asks which of these phones to connect to, since then.
+    choosing: Option<(Vec<kite_ipc::PairedPhone>, Instant)>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<SharedString>>,
     paired_phones: Rc<VecModel<PairedPhone>>,
+    choices: Rc<VecModel<SharedString>>,
     /// Switches shown as clicked until the daemon has answered every change sent.
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
@@ -80,6 +83,8 @@ struct State {
     /// `--reduced-motion`: the reduced variant whatever the system says.
     reduced: bool,
 }
+
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Where the window is between a stored phone and the connection to it.
 #[cfg(not(windows))]
@@ -313,6 +318,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
     let settings_path = Settings::path();
     let paired_phones = Rc::new(VecModel::default());
+    let choices = Rc::new(VecModel::default());
     let speed_limits = Rc::new(VecModel::default());
     let phones = Rc::new(VecModel::default());
     let settings = settings_path
@@ -334,6 +340,8 @@ fn main() -> Result<(), slint::PlatformError> {
         action_pending: None,
         phones: phones.clone(),
         paired_phones: paired_phones.clone(),
+        choices: choices.clone(),
+        choosing: None,
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
@@ -368,6 +376,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.set_phones(ModelRc::from(phones));
     ui.set_paired_phones(ModelRc::from(paired_phones));
+    ui.set_choices(ModelRc::from(choices));
     ui.set_speed_limits(ModelRc::from(speed_limits));
     if let Some(pick) = with_state(|s| s.settings.theme) {
         apply_theme(&ui, pick);
@@ -671,7 +680,34 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         }
     };
     ui.on_action(action.clone());
-    tray.on_toggle(action);
+    let (handle, c, v) = (ui.as_weak(), cmds.clone(), visible.clone());
+    tray.on_toggle(move || {
+        action();
+        // Which phone is asked in the window.
+        let mut asks = false;
+        with_state(|s| asks = s.choosing.is_some());
+        if let Some(ui) = handle.upgrade().filter(|_| asks) {
+            let _ = show(&ui, &c, &v);
+        }
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_choose_phone(move |row| {
+        connect_to_chosen(&c, row);
+        r();
+    });
+    let r = redraw.clone();
+    ui.on_choose_cancel(move || {
+        with_state(|s| {
+            // Cancel is where Connect was: the second half of a double click is not meant for it.
+            if s.choosing
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() > DOUBLE_CLICK)
+            {
+                s.choosing = None;
+            }
+        });
+        r();
+    });
 
     let (r, ui_weak, c, v) = (redraw.clone(), ui.as_weak(), cmds.clone(), visible.clone());
     tray.on_open(move || {
@@ -958,8 +994,8 @@ fn link(s: &State, connect: bool) -> Link {
     }
 }
 
-fn discovery(s: &State) -> Option<Discovery> {
-    probe_result(s)?.as_ref().ok().copied()
+fn discovery(s: &State) -> Option<&Discovery> {
+    probe_result(s)?.as_ref().ok()
 }
 
 fn probe_result(s: &State) -> Option<&ProbeResult> {
@@ -987,7 +1023,7 @@ fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {
 fn transport(s: &State, connect: bool) -> Option<Transport> {
     if s.settings.wifi {
         let addr = wifi_addr(s, connect).ok()?;
-        Some(Transport::Wifi { addr })
+        Some(Transport::Wifi { addr, phone: None })
     } else {
         picked(s).map(|serial| Transport::Usb {
             serial: Some(serial.into()),
@@ -1053,6 +1089,7 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
         let card = present::card(&phone_view(s), s.settings.mode, link(s, true));
         if s.action_pending.is_some()
+            || s.choosing.is_some()
             || !card.enabled
             || s.view.unreachable.is_some()
             || s.view.recovery_request().is_some()
@@ -1062,6 +1099,11 @@ fn act(cmds: &UnboundedSender<Cmd>) {
         let cmd = match card.action {
             Action::Disconnect => Cmd::Disconnect,
             Action::Connect => {
+                let nearby = discovery(s).map_or(&[][..], |found| &found.nearby);
+                if nearby.len() > 1 {
+                    s.choosing = Some((nearby.to_vec(), Instant::now()));
+                    return;
+                }
                 let Some(transport) = transport(s, true) else {
                     return;
                 };
@@ -1078,8 +1120,38 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     });
 }
 
+/// Connects to the phone at `row` of those the window asks about.
+fn connect_to_chosen(cmds: &UnboundedSender<Cmd>, row: i32) {
+    with_state(|s| {
+        let Some((phones, _)) = s.choosing.take() else {
+            return;
+        };
+        let Some(phone) = usize::try_from(row).ok().and_then(|i| phones.get(i)) else {
+            return;
+        };
+        let connect = Cmd::Connect {
+            transport: Transport::Wifi {
+                addr: None,
+                phone: Some(phone.key.clone()),
+            },
+            mode: s.settings.mode,
+            kill_switch: s.settings.kill_switch,
+        };
+        if s.action_pending.is_none() && cmds.send(connect).is_ok() {
+            s.action_pending = Some(Action::Connect);
+        }
+    });
+}
+
 fn render(ui: &AppWindow, tray: &Tray) {
     with_state(|s| {
+        let anywhere = Some(Transport::Wifi {
+            addr: None,
+            phone: None,
+        });
+        if !s.open || !s.view.can_pair() || transport(s, true) != anywhere {
+            s.choosing = None;
+        }
         let current = transport(s, false);
         if s.found
             .as_ref()
@@ -1132,7 +1204,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
             card.detail.as_str()
         };
         ui.set_detail(detail.into());
-        let running = v.status.as_ref().filter(|st| st.state != Tunnel::Idle);
+        let running = v
+            .status
+            .as_ref()
+            .filter(|st| st.state != Tunnel::Idle || st.looking);
         let way = match running.and_then(|st| st.transport.as_deref()) {
             Some("usb") => "USB",
             Some(_) => "WiFi",
@@ -1144,6 +1219,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Icon::Connected => "Connected",
             Icon::Connecting => "Connecting",
             _ if v.state() == Some(Tunnel::Reconnecting) => "Reconnecting",
+            _ if v.looking() => "Searching",
             _ if limit_reached => "Data limit",
             _ if current_link.ready() => "Ready",
             _ => "Waiting",
@@ -1176,7 +1252,15 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_details(raw.into());
         ui.set_more_details(!card.details.is_empty());
-        ui.set_stops(v.state() == Some(Tunnel::Reconnecting));
+        let rows = s.choosing.as_ref().map(|(phones, _)| {
+            ui.set_headline("Which phone?".into());
+            ui.set_detail(present::choice_detail(phones.len()).into());
+            present::choices(phones)
+        });
+        let rows = rows.unwrap_or_default().into_iter().map(Into::into);
+        sync(&s.choices, rows.collect());
+        ui.set_choosing(s.choosing.is_some());
+        ui.set_stops(v.state() == Some(Tunnel::Reconnecting) || v.looking());
         ui.set_main_pair(unpaired || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(
@@ -1424,5 +1508,88 @@ fn single_instance() -> Lock {
         Ok((Ok(()), file)) => Lock::Held(file),
         Ok((Err(std::fs::TryLockError::WouldBlock), _)) => Lock::Taken,
         _ => Lock::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+    use slint::{LogicalPosition, PhysicalSize};
+
+    struct Screen(Rc<MinimalSoftwareWindow>);
+    impl Platform for Screen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_phone_is_picked_with_the_keyboard_and_the_mouse() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        screen.set_size(PhysicalSize::new(396, 524));
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let p = picked.clone();
+        ui.on_choose_phone(move |i| p.borrow_mut().push(i));
+        let p = picked.clone();
+        ui.on_choose_cancel(move || p.borrow_mut().push(-1));
+        let phones: Vec<SharedString> = ["Galaxy S22 (last used)", "Galaxy A17", "LG G5"]
+            .map(Into::into)
+            .into();
+        ui.set_choices(ModelRc::new(VecModel::from(phones)));
+        ui.set_headline("Which phone?".into());
+        ui.set_detail(present::choice_detail(3).into());
+        ui.set_action_enabled(true);
+        ui.show().unwrap();
+        screen.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let settle = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, 396);
+                });
+            }
+        };
+        settle();
+        ui.set_choosing(true);
+        settle();
+        let press = |key: Key| {
+            let text = SharedString::from(char::from(key));
+            screen.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            screen.dispatch_event(WindowEvent::KeyReleased { text });
+            settle();
+        };
+        // The one used last is ready for Enter; the arrows stop at both ends.
+        press(Key::Return);
+        for _ in 0..3 {
+            press(Key::DownArrow);
+        }
+        press(Key::Return);
+        press(Key::UpArrow);
+        press(Key::Return);
+        press(Key::Escape);
+        assert_eq!(picked.take(), [0, 2, 1, -1]);
+
+        // The filled row follows the mouse, and so does Enter.
+        let mut position = LogicalPosition::new(198.0, 450.0);
+        while picked.borrow().last() != Some(&0) && position.y > 200.0 {
+            screen.dispatch_event(WindowEvent::PointerMoved { position });
+            settle();
+            press(Key::Return);
+            position.y -= 10.0;
+        }
+        let mut rows = picked.take();
+        rows.dedup();
+        assert_eq!(rows, [1, 2, 1, 0]);
+        position.y += 10.0;
+        let button = PointerEventButton::Left;
+        screen.dispatch_event(WindowEvent::PointerPressed { position, button });
+        screen.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(picked.take(), [0]);
     }
 }

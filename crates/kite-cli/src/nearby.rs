@@ -53,10 +53,8 @@ async fn choose(
     if let ([one], None) = (&found[..], want) {
         return Ok(Nearby::One(*one));
     }
-    let known = match want {
-        Some(phone) => vec![phone],
-        None => store.phones()?,
-    };
+    let mut known = store.phones()?;
+    known.retain(|k| want.is_none_or(|phone| phone == *k));
     let mut asking = tokio::task::JoinSet::new();
     for at in found.iter().copied() {
         let (key, known) = (store.key()?, known.clone());
@@ -198,6 +196,9 @@ mod tests {
         // The one that was picked, also when it is the only one there.
         assert_eq!(one(choose(vec![s, new, a], &store, Some(a_key)).await), a);
         assert!(choose(vec![s], &store, Some(a_key)).await.is_err());
+        // Not one that is not paired any more.
+        store.remove_phone(&hex(&a_key)).unwrap();
+        assert!(choose(vec![s, a], &store, Some(a_key)).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

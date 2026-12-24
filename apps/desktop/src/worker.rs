@@ -22,10 +22,12 @@ pub(crate) const COMMAND_WAIT: Duration = Duration::from_secs(35);
 /// Connecting this long gets a hint about the phone.
 const SLOW_CONNECT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Discovery {
     pub paired: bool,
     pub pair_requested: bool,
+    /// The paired phones there, when it is several: one has to be picked.
+    pub nearby: Vec<kite_ipc::PairedPhone>,
 }
 
 pub type ProbeResult = Result<Discovery, String>;
@@ -68,6 +70,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
             .map(|pair_requested| Discovery {
                 paired: r.probe_paired.unwrap_or(false),
                 pair_requested,
+                nearby: r.nearby.unwrap_or_default(),
             })
             .ok_or_else(|| "The Kite service did not report phone readiness.".into()),
         Err(CallError::Refused(why))
@@ -99,12 +102,13 @@ fn linux_pair_command(transport: &Transport, refusal: Option<&str>) -> Option<St
         Transport::Usb {
             serial: Some(serial),
         } => format!("--usb --serial '{serial}'"),
-        Transport::Wifi { addr: None } => "--wifi".into(),
-        Transport::Wifi { addr: Some(addr) }
-            if !addr.starts_with('-')
-                && addr
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".-_:[]%".contains(&c)) =>
+        Transport::Wifi { addr: None, .. } => "--wifi".into(),
+        Transport::Wifi {
+            addr: Some(addr), ..
+        } if !addr.starts_with('-')
+            && addr
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_:[]%".contains(&c)) =>
         {
             format!("--wifi '{addr}'")
         }
@@ -283,8 +287,13 @@ impl View {
         self.status.as_ref().map(|s| s.state)
     }
 
+    /// The daemon looks for the phone of a lost WiFi link, and connects again by itself.
+    pub fn looking(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.looking)
+    }
+
     pub fn can_pair(&self) -> bool {
-        self.unreachable.is_none() && self.state() == Some(State::Idle)
+        self.unreachable.is_none() && self.state() == Some(State::Idle) && !self.looking()
     }
 
     pub fn recovery_request(&self) -> Option<&Request> {
@@ -312,7 +321,9 @@ impl View {
             return None;
         }
         let s = self.status.as_ref()?;
-        s.error.as_deref().filter(|_| s.state == State::Idle)
+        s.error
+            .as_deref()
+            .filter(|_| s.state == State::Idle && !s.looking)
     }
 
     pub fn icon(&self) -> Icon {
@@ -651,7 +662,7 @@ impl Worker {
                 #[cfg(not(windows))]
                 let req = match transport {
                     Transport::Usb { serial } => Request::PairDisplayStart { serial },
-                    Transport::Wifi { addr } => Request::PairDisplayWifiStart { addr },
+                    Transport::Wifi { addr, .. } => Request::PairDisplayWifiStart { addr },
                     transport => Request::PairStart { transport },
                 };
                 let reply = self.ask(req, COMMAND_WAIT).await;
@@ -995,6 +1006,7 @@ mod tests {
     fn wifi(addr: Option<&str>) -> Transport {
         Transport::Wifi {
             addr: addr.map(Into::into),
+            phone: None,
         }
     }
 
@@ -1017,6 +1029,7 @@ mod tests {
             block_microsoft: None,
             block_microsoft_error: None,
             phone: None,
+            looking: false,
             listen: None,
             data: None,
         }
@@ -1314,7 +1327,10 @@ mod tests {
             Request::Connect { transport, .. } | Request::PairStart { transport } => {
                 transport.clone()
             }
-            Request::PairDisplayWifiStart { addr } => Transport::Wifi { addr: addr.clone() },
+            Request::PairDisplayWifiStart { addr } => Transport::Wifi {
+                addr: addr.clone(),
+                phone: None,
+            },
             other => panic!("{other:?}"),
         };
         let n = asked.len();
@@ -1539,6 +1555,11 @@ mod tests {
         );
         assert_eq!(view(State::Connected, None).icon(), Icon::Connected);
         assert_eq!(view(State::Idle, Some("not paired")).icon(), Icon::Error);
+        // Not an error while the phone is looked for.
+        let mut looking = view(State::Idle, Some("the phone disconnected"));
+        looking.status.as_mut().unwrap().looking = true;
+        assert_eq!(looking.icon(), Icon::Disconnected);
+        assert!(looking.failure().is_none() && !looking.can_pair());
         assert_eq!(
             view(State::Idle, Some("not paired")).failure(),
             Some("not paired")
@@ -1569,6 +1590,7 @@ mod recovery_tests {
                 block_microsoft: None,
                 block_microsoft_error: None,
                 phone: None,
+                looking: false,
                 listen: None,
                 data: None,
             }),
@@ -1734,10 +1756,7 @@ mod readiness_tests {
                 pair_requested: Some(false),
                 ..Response::ok()
             })),
-            Some(Ok(Discovery {
-                paired: false,
-                pair_requested: false,
-            }))
+            Some(Ok(Discovery::default()))
         );
         assert!(matches!(probe_result(Ok(Response::ok())), Some(Err(_))));
         assert_eq!(
@@ -1757,6 +1776,7 @@ mod readiness_tests {
         let denied = Some("changing the paired phones needs root or the daemon's user; try sudo");
         let wifi = |addr: Option<&str>| Transport::Wifi {
             addr: addr.map(Into::into),
+            phone: None,
         };
         let usb = |serial: Option<&str>| Transport::Usb {
             serial: serial.map(Into::into),
