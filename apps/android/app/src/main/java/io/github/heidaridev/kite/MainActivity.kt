@@ -904,13 +904,14 @@ class MainActivity : Activity() {
         }
         if (relay != null && request != null) {
             if (step != 3) {
-                // The computer asked on its own (Pair this phone over a cable): this is step 3.
+                // The computer asked on its own (Pair this phone over a cable, or over WiFi one that forgot
+                // this phone): this is step 3.
                 showSettings(false)
                 if (step == 0) {
                     adding = true
                     peersAtStart = relay.peers().size
                 }
-                if (way == Way.NONE) way = Way.USB
+                if (way == Way.NONE) way = if (request.overUsb) Way.USB else Way.WIFI
                 step = 3
             }
             val started = Attempt(relay, request)

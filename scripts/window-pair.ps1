@@ -83,10 +83,11 @@ try {
         $null = Find '^Help$' -Enabled
         foreach ($i in 1..10) { [Kite.Mouse]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50 }
         Press '.*Back'
-        # The phone is there, but its user has not picked WiFi on it: it would refuse.
+        # The phone is there, but its user has not picked WiFi on it: it refuses, and the window says what to do.
         $null = Find '^New phone found$'
-        $null = Find '^On the phone, pick WiFi'
-        if ((Find '^Pair this phone$').Current.IsEnabled) { Fail 'the window offers a pairing that the phone refuses' }
+        $null = Find '^Open Kite on your phone'
+        Press 'Pair this phone'
+        $null = Find '^The phone is not ready to pair' 60
 
         $phone.StandardInput.WriteLine('open')
         Press 'Pair this phone'

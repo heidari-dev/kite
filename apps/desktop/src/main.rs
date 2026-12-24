@@ -1122,12 +1122,11 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_kind(kind);
         let recovery = v.recovery_request().is_some();
         let unpaired = present::pair_ready(v, link(s, false));
-        let must_open = unpaired && present::phone_must_open(s.settings.wifi, discovery(s));
-        let pair_next = unpaired && !must_open;
+        let ask_to_open = unpaired && present::ask_to_open_kite(s.settings.wifi, discovery(s));
         ui.set_headline(card.headline.into());
-        let detail = if must_open {
-            present::OPEN_ON_PHONE
-        } else if pair_next && discovery(s).is_some_and(|phone| phone.pair_requested) {
+        let detail = if ask_to_open {
+            present::OPEN_KITE
+        } else if unpaired && discovery(s).is_some_and(|phone| phone.pair_requested) {
             "Your phone is asking to pair."
         } else {
             card.detail.as_str()
@@ -1178,7 +1177,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_details(raw.into());
         ui.set_more_details(!card.details.is_empty());
         ui.set_stops(v.state() == Some(Tunnel::Reconnecting));
-        ui.set_main_pair(pair_next || recovery);
+        ui.set_main_pair(unpaired || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(
             if recovery {
@@ -1193,7 +1192,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             }
             .into(),
         );
-        ui.set_action_enabled(card.enabled || pair_next || recovery);
+        ui.set_action_enabled(card.enabled || unpaired || recovery);
         ui.set_action_pending(
             match s.action_pending {
                 Some(Action::Connect) => "Connecting",
