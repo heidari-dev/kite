@@ -461,8 +461,14 @@ disconnect, Windows may download everything it missed.
   lookups, the clock, certificates and Windows' check for an Internet connection.
 - Nothing is changed for good: no service, registry entry, hosts file or firewall rule of yours. The
   block goes when you turn it off, disconnect, or restart Windows, and also when the service crashes.
-- With a second VPN on the computer, DNS over HTTPS set in Windows, or in proxy mode, Windows may still
-  look for updates, because Kite does not see its name lookups then.
+- Also stopped, because Windows does not tell them apart from its updates: downloads that a program
+  hands to Windows' background transfer service (BITS) instead of doing them itself, signing in to a
+  Microsoft account in Windows' settings, web folders mapped as a drive (WebDAV), Windows' services per
+  user (clipboard sync, nearby sharing and the like), and services in `svchost.exe` that have no service
+  SID or were installed after Kite connected.
+- Where Windows runs several services in one process, with little memory or after a tweak that groups them,
+  some of the listed services can still get out. Kite leaves such a process alone, since name lookups may
+  be in it.
 - If Windows refuses the filters, Kite stays connected without them, and `kite status` says so.
 
 ## kite data
