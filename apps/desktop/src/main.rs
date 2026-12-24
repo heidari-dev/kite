@@ -646,6 +646,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
                     repaint(&ui);
                 }
                 WindowEvent::Focused(_) | WindowEvent::Resized(_) => pace(&ui),
+                WindowEvent::MouseWheel { .. } if ui.get_wheel_changes() => {
+                    ui.set_wheel_changes(false);
+                    ui.set_wheel_turned(ui.get_wheel_turned().wrapping_add(1));
+                    return EventResult::PreventDefault;
+                }
                 _ => {}
             }
         }
