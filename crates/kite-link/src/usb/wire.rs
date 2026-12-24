@@ -65,7 +65,7 @@ pub fn encode(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> io::Result<Vec
 pub const CHUNK: usize = 16 * 1024;
 /// Reads of one USB packet kept queued behind the data: for the next header and the start of its data, so
 /// that the bus does not wait for us between the two.
-const AHEAD: usize = 4;
+const AHEAD: usize = 8;
 
 /// How much the next USB read may ask for. A bulk read ends when it is full or at a short packet, and
 /// the phone sends no empty packet after data that fills its last one. So a read that asks for more
