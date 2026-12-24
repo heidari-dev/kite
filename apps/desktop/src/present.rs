@@ -188,6 +188,9 @@ pub fn explain(raw: &str) -> (String, String) {
          Without the phone, restarting the computer lifts it."
     } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
+    } else if has(&["no driver"]) {
+        "Windows has no driver for this phone's USB debugging. Install the USB driver of the phone's maker, \
+         or use WiFi."
     } else if has(&["not paired", "no paired"]) {
         "This computer is not paired with the phone yet."
     } else if has(&["no phone answered"]) {

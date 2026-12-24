@@ -87,20 +87,16 @@ pub async fn devices() -> io::Result<Vec<(String, String)>> {
 }
 
 /// Adds the phones on the bus that the adb server does not list: without USB debugging, or on Windows
-/// without a driver for it. adb lists nothing for those.
-fn add_unreached(
-    adb: &mut Vec<(String, String)>,
-    native: Vec<(String, String)>,
-    needs_driver: bool,
-) {
+/// without a driver for it. One that has both and is not listed either has to be plugged in again.
+fn add_unreached(adb: &mut Vec<(String, String)>, native: Vec<(String, String)>, windows: bool) {
     for (serial, state) in native {
         if adb.iter().any(|(known, _)| *known == serial) {
             continue;
         }
-        if state == "no-adb" {
+        if state != "device" {
             adb.push((serial, state));
-        } else if needs_driver && state == "device" {
-            adb.push((serial, "no-driver".into()));
+        } else if windows {
+            adb.push((serial, "offline".into()));
         }
     }
 }
@@ -112,18 +108,20 @@ fn native_media_hints_do_not_override_the_adb_server() {
         vec![
             ("phone".into(), "no-adb".into()),
             ("media".into(), "no-adb".into()),
+            ("two-configurations".into(), "no-driver".into()),
             ("unlisted".into(), "device".into()),
         ]
     };
     let mut expected = vec![
         ("phone".to_owned(), "unauthorized".to_owned()),
         ("media".into(), "no-adb".into()),
+        ("two-configurations".into(), "no-driver".into()),
     ];
     for windows in [false, true] {
         let mut adb = vec![("phone".into(), "unauthorized".into())];
         add_unreached(&mut adb, native(), windows);
         if windows {
-            expected.push(("unlisted".into(), "no-driver".into()));
+            expected.push(("unlisted".into(), "offline".into()));
         }
         assert_eq!(adb, expected);
     }

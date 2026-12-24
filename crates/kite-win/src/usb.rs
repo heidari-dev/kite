@@ -271,6 +271,46 @@ pub fn open_adb(
     })
 }
 
+/// Whether Windows gave the phone's ADB interface a driver. Without one no program can reach it, adb neither.
+pub fn adb_has_driver(parent_instance_id: &OsStr, interface_number: u8) -> bool {
+    let parent_wide = crate::wide(parent_instance_id);
+    let mut parent = 0u32;
+    // SAFETY: `parent_wide` is null-terminated; `parent` receives the devnode handle.
+    if unsafe { CM_Locate_DevNodeW(&mut parent, parent_wide.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
+        != CR_SUCCESS
+    {
+        // Unplugged meanwhile.
+        return true;
+    }
+    let service = |node| devnode_string_prop(node, &DEVPKEY_Device_Service).unwrap_or_default();
+    let mut children = Vec::new();
+    let mut child = 0u32;
+    // SAFETY: `parent` is a valid devnode and `child` receives its first child.
+    let mut rc = unsafe { CM_Get_Child(&mut child, parent, 0) };
+    while rc == CR_SUCCESS {
+        let hardware = devnode_string_list_prop(child, &DEVPKEY_Device_HardwareIds);
+        children.push((hardware, service(child)));
+        let mut next = 0u32;
+        // SAFETY: `child` is a valid devnode and `next` receives its next sibling.
+        rc = unsafe { CM_Get_Sibling(&mut next, child, 0) };
+        child = next;
+    }
+    reaches_adb(&service(parent), &children, interface_number)
+}
+
+/// `children` are the hardware IDs and the driver service of each part that Windows split the phone into.
+fn reaches_adb(parent: &str, children: &[(Vec<String>, String)], interface: u8) -> bool {
+    if !parent.eq_ignore_ascii_case("usbccgp") {
+        // A phone that is only ADB has WinUSB itself. A maker's driver names the parts its own way. Any other
+        // driver has the whole phone, as MTP has when the phone offers two USB configurations.
+        return parent.eq_ignore_ascii_case("winusb") || !children.is_empty();
+    }
+    let part = format!("&mi_{interface:02x}");
+    children.iter().any(|(hardware, service)| {
+        !service.is_empty() && hardware.iter().any(|id| contains_ci(id, &part))
+    })
+}
+
 fn find_child_interface_path(
     parent_instance_id: &OsStr,
     interface_number: u8,
@@ -883,6 +923,23 @@ fn parse_guid(s: &str) -> Option<GUID> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As Windows Server 2022 and 2025 set up phones with these descriptors.
+    #[test]
+    fn a_phone_without_a_driver_for_adb_is_told_from_the_others() {
+        let part = |id: &str, service: &str| (vec![id.to_string()], service.to_string());
+        let mtp = part(r"USB\VID_18D1&PID_4EE2&MI_00", "WUDFWpdMtp");
+        let adb = |service| part(r"USB\VID_18D1&PID_4EE2&MI_01", service);
+        assert!(reaches_adb("usbccgp", &[mtp.clone(), adb("WINUSB")], 1));
+        assert!(!reaches_adb("usbccgp", &[mtp.clone(), adb("")], 1));
+        assert!(!reaches_adb("usbccgp", &[mtp], 1));
+        assert!(reaches_adb("WINUSB", &[], 0));
+        // Two configurations: MTP, or a modem, has the whole phone.
+        assert!(!reaches_adb("WUDFWpdMtp", &[], 1));
+        assert!(!reaches_adb("usbser", &[], 3));
+        let samsung = part(r"USB\VID_04E8&PID_6860&ADB", "WINUSB");
+        assert!(reaches_adb("dg_ssudbus", &[samsung], 3));
+    }
 
     #[test]
     fn parses_windows_registry_guids() {

@@ -459,8 +459,8 @@ struct Worker {
     #[cfg(windows)]
     pending_connect: Option<Request>,
     slow_at: Option<Instant>,
-    /// Since when a phone without a driver is listed.
-    no_driver_at: Option<Instant>,
+    /// Since when a phone is listed that has no driver or is offline.
+    stuck_at: Option<Instant>,
     /// When the last `PairStart` was answered.
     pair_at: Option<Instant>,
     #[cfg(not(windows))]
@@ -534,7 +534,7 @@ impl Worker {
             #[cfg(windows)]
             pending_connect: None,
             slow_at: None,
-            no_driver_at: None,
+            stuck_at: None,
             pair_at: None,
             #[cfg(not(windows))]
             display_answer: None,
@@ -921,11 +921,13 @@ impl Worker {
         match call(&self.socket, &Request::Devices {}, POLL_WAIT).await {
             Ok(r) => {
                 let mut devices = r.devices.unwrap_or_default();
-                // Windows sees a phone a moment before adb lists it; only one that stays so has no driver.
-                if !devices.iter().any(|d| d.state == "no-driver") {
-                    self.no_driver_at = None;
-                } else if self.no_driver_at.get_or_insert_with(Instant::now).elapsed() < SLOW {
-                    devices.retain(|d| d.state != "no-driver");
+                // Windows sees a phone a moment before its driver is there and adb lists it; only one that
+                // stays so needs help.
+                let stuck = |d: &kite_ipc::Device| matches!(&*d.state, "no-driver" | "offline");
+                if !devices.iter().any(stuck) {
+                    self.stuck_at = None;
+                } else if self.stuck_at.get_or_insert_with(Instant::now).elapsed() < SLOW {
+                    devices.retain(|d| !stuck(d));
                 }
                 self.view.devices = devices;
                 self.view.devices_error = None;
@@ -1138,7 +1140,7 @@ mod tests {
             w.view.devices.is_empty(),
             "adb may still be about to list it"
         );
-        w.no_driver_at = Some(Instant::now() - SLOW);
+        w.stuck_at = Some(Instant::now() - SLOW);
         w.poll(true).await;
         assert_eq!(w.view.devices.len(), 1);
     }

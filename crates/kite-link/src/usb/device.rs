@@ -71,6 +71,17 @@ fn device_state(interfaces: impl Iterator<Item = (u8, u8, u8)>) -> Option<&'stat
     media.then_some("no-adb")
 }
 
+/// Whether the system lets anything reach the phone's ADB interface.
+fn has_driver(info: &DeviceInfo, interface: u8) -> bool {
+    #[cfg(windows)]
+    return kite_win::usb::adb_has_driver(info.instance_id(), interface);
+    #[cfg(not(windows))]
+    {
+        let _ = (info, interface);
+        true
+    }
+}
+
 /// USB descriptors can show an ADB or media interface. Only opening ADB checks authorization.
 pub async fn devices() -> io::Result<Vec<(String, String)>> {
     Ok(nusb::list_devices()
@@ -81,6 +92,13 @@ pub async fn devices() -> io::Result<Vec<(String, String)>> {
                 info.interfaces()
                     .map(|i| (i.class(), i.subclass(), i.protocol())),
             )?;
+            let adb = info
+                .interfaces()
+                .find(|i| (i.class(), i.subclass(), i.protocol()) == ADB);
+            let state = match adb {
+                Some(i) if !has_driver(&info, i.interface_number()) => "no-driver",
+                _ => state,
+            };
             Some((serial.to_owned(), state.to_owned()))
         })
         .collect())
@@ -327,6 +345,13 @@ impl AsyncWrite for Usb {
 /// it. `key_path` is the ADB key this computer shows the phone.
 pub async fn open(serial: Option<&str>, key_path: &Path) -> io::Result<crate::Stream> {
     let phone = select(phones().await?, serial)?;
+    if !has_driver(&phone.info, phone.interface) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows has no driver for this phone's USB debugging; install the USB driver of the phone's \
+             maker, or use WiFi",
+        ));
+    }
     let claim = Claim::new(&phone.serial)?;
     let path = key_path.to_path_buf();
     // The first time this makes a key, which takes a while.

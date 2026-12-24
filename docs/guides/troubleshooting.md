@@ -30,7 +30,9 @@ Unplug, replug and tap Allow. Kite waits 60 seconds for the tap.
 **The phone is "offline".** Unplug and replug it.
 
 **"Phone needs a USB driver", on Windows.** The phone offers USB debugging, but Windows has no driver
-for it. Install the USB driver from the phone maker's support site, then plug the phone in again.
+for it. Most phones need none. A few describe themselves to Windows in a way that makes it take the whole
+phone for a media device or a modem; adb does not see them either. Install the USB driver from the phone
+maker's support site, then plug the phone in again. Or use WiFi, which needs no driver.
 
 **A USB media device is listed without ADB.** If it is your phone, turn on USB debugging. If it is on
 already, unplug the cable, plug it in again and pick **File transfer** in the phone's USB notification;
