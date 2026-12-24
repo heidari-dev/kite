@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.format.Formatter
 import io.github.heidaridev.kite.ffi.Relay
 import io.github.heidaridev.kite.ffi.Stats
