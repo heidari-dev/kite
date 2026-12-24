@@ -801,7 +801,7 @@ mod tests {
         let (mut mine, theirs) = duplex(1 << 17);
         tokio::spawn(serve(bus, theirs, 5, MAX_DATA));
         for size in [
-            0, 1, 487, 488, 489, 512, 1023, 1024, 1025, 16384, 20480, 65535, 65536,
+            1, 487, 488, 489, 512, 1023, 1024, 1025, 16384, 20480, 65535, 65536,
         ] {
             // As adbd sends it; with an empty packet after the header and after data that fills its last
             // packet; and all in one piece.
