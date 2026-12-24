@@ -56,8 +56,7 @@ internal object WifiShare {
     var synced = false
         private set
 
-    // The two below belong to the service's worker thread.
-    private var wanted: List<String>? = null
+    // The ones below belong to the service's worker thread.
     private var advert: Advert? = null
     private var gate: RootGate? = null
     private var gateFailures = 0
@@ -107,22 +106,12 @@ internal object WifiShare {
         }
         // Also while the switch is off: the first steps say it before WiFi is chosen.
         blockedByVpn = blocked
-        if (relay == null) {
-            wanted = null
-            synced = false
-        } else if (want == wanted && error == null) {
-            // Nothing to redo, but a switch toggled since the last pass is answered all the same.
-            synced = true
-            return
-        } else {
-            wanted = want
-        }
         try {
+            // Also when the addresses are the same: Android closes the listener when one goes away, and it can be
+            // back before the next look. An address that did not bind (a hotspot not ready yet) is tried again too.
             val up = relay?.shareWifi(want) ?: emptyList()
             listening = up
             error = null
-            // An address that did not bind (a hotspot not ready yet) is tried again at the next look.
-            if (up.size < want.size) wanted = null
             if (up.isEmpty()) {
                 advert?.close()
                 advert = null
@@ -150,8 +139,6 @@ internal object WifiShare {
             running.stop()
             gate = null
             relay?.shareGate(null)
-            // The relay's own listeners are set up from scratch below.
-            wanted = null
             if (running.state == RootGate.State.FAILED && use) {
                 gateFailures++
                 if (!running.ran || gateFailures >= MAX_GATE_FAILURES) {
@@ -186,7 +173,6 @@ internal object WifiShare {
         gate?.stop()
         gate = null
         gateFailures = 0
-        wanted = null
         refused = true
         setRootEnabled(context, false)
     }
