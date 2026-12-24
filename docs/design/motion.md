@@ -198,6 +198,8 @@ These are requirements for every platform, not tuning notes.
 
 - Animate transform (translate, rotate, scale) and opacity only. No path morphing, no size or
   layout changes, no filters or blur.
+- While the desktop window says "Looking for your phone", three dots come one by one after it, a change
+  every 500 ms, and start over. In reduced motion all three stand still.
 - Zero CPU when idle. In Disconnected, Error and every reduced-motion state nothing is scheduled:
   no timer, no frame callback, no running animator.
 - Loops run only while the kite can be seen. Pause them when the window is minimised, hidden,

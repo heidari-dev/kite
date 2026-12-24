@@ -616,7 +616,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     let cancel_pairing = windows_pair::wire(ui, cmds);
 
     // Closing the window hides it; the tray keeps the program alive.
-    let v = visible.clone();
+    let (handle, v) = (ui.as_weak(), visible.clone());
     #[cfg(not(windows))]
     let cancel_pairing = cmds.clone();
     ui.window().on_close_requested(move || {
@@ -626,6 +626,9 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         let _ = cancel_pairing.send(Cmd::PairCancel);
         v.store(false, Ordering::Relaxed);
         with_state(|s| s.open = false);
+        if let Some(ui) = handle.upgrade() {
+            ui.set_searching(false);
+        }
         TICK.with(Timer::stop);
         slint::CloseRequestResponse::HideWindow
     });
@@ -1262,6 +1265,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_choosing(s.choosing.is_some());
         ui.set_stops(v.state() == Some(Tunnel::Reconnecting) || v.looking());
         ui.set_main_pair(unpaired || recovery);
+        ui.set_searching(v.looking() && s.open);
         ui.set_pair_again(recovery);
         ui.set_action_label(
             if recovery {
