@@ -118,6 +118,11 @@ class RelayService : Service() {
                 } finally {
                     key.fill(0)
                 }
+                // As in the phone's settings, which most makers fill with the model.
+                started.setName(
+                    Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
+                        ?: Build.MODEL.orEmpty(),
+                )
                 paired = peers
                 loaded = true
                 running = started

@@ -38,7 +38,7 @@ fn main() -> io::Result<()> {
         attempt.phone_accepted(deadline).await?;
         println!("accepted");
         lines.recv().await;
-        let (phone, _) = attempt.confirm_display_with_io().await?;
+        let (pair::Phone { key: phone, .. }, _) = attempt.confirm_display_with_io().await?;
         println!("paired");
         lines.recv().await;
         while tokio::time::timeout(Duration::from_secs(2), lines.recv())

@@ -84,6 +84,7 @@ pub async fn run_with(
             on: store.auto_connect(),
             ..Auto::default()
         },
+        names: store.phone_names(),
         ..Inner::default()
     };
     let data = Arc::<Data>::default();
@@ -259,7 +260,9 @@ struct Inner {
     /// The kill switch of an earlier run of the daemon blocks traffic, and nothing was started since.
     standing: bool,
     auto: Auto,
-    /// The USB serial each stored phone last answered a probe on; only keys still stored.
+    /// The USB serial each stored phone last answered on, for one that tells no name; only keys still stored.
+    serials: HashMap<[u8; KEY_LEN], String>,
+    /// What the stored phones call themselves, as the store has it.
     names: HashMap<[u8; KEY_LEN], String>,
 }
 
@@ -468,7 +471,12 @@ impl Daemon {
             // Open to every caller that may connect: it only takes trust away (see the threat model).
             Request::RemovePeer { key } => match self.store.remove_phone(&key) {
                 Ok(phone) => {
-                    self.inner().names.remove(&phone);
+                    let mut inner = self.inner();
+                    inner.serials.remove(&phone);
+                    if inner.names.remove(&phone).is_some() {
+                        self.save_names(&inner);
+                    }
+                    drop(inner);
                     // The open tunnel to it ends too, and it is not dialled again.
                     if let Some(active) = &self.inner().session {
                         active.shared.unpair(&phone);
@@ -488,7 +496,7 @@ impl Daemon {
             .map(|k| PairedPhone {
                 key: hex(k),
                 fingerprint: pair::fingerprint(k).unwrap_or_default(),
-                name: inner.names.get(k).cloned(),
+                name: inner.names.get(k).or(inner.serials.get(k)).cloned(),
             })
             .collect();
         Response {
@@ -513,6 +521,7 @@ impl Daemon {
                 mode: None,
                 kill_switch: inner.standing,
                 error: inner.standing.then(|| STILL_BLOCKED.to_string()),
+                phone: None,
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
@@ -542,6 +551,7 @@ impl Daemon {
                         _ => a.kill_switch,
                     },
                     error,
+                    phone: a.shared.phone().and_then(|k| inner.names.get(&k).cloned()),
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
@@ -1017,10 +1027,13 @@ impl Daemon {
         };
         match reply {
             Ok((availability, phone)) => {
-                if let (Some(phone), Transport::Usb(Some(serial))) = (phone, transport) {
-                    let mut inner = self.inner();
-                    inner.names.retain(|k, _| phones.contains(k));
-                    inner.names.insert(phone, serial.clone());
+                if let Some(phone) = phone {
+                    if let Transport::Usb(Some(serial)) = transport {
+                        let mut inner = self.inner();
+                        inner.serials.retain(|k, _| phones.contains(k));
+                        inner.serials.insert(phone.key, serial.clone());
+                    }
+                    self.learn_name(phone);
                 }
                 Response {
                     pair_requested: Some(availability == pair::PhoneAvailability::PairRequested),
@@ -1035,6 +1048,23 @@ impl Daemon {
                 }
             }
             Err(e) => Response::err(e.to_string()),
+        }
+    }
+
+    /// Keeps what a paired phone calls itself.
+    fn learn_name(&self, phone: pair::Phone) {
+        let Some(name) = phone.name else { return };
+        let mut inner = self.inner();
+        if inner.names.get(&phone.key) == Some(&name) {
+            return;
+        }
+        inner.names.insert(phone.key, name);
+        self.save_names(&inner);
+    }
+
+    fn save_names(&self, inner: &Inner) {
+        if let Err(e) = self.store.save_phone_names(&inner.names) {
+            eprintln!("kite: cannot keep the phones' names: {e}");
         }
     }
 
@@ -1176,9 +1206,13 @@ impl Daemon {
         self.store_pair_result(result)
     }
 
-    fn store_pair_result(&self, result: io::Result<[u8; 32]>) -> Response {
-        match result.and_then(|phone| self.store.add_phone(phone).map(|()| phone)) {
-            Ok(phone) => peers(vec![hex(&phone)]),
+    fn store_pair_result(&self, result: io::Result<pair::Phone>) -> Response {
+        match result.and_then(|phone| self.store.add_phone(phone.key).map(|()| phone)) {
+            Ok(phone) => {
+                let key = hex(&phone.key);
+                self.learn_name(phone);
+                peers(vec![key])
+            }
             Err(e) => Response::err(e.to_string()),
         }
     }
@@ -2034,7 +2068,7 @@ mod tests {
             daemon.store.add_phone(*phone).unwrap();
         }
         let stored = daemon.store.phones().unwrap();
-        daemon.inner().names.insert(stored[1], "Pixel-8".into());
+        daemon.inner().serials.insert(stored[1], "Pixel-8".into());
 
         let r = daemon.handle(Request::Peers {}, false).await;
         assert_eq!(r.peers.unwrap().len(), MAX_LISTED + 2);
@@ -2053,7 +2087,22 @@ mod tests {
         };
         assert!(daemon.handle(remove, false).await.ok);
         assert!(!daemon.store.phones().unwrap().contains(&stored[1]));
-        assert!(daemon.inner().names.is_empty());
+        assert!(daemon.inner().serials.is_empty());
+        // Its own name goes before the serial, and is kept for the next start of the daemon.
+        let phone = |name: &str| pair::Phone {
+            key: stored[2],
+            name: Some(name.into()),
+        };
+        daemon.inner().serials.insert(stored[2], "SERIAL".into());
+        for name in ["Galaxy A17", "Sara's phone"] {
+            daemon.learn_name(phone(name));
+            let r = daemon.handle(Request::Peers {}, false).await;
+            assert_eq!(r.paired_phones.unwrap()[1].name.as_deref(), Some(name));
+            assert_eq!(daemon.store.phone_names()[&stored[2]], name);
+        }
+        let key = hex(&stored[2]);
+        assert!(daemon.handle(Request::RemovePeer { key }, false).await.ok);
+        assert!(daemon.store.phone_names().is_empty());
         // Adding a phone still needs one.
         let r = daemon
             .handle(
