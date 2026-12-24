@@ -800,16 +800,40 @@ mod tests {
         };
         let (mut mine, theirs) = duplex(1 << 17);
         tokio::spawn(serve(bus, theirs, 5, MAX_DATA));
-        for size in [1, 512, 1023, 1024, 1025, 16384, 20480, 65535, 65536] {
-            let p = wire::encode(WRTE, 5, LOCAL_ID, &vec![7; size]).unwrap();
-            tx.send(p[..wire::HEADER_LEN].to_vec()).unwrap();
-            for part in p[wire::HEADER_LEN..].chunks(512) {
-                tx.send(part.to_vec()).unwrap();
+        for size in [
+            0, 1, 487, 488, 489, 512, 1023, 1024, 1025, 16384, 20480, 65535, 65536,
+        ] {
+            // As adbd sends it; with an empty packet after the header and after data that fills its last
+            // packet; and all in one piece.
+            for way in 0..3 {
+                let p = wire::encode(WRTE, 5, LOCAL_ID, &vec![7; size]).unwrap();
+                let (header, data) = p.split_at(wire::HEADER_LEN);
+                match way {
+                    2 => p
+                        .chunks(512)
+                        .for_each(|part| tx.send(part.to_vec()).unwrap()),
+                    _ => {
+                        tx.send(header.to_vec()).unwrap();
+                        if way == 1 {
+                            tx.send(Vec::new()).unwrap();
+                        }
+                        data.chunks(512)
+                            .for_each(|part| tx.send(part.to_vec()).unwrap());
+                        if way == 1 && size % 512 == 0 {
+                            tx.send(Vec::new()).unwrap();
+                        }
+                    }
+                }
+                let mut got = vec![0; size];
+                let all = timeout(Duration::from_secs(1), mine.read_exact(&mut got)).await;
+                assert!(all.is_ok(), "{size} bytes did not arrive, way {way}");
             }
-            let mut got = vec![0; size];
-            let all = timeout(Duration::from_secs(1), mine.read_exact(&mut got)).await;
-            assert!(all.is_ok(), "{size} bytes did not arrive");
         }
+        // What follows the last aligned one is read as well.
+        tx.send(wire::encode(CLSE, 5, LOCAL_ID, &[]).unwrap())
+            .unwrap();
+        let end = timeout(Duration::from_secs(1), mine.read(&mut [0; 1])).await;
+        assert_eq!(end.unwrap().unwrap(), 0);
     }
 
     /// Kite was killed in the middle of a packet: the rest of its data comes first.
