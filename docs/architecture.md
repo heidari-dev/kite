@@ -138,6 +138,35 @@ stream that moved some bytes waits until its own are, so streams take turns, and
 worth at a time. Waiting happens where Kite reads and writes the streams, so the yamux and TCP windows
 slow the sender down and no queue grows. Without a limit this costs one atomic read per call.
 
+### Blocking Microsoft's connections
+
+Windows only, off by default (`kite block-microsoft on`). While a session is connected the daemon holds
+block filters at the ALE connect layers, IPv4 and IPv6, in a sublayer of their own
+(`kite-win::firewall::microsoft`). They match who connects: a service by its SID, a program by its file
+name, a packaged app by the package family in its token. Addresses would not do, since Windows Update,
+Microsoft's websites and those of its customers share servers. The WebView2 windows of a sandboxed app
+run under that app's package, and those of other makers' programs do not, so the shared
+`msedgewebview2.exe` needs no filter.
+
+The update services connect as whoever asked them to, a user or the system, and then the token that a
+filter sees has the SID of no service. So `svchost.exe` gets out only with the SID of a service that is not
+on the list; Kite reads which services there are when the filters go up. One thing this cannot tell apart:
+BITS connects the same way when a user's program hands it a download, so those downloads are refused too,
+and so are Windows' services per user, which have no service SID.
+With little memory, or a setting that groups them, Windows puts many services into one process, whose
+token has the SIDs of all of them. Such a process gets out when it acts for itself, because name lookups may be in it.
+
+While the filters are up, Kite also answers lookups in the tunnel for the names of updates and reports with
+"does not exist", in plain and in encrypted mode, so that Windows gives up sooner. The names come from the
+endpoint lists that Microsoft publishes. Lookups that do not go through Kite are not answered there: in
+proxy mode, with a second VPN's own DNS or with DNS over HTTPS set in Windows, the filters do it alone.
+
+The filters belong to a dynamic session of the filtering engine: Windows removes them when the daemon
+closes it or ends, however it ends. There are only blocks, so beside the kill switch, the DNS guard and
+another VPN's filters they can make a decision stricter and nothing else. They go up in one transaction,
+so a failure leaves none, the connection goes on without them, and `status` reports it. While the setting
+is off the engine is not opened and a lookup is passed on unread, as before.
+
 ## A second VPN on the computer
 
 Where the phone's VPN gives only a way out, a second VPN or proxy on the computer can run over Kite

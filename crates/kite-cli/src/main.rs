@@ -19,6 +19,7 @@ mod daemon;
 mod data;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod flows;
+mod microsoft;
 mod proxy;
 #[cfg(target_os = "linux")]
 mod route;
@@ -65,6 +66,10 @@ const USAGE: &str = "usage:
   kite encrypted-dns [on|off]
       With --tun, look names up in DNS over TLS, through the phone like everything else. Off until
       turned on; a change applies at once. Without an argument, show the setting.
+  kite block-microsoft [on|off]
+      Windows: while connected, keep Windows Update, the Store, Defender updates, OneDrive, Office,
+      Outlook, Teams and the like offline. Security updates stop too. Edge and websites keep
+      working. Off until turned on; a change applies at once. Without an argument, show the setting.
   kite data [reset | limit GB | limit off | speed MBPS | speed off]
       Show how much was sent and received through the phone, start counting again, disconnect
       when that much is used, or go no faster than MBPS each way.
@@ -161,6 +166,7 @@ fn run(args: &[String], socket: &Path, foreground: bool) -> io::Result<()> {
         Some("disconnect" | "devices") => daemon_only(args, socket),
         Some("auto-connect") => auto_connect(&args[1..], socket),
         Some("encrypted-dns") => encrypted_dns(&args[1..], socket),
+        Some("block-microsoft") => block_microsoft(&args[1..], socket),
         Some("data") => data_command(&args[1..], socket),
         Some("status") => block_on(status(socket), false),
         Some("restore") => block_on(restore(), false),
@@ -316,6 +322,15 @@ fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
     )
 }
 
+/// `block-microsoft [on|off]`, which the daemon keeps.
+#[cfg(any(unix, windows))]
+fn block_microsoft(args: &[String], socket: &Path) -> io::Result<()> {
+    block_on(
+        client::block_microsoft(socket, on_off("block-microsoft", args)?),
+        false,
+    )
+}
+
 /// `data [reset | limit GB|off | speed MBPS|off]`, which the daemon keeps.
 #[cfg(any(unix, windows))]
 fn data_command(args: &[String], socket: &Path) -> io::Result<()> {
@@ -363,6 +378,11 @@ fn auto_connect(args: &[String], socket: &Path) -> io::Result<()> {
 
 #[cfg(not(any(unix, windows)))]
 fn data_command(args: &[String], socket: &Path) -> io::Result<()> {
+    daemon_only(args, socket)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn block_microsoft(args: &[String], socket: &Path) -> io::Result<()> {
     daemon_only(args, socket)
 }
 
@@ -586,6 +606,8 @@ async fn connect(c: Connect) -> io::Result<()> {
     let store = store::Store::open()?;
     let shared = session::Shared::default();
     shared.dns.set(store.encrypted_dns());
+    // Off cannot fail, and why on failed is told once the tunnel is up.
+    let _ = shared.microsoft.set(store.block_microsoft());
     let relay = c.transport.to_string();
     let params = session::Params {
         transport: c.transport,

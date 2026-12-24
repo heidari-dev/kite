@@ -32,6 +32,8 @@
 //! first packet of a flow. They keep working until they close, or until the routes of the tunnel
 //! catch them.
 
+pub mod microsoft;
+
 use crate::{check, wide};
 use std::ffi::c_void;
 use std::io;

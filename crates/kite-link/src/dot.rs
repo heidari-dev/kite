@@ -66,13 +66,39 @@ impl Question {
 
     /// Tells the program that the lookup failed (SERVFAIL).
     fn fail(&self) {
-        let mut m = self.message[..self.end].to_vec();
-        // An answer; the opcode and "recursion desired" stay as they were asked.
-        m[2] = m[2] & 0x79 | 0x80;
-        m[3] = 0x82;
-        m[6..HEADER].fill(0);
-        let _ = self.answer.try_send(m);
+        let _ = self.answer.try_send(failed(&self.message[..self.end], 2));
     }
+}
+
+/// The answer to `question`, without its records, that says why there is none.
+fn failed(question: &[u8], code: u8) -> Vec<u8> {
+    let mut m = question.to_vec();
+    // An answer; the opcode and "recursion desired" stay as they were asked.
+    m[2] = m[2] & 0x79 | 0x80;
+    m[3] = 0x80 | code;
+    m[6..HEADER].fill(0);
+    m
+}
+
+/// The name a DNS query asks for, in lower case and without the last dot. None if `message` is not a query
+/// with one question.
+pub fn name(message: &[u8]) -> Option<String> {
+    let end = question_end(message)?;
+    let mut name = String::new();
+    let mut rest = &message[HEADER..end - 5];
+    while let Some((len, more)) = rest.split_first() {
+        let (label, more) = more.split_at_checked(usize::from(*len))?;
+        name += &String::from_utf8_lossy(label).to_ascii_lowercase();
+        name.push('.');
+        rest = more;
+    }
+    name.pop();
+    Some(name)
+}
+
+/// The answer to such a query that its name does not exist (NXDOMAIN).
+pub fn no_such_name(message: &[u8]) -> Option<Vec<u8>> {
+    Some(failed(&message[..question_end(message)?], 3))
 }
 
 /// Where the question of a DNS query ends.
@@ -173,7 +199,7 @@ fn frame(id: u16, message: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Cuts the next whole message off `buf`.
-fn unframe(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+pub fn unframe(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     let (len, rest) = buf.split_first_chunk::<2>()?;
     let len = usize::from(u16::from_be_bytes(*len));
     let message = rest.get(..len)?.to_vec();
@@ -193,6 +219,8 @@ pub fn fuzz(data: &[u8]) {
         let Some(q) = unframe(&mut buf).and_then(|m| Question::new(m, tx.clone())) else {
             break;
         };
+        assert!(name(&q.message).is_some());
+        assert!(question_end(&no_such_name(&q.message).unwrap()).is_none());
         q.fail();
         assert!(question_end(&rx.try_recv().unwrap()).is_none());
         pending.add(q, &mut out);

@@ -202,6 +202,8 @@ jobs:
       - run: scripts\fetch-sing-box.ps1 target\sing-box
       - name: TUN mode smoke test
         run: scripts\tun-smoke.ps1 target\release\kite.exe target\release\examples\relay-dev.exe -FakeVpn target\release\examples\fake-vpn.exe -SingBox target\sing-box\sing-box.exe
+      - name: Block Microsoft connections
+        run: scripts\block-microsoft.ps1 target\release\kite.exe target\release\examples\relay-dev.exe
 
   # The runner has passwordless sudo, so a utun device can be made and the routes and DNS settings
   # can change. The macOS-only code is linted here, since the Linux and Windows jobs do not build it.

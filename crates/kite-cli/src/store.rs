@@ -174,6 +174,17 @@ impl Store {
         }
     }
 
+    /// Whether "block Microsoft connections" is on: the file `block-microsoft` is there. It holds
+    /// back security updates, so on Unix one that other users can write counts as off; on Windows the
+    /// directory is closed to them.
+    pub fn block_microsoft(&self) -> bool {
+        open_private(&self.dir.join("block-microsoft")).is_ok()
+    }
+
+    pub fn set_block_microsoft(&self, on: bool) -> io::Result<()> {
+        self.set_number("block-microsoft", on.then_some(1))
+    }
+
     /// The counter of used data and when it started. A file that cannot be read starts it again: there is
     /// nothing better to go on.
     pub fn data_used(&self) -> Option<(u64, u64)> {
@@ -528,6 +539,16 @@ mod tests {
         let path = store.dir.join("encrypted-dns");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(store.encrypted_dns());
+
+        // This one stops security updates, so a file that others can write does not turn it on.
+        assert!(!store.block_microsoft());
+        store.set_block_microsoft(true).unwrap();
+        assert!(store.block_microsoft());
+        let path = store.dir.join("block-microsoft");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(!store.block_microsoft());
+        store.set_block_microsoft(false).unwrap();
+        assert!(!path.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

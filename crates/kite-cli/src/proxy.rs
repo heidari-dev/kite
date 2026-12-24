@@ -51,6 +51,8 @@ type OpenRequest = oneshot::Sender<yamux::Stream>;
 pub struct Dns {
     on: watch::Sender<bool>,
     error: Mutex<Option<String>>,
+    /// "Block Microsoft connections" is up: the names of its list do not exist, encrypted or not.
+    refuses: AtomicBool,
 }
 
 impl Default for Dns {
@@ -58,11 +60,28 @@ impl Default for Dns {
         Self {
             on: watch::channel(false).0,
             error: Mutex::default(),
+            refuses: AtomicBool::new(false),
         }
     }
 }
 
 impl Dns {
+    pub fn refuse_microsoft(&self, on: bool) {
+        self.refuses.store(on, Ordering::Relaxed);
+    }
+
+    pub fn refuses(&self) -> bool {
+        self.refuses.load(Ordering::Relaxed)
+    }
+
+    /// The answer to a lookup that does not go on.
+    fn refusal(&self, message: &[u8]) -> Option<Vec<u8>> {
+        if !self.refuses() || !crate::microsoft::refused(&dot::name(message)?) {
+            return None;
+        }
+        dot::no_such_name(message)
+    }
+
     pub fn set(&self, on: bool) {
         self.on.send_replace(on);
         self.say(None);
@@ -418,6 +437,14 @@ where
     request.extend_from_slice(&to.port().to_be_bytes());
     s.write_all(&request).await?;
     s.flush().await?;
+    connected(s).await
+}
+
+/// Reads the answers to a SOCKS5 greeting and request sent in one piece.
+async fn connected<S>(s: &mut S) -> io::Result<()>
+where
+    S: AsyncRead + Unpin,
+{
     let mut reply = [0; 6];
     s.read_exact(&mut reply).await?;
     let address = match (reply[3], reply[5]) {
@@ -448,15 +475,124 @@ fn asks_dns(first: &[u8]) -> Option<bool> {
     }
 }
 
-/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
-async fn lookups<L>(mut local: L, ask: mpsc::Sender<Question>) -> io::Result<()>
+/// The answer to tun2proxy's greeting, then to its request: connected.
+const CONNECTED: [u8; 12] = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+
+/// What a program said to port 53 next, by its length with the 2 bytes in front.
+enum Said {
+    /// A question that goes on.
+    Asked(usize),
+    /// A question that does not, and the answer to it.
+    Refused(usize, Vec<u8>),
+    /// Not all of it is here yet.
+    Part,
+    /// Something else than DNS.
+    Other,
+}
+
+fn look(said: &[u8], dns: &Dns) -> Said {
+    let Some((len, rest)) = said.split_first_chunk::<2>() else {
+        return Said::Part;
+    };
+    let len = usize::from(u16::from_be_bytes(*len));
+    if len > dot::MAX_QUESTION {
+        return Said::Other;
+    }
+    let Some(message) = rest.get(..len) else {
+        return Said::Part;
+    };
+    match dns.refusal(message) {
+        Some(no) => Said::Refused(2 + len, framed(&no)),
+        None if dot::name(message).is_some() => Said::Asked(2 + len),
+        None => Said::Other,
+    }
+}
+
+fn framed(message: &[u8]) -> Vec<u8> {
+    let mut framed = (message.len() as u16).to_be_bytes().to_vec();
+    framed.extend_from_slice(message);
+    framed
+}
+
+/// Answers the refused questions of a plain lookup until there is something for the phone: what the
+/// program said, and whether it is DNS. A program that says nothing at first waits for its server to
+/// speak, which DNS does not do.
+async fn screen<L>(local: &mut L, dns: &Dns) -> io::Result<(Vec<u8>, bool)>
 where
     L: AsyncRead + AsyncWrite + Unpin,
 {
-    // The greeting's answer, then the request's: connected.
-    local
-        .write_all(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await?;
+    local.write_all(&CONNECTED).await?;
+    let mut said = Vec::new();
+    let mut wait = Duration::from_secs(1);
+    loop {
+        match look(&said, dns) {
+            Said::Asked(_) => return Ok((said, true)),
+            Said::Other => return Ok((said, false)),
+            Said::Refused(len, no) => {
+                said.drain(..len);
+                local.write_all(&no).await?;
+                wait = QUESTION_TIMEOUT;
+            }
+            Said::Part => {
+                said.reserve(512);
+                match tokio::time::timeout(wait, local.read_buf(&mut said)).await {
+                    Ok(Ok(1..)) => wait = QUESTION_TIMEOUT,
+                    Err(_) if wait < QUESTION_TIMEOUT => return Ok((said, false)),
+                    _ => return Err(io::ErrorKind::UnexpectedEof.into()),
+                }
+            }
+        }
+    }
+}
+
+/// Passes on a plain lookup, `said` first, but for the refused questions. Whole messages at a time, so
+/// that an answer made here never lands inside one of the server's.
+async fn screened<L, S>(local: &mut L, server: &mut S, dns: &Dns, said: &[u8]) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut said, mut answers, mut asking) = (said.to_vec(), Vec::new(), true);
+    loop {
+        loop {
+            let len = match look(&said, dns) {
+                Said::Asked(len) => {
+                    server.write_all(&said[..len]).await?;
+                    len
+                }
+                Said::Refused(len, no) => {
+                    local.write_all(&no).await?;
+                    len
+                }
+                Said::Part => break,
+                Said::Other => return Err(io::ErrorKind::InvalidData.into()),
+            };
+            said.drain(..len);
+        }
+        server.flush().await?;
+        while let Some(answer) = dot::unframe(&mut answers) {
+            local.write_all(&framed(&answer)).await?;
+        }
+        said.reserve(512);
+        answers.reserve(BUF);
+        tokio::select! {
+            n = local.read_buf(&mut said), if asking => if n? == 0 {
+                asking = false;
+                server.shutdown().await?;
+            },
+            n = server.read_buf(&mut answers) => if n? == 0 {
+                return local.shutdown().await;
+            },
+        }
+    }
+}
+
+/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
+async fn lookups<L>(mut local: L, dns: &Dns, ask: mpsc::Sender<Question>) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite + Unpin,
+{
+    local.write_all(&CONNECTED).await?;
     let (mut r, mut w) = tokio::io::split(local);
     let (answer, mut answers) = mpsc::channel::<Vec<u8>>(16);
     let asked = async move {
@@ -471,6 +607,12 @@ where
             let Ok(Ok(message)) = tokio::time::timeout(QUESTION_TIMEOUT, read).await else {
                 return;
             };
+            if let Some(no) = dns.refusal(&message) {
+                if answer.send(no).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             // Not DNS: it must not go out as it is, and no resolver can answer it.
             let Some(question) = Question::new(message, answer.clone()) else {
                 return;
@@ -484,9 +626,7 @@ where
     let told = async {
         while let Some(message) = answers.recv().await {
             // It came with a 2-byte length.
-            let mut framed = (message.len() as u16).to_be_bytes().to_vec();
-            framed.extend_from_slice(&message);
-            w.write_all(&framed).await?;
+            w.write_all(&framed(&message)).await?;
         }
         io::Result::Ok(())
     };
@@ -519,17 +659,27 @@ async fn pipe<L>(
     };
     // Set for a plain lookup, which ends when encrypted DNS is turned on.
     let mut plain = None;
+    // What it said, and whether that is DNS, if it had to be looked at first.
+    let mut said = None;
     if let Some((dns, ask)) = dns {
         match asks_dns(&first[..n]) {
             Some(false) => {}
             Some(true) if dns.on() => {
                 tokio::select! {
                     () = gone => {}
-                    _ = lookups(local, ask) => {}
+                    _ = lookups(local, &dns, ask) => {}
                 }
                 return;
             }
-            Some(true) => plain = Some(dns),
+            Some(true) => {
+                if dns.refuses() {
+                    match screen(&mut local, &dns).await {
+                        Ok(first) => said = Some(first),
+                        Err(_) => return,
+                    }
+                }
+                plain = Some(dns);
+            }
             // What cannot be told apart from a lookup does not go on.
             None if dns.on() => return,
             None => {}
@@ -548,8 +698,19 @@ async fn pipe<L>(
     let ended = stream.ended.clone();
     let copy = async {
         stream.write_all(&first[..n]).await?;
+        if let (Some((said, is_dns)), Some(dns)) = (&said, &plain) {
+            stream.flush().await?;
+            // The program has this answer already.
+            connected(&mut stream).await?;
+            if *is_dns {
+                return screened(&mut local, &mut stream, dns, said).await;
+            }
+            stream.write_all(said).await?;
+        }
         stream.flush().await?;
-        tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF).await
+        tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF)
+            .await
+            .map(drop)
     };
     tokio::pin!(copy);
     tokio::select! {
@@ -874,6 +1035,79 @@ pub(crate) mod tests {
         assert!(open.await.is_err());
         let to: Vec<_> = noted.lock().unwrap().iter().map(|(to, _)| *to).collect();
         assert_eq!(to[..2], [web, plain]);
+    }
+
+    /// A name that "block Microsoft connections" refuses never leaves the computer, and every other lookup
+    /// goes on as it was asked.
+    #[tokio::test]
+    async fn refused_names_do_not_exist_and_others_go_on() {
+        // V10.events.data.microsoft.com, type A.
+        let mut refused = b"\0\x2f\x12\x34\x01\0\0\x01\0\0\0\0\0\0".to_vec();
+        for label in ["V10", "events", "data", "microsoft", "com"] {
+            refused.push(label.len() as u8);
+            refused.extend_from_slice(label.as_bytes());
+        }
+        refused.extend_from_slice(b"\0\0\x01\0\x01");
+        assert_eq!(refused.len(), 2 + 0x2f);
+        let mut answer = refused.clone();
+        answer[4..6].copy_from_slice(&[0x81, 0x83]);
+
+        let (tunnel, phone) = duplex(64 * 1024);
+        let noted = noting_phone(phone);
+        let (p, flows) = flow_proxy(tunnel);
+        let server = "192.0.2.9:53".parse().unwrap();
+        let sent = |i: usize| noted.lock().unwrap().get(i).map(|(_, sent)| sent.clone());
+
+        p.dns.refuse_microsoft(true);
+        let mut s = open_flow(&flows, server).await;
+        for _ in 0..2 {
+            s.write_all(&refused).await.unwrap();
+            let mut got = vec![0; answer.len()];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, answer);
+        }
+        assert_eq!(sent(0), None);
+        // Others of the same flow go on, and one between them still does not.
+        s.write_all(&[LOOKUP, &refused, LOOKUP].concat())
+            .await
+            .unwrap();
+        let mut got = vec![0; answer.len()];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, answer);
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        assert_eq!(sent(0).unwrap(), [LOOKUP, LOOKUP].concat()[..48]);
+
+        p.dns.set(true);
+        let mut s = open_flow(&flows, server).await;
+        s.write_all(&refused).await.unwrap();
+        let mut got = vec![0; answer.len()];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, answer);
+        assert_eq!(sent(1), None);
+        p.dns.set(false);
+
+        // Something else on that port goes on as it is, also when its server is to speak first.
+        for first in [&b"SSH-2.0-"[..], b""] {
+            let i = noted.lock().unwrap().len();
+            let mut s = open_flow(&flows, server).await;
+            s.write_all(first).await.unwrap();
+            if first.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            s.write_all(&[7; 48][first.len()..]).await.unwrap();
+            assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+            let sent = sent(i).unwrap();
+            assert_eq!(sent, [first, &[7; 48][first.len()..]].concat());
+        }
+
+        // Off: it goes to the phone like any other.
+        p.dns.refuse_microsoft(false);
+        let mut s = open_flow(&flows, server).await;
+        s.write_all(&refused).await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        // All that this phone takes.
+        assert_eq!(sent(3).unwrap(), refused[..48]);
     }
 
     /// With encrypted DNS on, a flow that does not say where it goes, or that is not DNS on port 53,

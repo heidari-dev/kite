@@ -14,6 +14,7 @@ kite disconnect
 kite devices
 kite auto-connect [on|off]
 kite encrypted-dns [on|off]
+kite block-microsoft [on|off]
 kite data [reset | limit GB | limit off | speed MBPS | speed off]
 kite status
 kite restore
@@ -23,7 +24,7 @@ kite --help | -h | help
 ```
 
 On Linux, macOS and Windows the tunnel is owned by the [daemon](#kite-daemon) (a systemd unit, a launchd daemon, a Windows
-service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns`, `data` and `status` talk to it. `pair`,
+service), and `pair`, `peers`, `connect`, `disconnect`, `devices`, `auto-connect`, `encrypted-dns`, `block-microsoft`, `data` and `status` talk to it. `pair`,
 `peers` and `connect` also take `--foreground`: they then run in the `kite` process itself, with the
 key and the paired phones of the user who runs it, and need no daemon. Every command takes `--socket
 PATH` to reach a daemon that listens somewhere other than `/run/kite/kite.sock` (`/var/run/kite/kite.sock` on macOS; on Windows the pipe
@@ -437,6 +438,39 @@ lookups. It still sees the address of every site you open, and for most sites th
 browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
 both from it.
 
+## kite block-microsoft
+
+```
+kite block-microsoft [on|off]
+```
+
+Windows only. With `on`, Windows' own updates and Microsoft's programs have no network while Kite is
+connected, so they use none of your phone's data. It is off until you turn it on. The daemon keeps the
+choice, and a change applies to the running connection at once, in TUN and in proxy mode. Without an
+argument the command shows the setting.
+
+**Security updates of Windows and Defender stop too.** It is your choice. When you turn it off, or
+disconnect, Windows may download everything it missed.
+
+- Blocked: Windows and driver updates, Delivery Optimization, the Store and its app updates, updates of
+  Edge, Defender's updates and cloud checks, OneDrive, Office, Outlook and Teams, diagnostics and error
+  reports, Widgets, Copilot, the online part of the Start menu's search, Xbox and Maps. Downloads that are
+  running when you turn it on are cut.
+- Not blocked: Edge itself and every website in every browser, so Outlook and Teams on the web work;
+  programs of other makers, also those that use WebView2; Visual Studio Code, GitHub, winget; name
+  lookups, the clock, certificates and Windows' check for an Internet connection.
+- Nothing is changed for good: no service, registry entry, hosts file or firewall rule of yours. The
+  block goes when you turn it off, disconnect, or restart Windows, and also when the service crashes.
+- Also stopped, because Windows does not tell them apart from its updates: downloads that a program
+  hands to Windows' background transfer service (BITS) instead of doing them itself, Firefox's own
+  updates among them, signing in to a Microsoft account in Windows' settings, web folders mapped as a
+  drive (WebDAV), Windows' services per user (clipboard sync, nearby sharing and the like), and services
+  in `svchost.exe` that have no service SID or were installed after Kite connected.
+- Where Windows runs several services in one process, with little memory or after a tweak that groups them,
+  some of the listed services can still get out. Kite leaves such a process alone, since name lookups may
+  be in it.
+- If Windows refuses the filters, Kite stays connected without them, and `kite status` says so.
+
 ## kite data
 
 ```
@@ -479,6 +513,7 @@ Prints the tunnel of the daemon:
 ```
 auto-connect: off
 encrypted DNS: off
+block Microsoft connections: off
 data used: 3.2 GB of 5 GB
 state: connected
 relay: 192.168.1.50:7000
@@ -489,7 +524,9 @@ uptime: 42s
 ```
 
 `auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
-`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns). `data used` is the counter of
+`encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns).
+`block Microsoft connections` is there on Windows only, see [kite block-microsoft](#kite-block-microsoft).
+`data used` is the counter of
 [kite data](#kite-data), with the limit if there is one. `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
 `last error` says why. `mode` is `all traffic through the tunnel` in TUN mode. With no daemon, it
 shows a tunnel started with `--foreground` instead: that kite listens on

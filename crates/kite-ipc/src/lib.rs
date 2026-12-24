@@ -124,6 +124,10 @@ pub enum Request {
     SetEncryptedDns {
         on: bool,
     },
+    /// Turns "block Microsoft connections" on or off, for the running tunnel too. Windows only.
+    SetBlockMicrosoft {
+        on: bool,
+    },
     /// Starts the counter of used data again from zero, now.
     ResetData {},
     /// Disconnects, and connects no more, once that many bytes are used; `None` turns it off.
@@ -308,6 +312,13 @@ pub struct Status {
     /// Encrypted DNS is on and no server answers, and why; names do not resolve then.
     #[serde(default)]
     pub dns_error: Option<String>,
+    /// Windows, its updates and Microsoft's programs stay offline while connected. None where the
+    /// daemon cannot do that: not on Windows, or older than it.
+    #[serde(default)]
+    pub block_microsoft: Option<bool>,
+    /// That is on and could not be put up for this connection, and why.
+    #[serde(default)]
+    pub block_microsoft_error: Option<String>,
     /// Proxy mode: where the proxy listens.
     #[serde(default)]
     pub listen: Option<SocketAddr>,
@@ -639,6 +650,8 @@ mod tests {
                 allow_phone_connect: true,
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
+                block_microsoft: Some(true),
+                block_microsoft_error: Some("the filtering engine is not running".into()),
                 listen: None,
                 data: None,
             }),
