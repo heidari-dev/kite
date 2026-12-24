@@ -531,8 +531,8 @@ fn show(
 ) -> Result<(), slint::PlatformError> {
     visible.store(true, Ordering::Relaxed);
     let _ = cmds.send(Cmd::Refresh);
-    // Opening a window that is already open changes nothing. One that was closed opens at rest in
-    // the state it is in: what changed meanwhile is not replayed, and the loops start from there.
+    // Opening a window that is already open only brings it back to the front. One that was closed opens at
+    // rest in the state it is in: what changed meanwhile is not replayed, and the loops start from there.
     let was_open = with_state(|s| std::mem::replace(&mut s.open, true));
     if !was_open {
         ui.global::<Theme>()
@@ -542,6 +542,11 @@ fn show(
         read_system_prefs(ui);
     }
     let shown = ui.show();
+    if was_open {
+        // It may be minimised or behind another window.
+        ui.window().set_minimized(false);
+        ui.window().with_winit_window(|w| w.focus_window());
+    }
     #[cfg(windows)]
     if shown.is_ok() {
         dress_window(ui);
