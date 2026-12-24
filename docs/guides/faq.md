@@ -142,7 +142,8 @@ Internet after the limit is reached.
 
 Yes. In Settings, turn on **Block Microsoft connections**: updates, the Store, OneDrive, Office and other
 programs of Microsoft get no network while Kite is connected. Edge and websites work as before. Security
-updates stop too, so turn it off when you are on a connection without a limit.
+updates stop too, and some other programs may not update in the background, so turn it off when you are
+on a connection without a limit.
 
 ## Can I use more than one computer?
 
