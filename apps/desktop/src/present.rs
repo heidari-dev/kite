@@ -197,6 +197,9 @@ pub fn explain(raw: &str) -> (String, String) {
         "The phone was not found. Check the cable and that USB debugging is on."
     } else if has(&["did not answer", "not listening"]) {
         "The phone did not answer. Open Kite on the phone and turn it on."
+    } else if has(&["no driver"]) {
+        "Windows has no driver for this phone's USB debugging. Install the USB driver of the phone's maker, \
+         or use WiFi."
     } else if raw.chars().count() <= 80 {
         // Already a short sentence of ours, in the daemon's lower case.
         let mut c = raw.chars();

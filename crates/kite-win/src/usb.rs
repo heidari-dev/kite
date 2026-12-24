@@ -52,8 +52,9 @@ use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
 
 /// Standard Google Android ADB WinUSB device interface GUID.
 const ADB_INTERFACE_GUID: GUID = GUID::from_u128(0xf72f_e0d4_cbcb_407d_8814_9ed6_73d0_dd6b);
-/// Bulk read chunk size; multiple of every USB max packet size (64, 512, 1024) for `RAW_IO`.
-const TRANSFER: usize = 16 * 1024;
+/// Says how much to read next from what the last read brought (nothing at first), so that no read asks
+/// for more than the phone will send. Must be a multiple of the pipe's max packet size, for `RAW_IO`.
+pub type NextRead = Box<dyn FnMut(&[u8]) -> usize + Send>;
 /// Largest buffered write coalesced into a single bulk transfer before an explicit flush.
 const MAX_OUT: usize = 64 * 1024;
 
@@ -226,8 +227,12 @@ impl AsyncWrite for WinUsbStream {
 }
 
 /// Opens the phone's child `WINUSB` ADB interface under `parent_instance_id` directly, bypassing
-/// non-`usbccgp` composite parent drivers.
-pub fn open_adb(parent_instance_id: &OsStr, interface_number: u8) -> io::Result<WinUsbStream> {
+/// non-`usbccgp` composite parent drivers. `next_read` gets the max packet size of the reads.
+pub fn open_adb(
+    parent_instance_id: &OsStr,
+    interface_number: u8,
+    next_read: impl FnOnce(usize) -> NextRead,
+) -> io::Result<WinUsbStream> {
     let Some(path) = find_child_interface_path(parent_instance_id, interface_number)? else {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -235,7 +240,8 @@ pub fn open_adb(parent_instance_id: &OsStr, interface_number: u8) -> io::Result<
         ));
     };
     let file = open_device_file(&path)?;
-    let (shared, in_pipe, out_pipe) = init_winusb(file)?;
+    let (shared, in_pipe, out_pipe, packet) = init_winusb(file)?;
+    let next_read = next_read(packet);
 
     let (tx_read, rx_read) = mpsc::channel(16);
     let (tx_write, rx_write) = mpsc::channel(2);
@@ -243,7 +249,7 @@ pub fn open_adb(parent_instance_id: &OsStr, interface_number: u8) -> io::Result<
     let reader_shared = shared.clone();
     let reader = std::thread::Builder::new()
         .name("kite-winusb-in".into())
-        .spawn(move || read_loop(reader_shared, in_pipe, tx_read))
+        .spawn(move || read_loop(reader_shared, in_pipe, next_read, tx_read))
         .map_err(io::Error::other)?;
 
     let writer_shared = shared.clone();
@@ -262,6 +268,46 @@ pub fn open_adb(parent_instance_id: &OsStr, interface_number: u8) -> io::Result<
         pending_write: None,
         reader: Some(reader),
         writer: Some(writer),
+    })
+}
+
+/// Whether Windows gave the phone's ADB interface a driver. Without one no program can reach it, adb neither.
+pub fn adb_has_driver(parent_instance_id: &OsStr, interface_number: u8) -> bool {
+    let parent_wide = crate::wide(parent_instance_id);
+    let mut parent = 0u32;
+    // SAFETY: `parent_wide` is null-terminated; `parent` receives the devnode handle.
+    if unsafe { CM_Locate_DevNodeW(&mut parent, parent_wide.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
+        != CR_SUCCESS
+    {
+        // Unplugged meanwhile.
+        return true;
+    }
+    let service = |node| devnode_string_prop(node, &DEVPKEY_Device_Service).unwrap_or_default();
+    let mut children = Vec::new();
+    let mut child = 0u32;
+    // SAFETY: `parent` is a valid devnode and `child` receives its first child.
+    let mut rc = unsafe { CM_Get_Child(&mut child, parent, 0) };
+    while rc == CR_SUCCESS {
+        let hardware = devnode_string_list_prop(child, &DEVPKEY_Device_HardwareIds);
+        children.push((hardware, service(child)));
+        let mut next = 0u32;
+        // SAFETY: `child` is a valid devnode and `next` receives its next sibling.
+        rc = unsafe { CM_Get_Sibling(&mut next, child, 0) };
+        child = next;
+    }
+    reaches_adb(&service(parent), &children, interface_number)
+}
+
+/// `children` are the hardware IDs and the driver service of each part that Windows split the phone into.
+fn reaches_adb(parent: &str, children: &[(Vec<String>, String)], interface: u8) -> bool {
+    if !parent.eq_ignore_ascii_case("usbccgp") {
+        // A phone that is only ADB has WinUSB itself. A maker's driver names the parts its own way. Any other
+        // driver has the whole phone, as MTP has when the phone offers two USB configurations.
+        return parent.eq_ignore_ascii_case("winusb") || !children.is_empty();
+    }
+    let part = format!("&mi_{interface:02x}");
+    children.iter().any(|(hardware, service)| {
+        !service.is_empty() && hardware.iter().any(|id| contains_ci(id, &part))
     })
 }
 
@@ -535,7 +581,7 @@ fn open_device_file(path: &[u16]) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
 }
 
-fn init_winusb(file: OwnedHandle) -> io::Result<(Arc<SharedHandle>, u8, u8)> {
+fn init_winusb(file: OwnedHandle) -> io::Result<(Arc<SharedHandle>, u8, u8, usize)> {
     let mut winusb = null_mut();
     // SAFETY: `file` is a valid WinUSB device file handle; `winusb` receives the initialized handle.
     if unsafe { WinUsb_Initialize(file.as_raw_handle(), &mut winusb) } == 0 {
@@ -568,13 +614,13 @@ fn init_winusb(file: OwnedHandle) -> io::Result<(Arc<SharedHandle>, u8, u8)> {
         }
         if pipe.PipeType == UsbdPipeTypeBulk {
             if pipe.PipeId & 0x80 != 0 {
-                ep_in = ep_in.or(Some(pipe.PipeId));
+                ep_in = ep_in.or(Some((pipe.PipeId, usize::from(pipe.MaximumPacketSize))));
             } else {
                 ep_out = ep_out.or(Some(pipe.PipeId));
             }
         }
     }
-    let (Some(in_pipe), Some(out_pipe)) = (ep_in, ep_out) else {
+    let (Some((in_pipe, packet)), Some(out_pipe)) = (ep_in, ep_out) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the phone's ADB interface has no bulk endpoints",
@@ -609,7 +655,7 @@ fn init_winusb(file: OwnedHandle) -> io::Result<(Arc<SharedHandle>, u8, u8)> {
             );
         }
     }
-    Ok((shared, in_pipe, out_pipe))
+    Ok((shared, in_pipe, out_pipe, packet))
 }
 
 enum WaitOutcome {
@@ -688,13 +734,23 @@ fn map_transfer_error(code: u32) -> io::Error {
     }
 }
 
-fn read_loop(shared: Arc<SharedHandle>, in_pipe: u8, tx: mpsc::Sender<io::Result<Vec<u8>>>) {
+fn read_loop(
+    shared: Arc<SharedHandle>,
+    in_pipe: u8,
+    mut next_read: NextRead,
+    tx: mpsc::Sender<io::Result<Vec<u8>>>,
+) {
     let Ok(io_event) = create_io_event() else {
         let _ = tx.blocking_send(Err(io::Error::last_os_error()));
         return;
     };
-    let mut buf = vec![0u8; TRANSFER];
+    let mut buf = Vec::new();
+    let mut size = next_read(&[]);
     loop {
+        // Only grows, to the longest ADB packet.
+        if buf.len() < size {
+            buf.resize(size, 0u8);
+        }
         // SAFETY: `io_event` is valid and reset before issuing overlapped I/O.
         unsafe { ResetEvent(io_event.as_raw_handle()) };
         let mut ov = OVERLAPPED {
@@ -708,7 +764,7 @@ fn read_loop(shared: Arc<SharedHandle>, in_pipe: u8, tx: mpsc::Sender<io::Result
                 shared.winusb,
                 in_pipe,
                 buf.as_mut_ptr(),
-                buf.len() as u32,
+                size as u32,
                 &mut xfer,
                 &ov,
             )
@@ -717,7 +773,9 @@ fn read_loop(shared: Arc<SharedHandle>, in_pipe: u8, tx: mpsc::Sender<io::Result
             // A zero-length USB packet marks a message boundary, not stream EOF.
             WaitOutcome::Bytes(0) => continue,
             WaitOutcome::Bytes(n) => {
-                if tx.blocking_send(Ok(buf[..n as usize].to_vec())).is_err() {
+                let got = &buf[..n as usize];
+                size = next_read(got);
+                if tx.blocking_send(Ok(got.to_vec())).is_err() {
                     break;
                 }
             }
@@ -865,6 +923,23 @@ fn parse_guid(s: &str) -> Option<GUID> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As Windows Server 2022 and 2025 set up phones with these descriptors.
+    #[test]
+    fn a_phone_without_a_driver_for_adb_is_told_from_the_others() {
+        let part = |id: &str, service: &str| (vec![id.to_string()], service.to_string());
+        let mtp = part(r"USB\VID_18D1&PID_4EE2&MI_00", "WUDFWpdMtp");
+        let adb = |service| part(r"USB\VID_18D1&PID_4EE2&MI_01", service);
+        assert!(reaches_adb("usbccgp", &[mtp.clone(), adb("WINUSB")], 1));
+        assert!(!reaches_adb("usbccgp", &[mtp.clone(), adb("")], 1));
+        assert!(!reaches_adb("usbccgp", &[mtp], 1));
+        assert!(reaches_adb("WINUSB", &[], 0));
+        // Two configurations: MTP, or a modem, has the whole phone.
+        assert!(!reaches_adb("WUDFWpdMtp", &[], 1));
+        assert!(!reaches_adb("usbser", &[], 3));
+        let samsung = part(r"USB\VID_04E8&PID_6860&ADB", "WINUSB");
+        assert!(reaches_adb("dg_ssudbus", &[samsung], 3));
+    }
 
     #[test]
     fn parses_windows_registry_guids() {
