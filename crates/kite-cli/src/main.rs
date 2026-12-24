@@ -10,6 +10,15 @@ use std::process::ExitCode;
 use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
 
+/// The log is a file under the service. When its disk is full, a line is lost, not the connection: std's own
+/// `eprintln!` panics then, and a release build ends at a panic.
+macro_rules! eprintln {
+    ($($line:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($line)*);
+    }};
+}
+
 mod auto;
 #[cfg(any(unix, windows))]
 mod client;
