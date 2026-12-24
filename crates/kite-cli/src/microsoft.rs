@@ -1,9 +1,9 @@
 //! "Block Microsoft connections": the filters of [`kite_win::firewall::microsoft`], up while the setting
 //! is on and a session is connected. They stop with this program, however it ends. Windows only.
 //!
-//! Beside them the lookups in the tunnel refuse the names of Windows' updates and reports: the update
-//! service connects as whoever asked it to, a user or the system, and no filter can tell that apart from
-//! a download of another maker's program through the same `svchost.exe`.
+//! Beside them the lookups in the tunnel refuse the names of Windows' updates and reports. That covers what
+//! no filter can match: reports that a shared Windows program sends, and services that share one process on
+//! a computer with little memory.
 
 use crate::proxy::Dns;
 use std::io;

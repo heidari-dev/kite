@@ -3,8 +3,12 @@
 //!
 //! They match who connects, not where to: a service by its SID, a program by its file name, a packaged
 //! app by its package family. Microsoft's websites and Windows' updates share servers, so addresses would
-//! cut both. A service in a shared `svchost.exe` still has a SID of its own, and the WebView2 windows of a
-//! sandboxed app run under the package of that app.
+//! cut both. The WebView2 windows of a sandboxed app run under the package of that app.
+//!
+//! The update services connect as whoever asked them to, so their SIDs are not in the token that a filter
+//! sees. That token has the SID of no service at all, and that is what tells: a connection of
+//! `svchost.exe` is let out only with the SID of a service that is not listed. BITS does the same, so its
+//! downloads for a user's program are refused too.
 //!
 //! The sublayer is its own and holds only blocks, so whatever else decides about a connection can only be
 //! made stricter. It belongs to a dynamic session: Windows removes all of it when the session is closed or
@@ -15,7 +19,7 @@ use crate::Descriptor;
 use std::io;
 use std::ptr::{null, null_mut};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, HANDLE, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmEngineOpen0, FwpmFilterAdd0, FwpmSubLayerAdd0, FWPM_CONDITION_ALE_APP_ID,
     FWPM_CONDITION_ALE_USER_ID, FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_SESSION0,
@@ -23,6 +27,10 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_MATCH_EQUAL, FWP_MATCH_PREFIX, FWP_SECURITY_DESCRIPTOR_TYPE,
 };
 use windows_sys::Win32::Security::{GetSecurityDescriptorLength, SidTypeWellKnownGroup};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_DEFAULT;
 
 const SUBLAYER: GUID = GUID::from_u128(0x6b69_7465_0000_4000_8000_6d73_0000_ffff);
@@ -55,6 +63,9 @@ const SERVICES: &[&str] = &[
     "MDCoreSvc",
     "ClickToRunSvc",
 ];
+
+/// What Windows runs most services in. With its folder, so that nobody else's file of that name counts.
+const HOST: &str = r"system32\svchost.exe";
 
 /// Programs by file name, wherever they are installed.
 const PROGRAMS: &[&str] = &[
@@ -182,8 +193,13 @@ unsafe impl Send for Block {}
 pub fn block() -> io::Result<Block> {
     let engine = open_dynamic()
         .map_err(|e| io::Error::new(e.kind(), format!("opening the Windows firewall: {e}")))?;
-    let mut who = vec![Who::user(&services_sddl()?)?, Who::user(&packages_sddl())?];
-    who.extend(PROGRAMS.iter().map(|name| Who::program(name)));
+    let others = others()?;
+    let mut filters = vec![
+        vec![Who::user(&services_sddl(&others)?)?],
+        vec![Who::program(HOST), Who::user(&host_sddl(&others))?],
+        vec![Who::user(&packages_sddl())?],
+    ];
+    filters.extend(PROGRAMS.iter().map(|name| vec![Who::program(name)]));
     let name = wide(NAME);
     engine.transaction(|h| {
         // SAFETY: plain data; all zeroes is the documented default.
@@ -194,9 +210,9 @@ pub fn block() -> io::Result<Block> {
         sublayer.weight = 0x8000;
         // SAFETY: a valid engine and sublayer; `name` outlives the call.
         check(unsafe { FwpmSubLayerAdd0(h, &sublayer, null_mut()) })?;
-        for who in &who {
+        for all_of in &filters {
             for layer in [Layer::Connect4, Layer::Connect6] {
-                add(h, &name, layer, who)?;
+                add(h, &name, layer, all_of)?;
             }
         }
         Ok(())
@@ -224,9 +240,11 @@ impl Who {
     }
 }
 
-/// Grants access to the services by their SIDs. One that is not installed has none.
-fn services_sddl() -> io::Result<String> {
-    let mut sddl = String::from("O:SYG:SYD:");
+/// Grants access to the services by their SIDs. One that is not installed has none. The others come first:
+/// with little memory Windows puts many services into one process, whose token has the SIDs of all of them,
+/// and name lookups must not go down with an update service.
+fn services_sddl(others: &str) -> io::Result<String> {
+    let mut sddl = format!("O:SYG:SYD:{others}");
     for name in SERVICES {
         let account = format!("NT SERVICE\\{name}");
         if let Some(sid) = crate::account_sid(&account, SidTypeWellKnownGroup)? {
@@ -234,6 +252,122 @@ fn services_sddl() -> io::Result<String> {
         }
     }
     Ok(sddl)
+}
+
+/// Grants access to everyone but the services that may go out.
+fn host_sddl(others: &str) -> String {
+    format!("O:SYG:SYD:{others}(A;;CC;;;WD)")
+}
+
+/// Denies access to each service that runs in `svchost.exe`, has a SID and is not listed: a filter with it
+/// leaves them alone.
+fn others() -> io::Result<String> {
+    let mut denied = String::new();
+    let mut lookups = false;
+    for name in hosted()? {
+        if SERVICES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let account = format!("NT SERVICE\\{name}");
+        if let Some(sid) = crate::account_sid(&account, SidTypeWellKnownGroup)? {
+            denied += &format!("(D;;CC;;;{sid})");
+            lookups |= name.eq_ignore_ascii_case("Dnscache");
+        }
+    }
+    // Every Windows has it. Without it here the filter would cut name lookups for all programs.
+    if !lookups {
+        return Err(io::Error::other(
+            "the list of Windows' services is not complete",
+        ));
+    }
+    Ok(denied)
+}
+
+/// The names of the services that run in `svchost.exe` and have a SID.
+fn hosted() -> io::Result<Vec<String>> {
+    let path = wide(r"SYSTEM\CurrentControlSet\Services");
+    let mut key: HKEY = null_mut();
+    // SAFETY: the path lives through the call and `key` is writable.
+    code(unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) })?;
+    let mut found = Vec::new();
+    let mut index = 0;
+    let result = loop {
+        // The longest name a key can have, and its zero.
+        let mut name = [0_u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: an open key and a writable buffer of `len` characters.
+        let error = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if error == ERROR_NO_MORE_ITEMS {
+            break Ok(found);
+        }
+        if let Err(e) = code(error) {
+            break Err(e);
+        }
+        index += 1;
+        if has_sid(key, &name) && in_host(key, &name) {
+            found.push(String::from_utf16_lossy(&name[..len as usize]));
+        }
+    };
+    // SAFETY: the key opened above, closed once.
+    unsafe { RegCloseKey(key) };
+    result
+}
+
+fn has_sid(services: HKEY, name: &[u16]) -> bool {
+    let value = wide("ServiceSidType");
+    let mut kind = 0_u32;
+    let mut size = 4;
+    // SAFETY: an open key, zero-terminated names and a writable buffer of `size` bytes.
+    let error = unsafe {
+        RegGetValueW(
+            services,
+            name.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut kind).cast(),
+            &mut size,
+        )
+    };
+    error == NO_ERROR && kind != 0
+}
+
+fn in_host(services: HKEY, name: &[u16]) -> bool {
+    let value = wide("ImagePath");
+    let mut path = [0_u16; 1024];
+    let mut size = size_of_val(&path) as u32;
+    // SAFETY: an open key, zero-terminated names and a writable buffer of `size` bytes.
+    let error = unsafe {
+        RegGetValueW(
+            services,
+            name.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            path.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let path = String::from_utf16_lossy(&path[..(size as usize / 2).min(path.len())]);
+    error == NO_ERROR && path.to_lowercase().contains(HOST)
+}
+
+fn code(error: u32) -> io::Result<()> {
+    match error {
+        NO_ERROR => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
 }
 
 /// Grants access to the packages' programs, sandboxed ones too, by the attribute Windows puts into
@@ -264,45 +398,58 @@ fn open_dynamic() -> io::Result<Engine> {
     Ok(Engine(engine))
 }
 
-fn add(engine: HANDLE, name: &[u16], layer: Layer, who: &Who) -> io::Result<()> {
-    let (size, data) = match who {
-        Who::Program(path) => (path.len() as u32, path.as_ptr().cast_mut()),
-        // SAFETY: the descriptor is valid while `who` lives. It is self-relative, as every one made
-        // from text is, so its length covers all of it.
-        Who::User(sd) => (
-            unsafe { GetSecurityDescriptorLength(sd.as_ptr()) },
-            sd.as_ptr().cast(),
-        ),
-    };
-    let mut blob = FWP_BYTE_BLOB { size, data };
-    // SAFETY: plain data; all zeroes is a valid value and the fields are set below.
-    let mut cond: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
-    match who {
-        Who::Program(_) => {
-            cond.fieldKey = FWPM_CONDITION_ALE_APP_ID;
-            // Despite its name it compares the end of the path.
-            cond.matchType = FWP_MATCH_PREFIX;
-            cond.conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
-            cond.conditionValue.Anonymous.byteBlob = &mut blob;
-        }
-        Who::User(_) => {
-            cond.fieldKey = FWPM_CONDITION_ALE_USER_ID;
-            cond.matchType = FWP_MATCH_EQUAL;
-            cond.conditionValue.r#type = FWP_SECURITY_DESCRIPTOR_TYPE;
-            cond.conditionValue.Anonymous.sd = &mut blob;
-        }
-    }
+/// Adds a filter that blocks what all of `all_of` match.
+fn add(engine: HANDLE, name: &[u16], layer: Layer, all_of: &[Who]) -> io::Result<()> {
+    let mut blobs: Vec<FWP_BYTE_BLOB> = all_of
+        .iter()
+        .map(|who| match who {
+            Who::Program(path) => FWP_BYTE_BLOB {
+                size: path.len() as u32,
+                data: path.as_ptr().cast_mut(),
+            },
+            Who::User(sd) => FWP_BYTE_BLOB {
+                // SAFETY: the descriptor is valid while `who` lives. It is self-relative, as every one
+                // made from text is, so its length covers all of it.
+                size: unsafe { GetSecurityDescriptorLength(sd.as_ptr()) },
+                data: sd.as_ptr().cast(),
+            },
+        })
+        .collect();
+    let mut conditions: Vec<FWPM_FILTER_CONDITION0> = all_of
+        .iter()
+        .zip(&mut blobs)
+        .map(|(who, blob)| {
+            // SAFETY: plain data; all zeroes is a valid value and the fields are set below.
+            let mut cond: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+            match who {
+                Who::Program(_) => {
+                    cond.fieldKey = FWPM_CONDITION_ALE_APP_ID;
+                    // Despite its name it compares the end of the path.
+                    cond.matchType = FWP_MATCH_PREFIX;
+                    cond.conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
+                    cond.conditionValue.Anonymous.byteBlob = blob;
+                }
+                Who::User(_) => {
+                    cond.fieldKey = FWPM_CONDITION_ALE_USER_ID;
+                    cond.matchType = FWP_MATCH_EQUAL;
+                    cond.conditionValue.r#type = FWP_SECURITY_DESCRIPTOR_TYPE;
+                    cond.conditionValue.Anonymous.sd = blob;
+                }
+            }
+            cond
+        })
+        .collect();
     // SAFETY: plain data; all zeroes is the documented default. The weight stays automatic: there are
     // only blocks.
     let mut filter: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
     filter.displayData.name = name.as_ptr().cast_mut();
     filter.layerKey = layer.key();
     filter.subLayerKey = SUBLAYER;
-    filter.numFilterConditions = 1;
-    filter.filterCondition = &mut cond;
+    filter.numFilterConditions = conditions.len() as u32;
+    filter.filterCondition = conditions.as_mut_ptr();
     filter.action.r#type = FWP_ACTION_BLOCK;
-    // SAFETY: `filter` and everything it points to (`cond`, `blob`, `who`, `name`) live until the call
-    // returns; the system copies them.
+    // SAFETY: `filter` and everything it points to (`conditions`, `blobs`, `all_of`, `name`) live until
+    // the call returns; the system copies them.
     check(unsafe { FwpmFilterAdd0(engine, &filter, null_mut(), null_mut()) })
 }
 
@@ -312,12 +459,18 @@ mod tests {
 
     #[test]
     fn windows_accepts_the_descriptors() {
-        let services = services_sddl().unwrap();
+        let others = others().unwrap();
+        let services = services_sddl(&others).unwrap();
         // The update service is on every Windows.
         assert!(services
             .contains("(A;;CC;;;S-1-5-80-1014140700-3308905587-3330345912-272242898-93311788)"));
         Who::user(&services).unwrap();
+        Who::user(&host_sddl(&others)).unwrap();
         Who::user(&packages_sddl()).unwrap();
+        // Name lookups go out, and an update service is not among the others.
+        assert!(others
+            .contains("(D;;CC;;;S-1-5-80-859482183-879914841-863379149-1145462774-2388618682)"));
+        assert!(!others.contains("1014140700-3308905587"));
     }
 
     #[test]

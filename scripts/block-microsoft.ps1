@@ -23,6 +23,14 @@ $url = 'https://github.com/robots.txt'
 $curl = "$env:SystemRoot\System32\curl.exe"
 $listed = Join-Path $work 'olk.exe'
 Copy-Item $curl $listed
+# To a filter this is Windows' host of services with a token that names none of them, which is how the
+# update services look when they connect as whoever asked them to.
+$unnamed = Join-Path $work 'system32\svchost.exe'
+New-Item -ItemType Directory -Path (Split-Path $unnamed) | Out-Null
+Copy-Item $curl $unnamed
+$tcp6 = [Net.Sockets.TcpListener]::new([Net.IPAddress]::IPv6Loopback, 0)
+$tcp6.Start()
+$udp6 = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::IPv6Loopback, 0))
 
 function Fail([string]$Message) {
     Get-ChildItem $work -Filter *.log | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_.FullName }
@@ -65,9 +73,17 @@ function Check([string]$When, [bool]$Blocked) {
     $other = $LASTEXITCODE
     if ($other -ne 0) { Fail "${When}: another program does not get out ($other)" }
     if (($one -eq 7) -ne $Blocked -or (-not $Blocked -and $one -ne 0)) { Fail "${When}: the listed program got $one" }
+    & $unnamed -sS --retry 2 -m 20 -o NUL $url 2>$null
+    if (($LASTEXITCODE -eq 7) -ne $Blocked) { Fail "${When}: a service without a name got $LASTEXITCODE" }
+    # Nothing answers there: 28, a timeout, is a connection that was made.
+    & $unnamed -s -m 1 -o NUL "http://[::1]:$($tcp6.LocalEndpoint.Port)/"
+    if (($LASTEXITCODE -eq 7) -ne $Blocked) { Fail "${When}: IPv6 got $LASTEXITCODE" }
+    & $unnamed -s -m 1 -o NUL "tftp://[::1]:$($udp6.Client.LocalEndPoint.Port)/x"
+    if (($udp6.Available -eq 0) -ne $Blocked) { Fail "${When}: UDP got $($udp6.Available) bytes through" }
+    while ($udp6.Available) { $from = $null; $null = $udp6.Receive([ref]$from) }
     $left = Left-Over
     if (($left -gt 0) -ne $Blocked) { Fail "${When}: $left filters and sublayers of Kite" }
-    Write-Host "${When}: listed program $(if ($Blocked) { 'blocked' } else { 'open' }), others open, $left filters and sublayers"
+    Write-Host "${When}: listed program and unnamed service, IPv6 and UDP too, $(if ($Blocked) { 'blocked' } else { 'open' }), others open, $left filters and sublayers"
 }
 
 $relayProc = $null
