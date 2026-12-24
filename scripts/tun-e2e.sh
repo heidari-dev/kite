@@ -339,6 +339,18 @@ if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after kite re
 if grep -q "^530[0-3]:" <<<"$(pc ip rule)"; then fail "rules of an earlier version left after kite restore"; fi
 foreign_rule || fail "kite restore removed another program's rule"
 
+echo "== the first resolver is closed"
+start_kite
+phone iptables -t raw -A PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+for _ in 1 2 3; do
+  pc dig +short +time=10 +tries=1 example.com A | grep -q . || fail "no other resolver was asked"
+done
+check_leaks "the first resolver is closed"
+phone iptables -t raw -D PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+kill -TERM "$kite_pid"
+wait "$kite_pid" || fail "kite exited with an error on SIGTERM without the first resolver"
+kite_pid=
+
 echo "== encrypted DNS"
 encrypted=$CONF/kite/encrypted-dns
 install -m 600 -o nobody /dev/null "$encrypted"

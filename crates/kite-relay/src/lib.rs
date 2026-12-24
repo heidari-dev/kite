@@ -17,6 +17,7 @@ use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompat
 #[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzz;
+mod names;
 pub mod noise;
 pub mod pair;
 pub mod socks5;
@@ -31,6 +32,10 @@ pub const MAX_STREAMS: usize = 1024;
 /// SOCKS5 CONNECT target that answers with the stream limit, as the port of the bound address. Phones
 /// from before it refuse the address like any other that does not route.
 pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7301);
+
+/// CONNECT target where the phone answers lookups itself, see `names`. Phones from before it fail to
+/// reach the address.
+pub const DNS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 53);
 
 /// How long a tunnel that this side ends waits for the computer to hang up.
 const GOODBYE: Duration = Duration::from_secs(1);

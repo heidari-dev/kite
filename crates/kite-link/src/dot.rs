@@ -1,6 +1,7 @@
 //! Encrypted DNS: names asked through the tunnel go to a public resolver in DNS over TLS (RFC 7858), or
 //! where a network does not let its port through, in DNS over HTTPS (RFC 8484). One connection is kept and
 //! shared by all questions. It is made with the caller's `dial`, so this module opens no socket of its own.
+//! It asks plain resolvers the same way, for the caller that has encrypted DNS off.
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
@@ -15,34 +16,54 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
-use tokio_rustls::{client::TlsStream, TlsConnector};
+use tokio_rustls::TlsConnector;
 
 /// A resolver at a fixed address, so no lookup comes first.
 #[derive(Clone, Copy)]
 pub struct Server {
     pub at: SocketAddr,
-    /// What its certificate must have. It stays here: it is not sent in the clear (no SNI).
-    name: &'static str,
-    https: bool,
+    how: How,
 }
 
-const fn server(ip: [u8; 4], name: &'static str, https: bool) -> Server {
-    let ip = IpAddr::V4(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]));
-    Server {
-        at: SocketAddr::new(ip, if https { 443 } else { 853 }),
-        name,
-        https,
+/// With the name that the certificate must have. It stays here: it is not sent in the clear (no SNI).
+#[derive(Clone, Copy)]
+enum How {
+    Tls(&'static str),
+    Https(&'static str),
+    Plain,
+}
+
+impl Server {
+    /// Asked without encryption, in DNS over TCP.
+    pub const fn plain(at: SocketAddr) -> Self {
+        Self {
+            at,
+            how: How::Plain,
+        }
     }
 }
 
-/// In the order they are tried. Port 443 comes early: many networks let nothing through on 853, and drop it
+const fn server(ip: [u8; 4], how: How) -> Server {
+    let ip = IpAddr::V4(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]));
+    let port = if matches!(how, How::Https(_)) {
+        443
+    } else {
+        853
+    };
+    Server {
+        at: SocketAddr::new(ip, port),
+        how,
+    }
+}
+
+/// For encrypted DNS, in the order they are tried. Port 443 comes early: many networks let nothing through on 853, and drop it
 /// without a word. Quad9 has no HTTP/1.1.
 pub const SERVERS: [Server; 5] = [
-    server([1, 1, 1, 1], "cloudflare-dns.com", false),
-    server([1, 1, 1, 1], "cloudflare-dns.com", true),
-    server([9, 9, 9, 9], "dns.quad9.net", false),
-    server([8, 8, 8, 8], "dns.google", true),
-    server([8, 8, 8, 8], "dns.google", false),
+    server([1, 1, 1, 1], How::Tls("cloudflare-dns.com")),
+    server([1, 1, 1, 1], How::Https("cloudflare-dns.com")),
+    server([9, 9, 9, 9], How::Tls("dns.quad9.net")),
+    server([8, 8, 8, 8], How::Https("dns.google")),
+    server([8, 8, 8, 8], How::Tls("dns.google")),
 ];
 
 /// Longest question taken from a program; real ones are far below.
@@ -227,7 +248,7 @@ pub fn unframe(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(message)
 }
 
-/// Questions and answers on one connection, as DNS over TLS or as HTTP/1.1, where the answers come in the
+/// Questions and answers on one connection, as DNS over TCP or TLS or as HTTP/1.1, where the answers come in the
 /// order of the questions.
 struct Wire {
     /// The host, for HTTP.
@@ -245,7 +266,10 @@ enum Reply {
 impl Wire {
     fn new(server: Server) -> Self {
         Self {
-            https: server.https.then_some(server.name),
+            https: match server.how {
+                How::Https(host) => Some(host),
+                How::Tls(_) | How::Plain => None,
+            },
             asked: VecDeque::new(),
         }
     }
@@ -382,18 +406,19 @@ fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 
-/// Answers `questions` until their senders are gone. `tls` is made with the first one. `dial` opens a
-/// connection to an address. `state` hears why no server answers, and `None` once one does. Nothing is connected before the
+/// Answers `questions` from `servers` until their senders are gone. `tls` is made with the first one; with
+/// `None` only plain servers are asked. `dial` opens a connection to an address. `state` hears why no server answers, and `None` once one does. Nothing is connected before the
 /// first question, and nothing is ever asked unencrypted.
 pub async fn run<D, F, S>(
-    mut questions: mpsc::Receiver<Question>,
-    tls: impl FnOnce() -> io::Result<Arc<ClientConfig>>,
+    questions: &mut mpsc::Receiver<Question>,
+    servers: &[Server],
+    tls: impl FnOnce() -> io::Result<Option<Arc<ClientConfig>>>,
     dial: D,
     state: impl Fn(Option<io::Error>),
 ) where
     D: Fn(SocketAddr) -> F + Sync,
     F: Future<Output = io::Result<S>> + Send,
-    S: AsyncRead + AsyncWrite + Unpin + Send,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut pending = Pending::default();
     let Some(q) = questions.recv().await else {
@@ -424,12 +449,12 @@ pub async fn run<D, F, S>(
             }
             pending.add(q);
         }
-        let ended = match connect(&tls, &dial, first, &mut pending, &mut questions).await {
+        let ended = match connect(servers, &tls, &dial, first, &mut pending, questions).await {
             Ok((server, stream)) => {
                 first = server;
                 let mut heard = false;
-                let wire = Wire::new(SERVERS[server]);
-                let r = exchange(stream, wire, &mut pending, &mut questions, || {
+                let wire = Wire::new(servers[server]);
+                let r = exchange(stream, wire, &mut pending, questions, || {
                     if !heard {
                         state(None);
                     }
@@ -441,11 +466,11 @@ pub async fn run<D, F, S>(
                     continue;
                 }
                 barren += 1;
-                first = (first + 1) % SERVERS.len();
+                first = (first + 1) % servers.len();
                 r
             }
             Err(e) => {
-                barren = SERVERS.len();
+                barren = servers.len();
                 Err(e)
             }
         };
@@ -453,7 +478,7 @@ pub async fn run<D, F, S>(
         let why = ended
             .err()
             .unwrap_or_else(|| ErrorKind::UnexpectedEof.into());
-        if barren >= SERVERS.len() {
+        if barren >= servers.len() {
             barren = 0;
             state(Some(why));
             pending.fail();
@@ -462,40 +487,48 @@ pub async fn run<D, F, S>(
     }
 }
 
-/// The first server that completes TLS. `first` is tried first, the others beside it if it is slow or
+/// A connection to a server, encrypted or not.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// The first server that connects, and completes TLS if it has that. `first` is tried first, the others beside it if it is slow or
 /// fails. Takes questions meanwhile.
 async fn connect<D, F, S>(
-    tls: &Arc<ClientConfig>,
+    servers: &[Server],
+    tls: &Option<Arc<ClientConfig>>,
     dial: &D,
     first: usize,
     pending: &mut Pending,
     questions: &mut mpsc::Receiver<Question>,
-) -> io::Result<(usize, TlsStream<S>)>
+) -> io::Result<(usize, Box<dyn Stream>)>
 where
     D: Fn(SocketAddr) -> F + Sync,
     F: Future<Output = io::Result<S>> + Send,
-    S: AsyncRead + AsyncWrite + Unpin + Send,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let attempt = |n: usize| async move {
-        let server = (first + n) % SERVERS.len();
-        let Server { at, name, .. } = SERVERS[server];
+        let server = (first + n) % servers.len();
+        let Server { at, how } = servers[server];
+        let (How::Tls(name) | How::Https(name)) = how else {
+            let stream: Box<dyn Stream> = Box::new(dial(at).await?);
+            return Ok((server, stream));
+        };
+        let tls = tls.clone().ok_or(ErrorKind::Unsupported)?;
         let name = ServerName::try_from(name).map_err(io::Error::other)?;
-        let stream = dial(at).await?;
-        let stream = TlsConnector::from(tls.clone())
-            .connect(name, stream)
-            .await?;
+        let stream = TlsConnector::from(tls).connect(name, dial(at).await?);
+        let stream: Box<dyn Stream> = Box::new(stream.await?);
         io::Result::Ok((server, stream))
     };
-    type Attempt<'a, S> =
-        Pin<Box<dyn Future<Output = io::Result<(usize, TlsStream<S>)>> + Send + 'a>>;
+    type Attempt<'a> =
+        Pin<Box<dyn Future<Output = io::Result<(usize, Box<dyn Stream>)>> + Send + 'a>>;
     let deadline = Instant::now() + CONNECT;
-    let mut attempts: Vec<Attempt<'_, S>> = Vec::new();
+    let mut attempts: Vec<Attempt<'_>> = Vec::new();
     let mut started = 0;
     let mut next = Instant::now();
     let mut why: Option<io::Error> = None;
     let mut open = true;
     loop {
-        let left = started < SERVERS.len();
+        let left = started < servers.len();
         if !left && attempts.is_empty() {
             return Err(why.unwrap_or_else(|| ErrorKind::TimedOut.into()));
         }
@@ -791,12 +824,15 @@ mod tests {
     }
 
     fn rig_with(servers: [Kind; 5], ca: &Authority, trusted: Option<RootCertStore>) -> Rig {
-        let acceptors = SERVERS.map(|s| (ca.server(s.name), ca.server("other.example")));
+        let acceptors = SERVERS.map(|s| match s.how {
+            How::Tls(name) | How::Https(name) => (ca.server(name), ca.server("other.example")),
+            How::Plain => panic!("encrypted DNS has a plain server"),
+        });
         let config = tls(trusted.unwrap_or_else(|| ca.roots.clone())).unwrap();
         let servers = Arc::new(Mutex::new(servers));
         let dialled = Arc::<Mutex<Vec<SocketAddr>>>::default();
         let said = Arc::<Mutex<Vec<Option<ErrorKind>>>>::default();
-        let (ask, questions) = mpsc::channel(32);
+        let (ask, mut questions) = mpsc::channel(32);
         let (d, s, now) = (dialled.clone(), said.clone(), servers.clone());
         tokio::spawn(async move {
             let dial = |to: SocketAddr| {
@@ -815,15 +851,21 @@ mod tests {
                             } else {
                                 right
                             };
-                            tokio::spawn(serve(theirs, acceptor, server, SERVERS[at].https));
+                            tokio::spawn(serve(
+                                theirs,
+                                acceptor,
+                                server,
+                                matches!(SERVERS[at].how, How::Https(_)),
+                            ));
                             Ok(ours)
                         }
                     }
                 }
             };
             run(
-                questions,
-                || Ok(config),
+                &mut questions,
+                &SERVERS,
+                || Ok(Some(config)),
                 dial,
                 |e| {
                     s.lock().unwrap().push(e.map(|e| e.kind()));
@@ -1021,6 +1063,46 @@ mod tests {
         }
         // What OpenVPN over TCP begins with.
         assert!(!taken(&[0x38, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plain_server_that_is_closed_is_passed_over() {
+        let at = |n| Server::plain(SocketAddr::from(([192, 0, 2, n], 53)));
+        // The last one is never asked: without a certificate check there is no TLS.
+        let servers = [at(1), at(2), SERVERS[0]];
+        let dialled = Mutex::new(Vec::new());
+        let (ask, mut questions) = mpsc::channel(32);
+        let dial = |to: SocketAddr| {
+            dialled.lock().unwrap().push(to);
+            async move {
+                if to.ip() != IpAddr::from([192, 0, 2, 2]) {
+                    return std::future::pending().await;
+                }
+                let (ours, mut theirs) = tokio::io::duplex(1024);
+                tokio::spawn(async move {
+                    while let Some(q) = next(&mut theirs, false).await {
+                        reply(&mut theirs, &q, false).await;
+                    }
+                });
+                io::Result::Ok(ours)
+            }
+        };
+        let asking = async {
+            for id in 0..3 {
+                let (tx, mut rx) = mpsc::channel(1);
+                let q = query(id, "name");
+                ask.send(Question::new(q.clone(), tx).unwrap())
+                    .await
+                    .ok()
+                    .unwrap();
+                assert_eq!(rx.recv().await.unwrap(), answered(&q));
+            }
+        };
+        tokio::select! {
+            () = run(&mut questions, &servers, || Ok(None), dial, |_| {}) => panic!("ended"),
+            () = asking => {}
+        }
+        assert_eq!(*dialled.lock().unwrap(), [servers[0].at, servers[1].at]);
     }
 
     #[test]

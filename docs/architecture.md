@@ -110,6 +110,16 @@ the same to the older polkit of Ubuntu 22.04. polkit cannot
 name the link, so the rule covers any link, and the daemon only touches its own. Without it TUN mode
 stops with an error instead of running with DNS that could leak.
 
+### Lookups without encryption
+
+Programs that name no server of their own ask `kite0`'s, 1.1.1.1. `kite-link::dot` answers those over one
+connection that all programs share, and tries 8.8.8.8, the phone itself and 9.9.9.9 in this order when a
+server does not answer: some networks let nothing through to public resolvers. What answered is kept
+for as long as the tunnel is up. The phone answers on `192.0.2.1:53`, a reserved address like the UDP
+gateway's, with what its own resolver says (`kite-relay::names`). It knows addresses only, and says that
+there is none of any other kind. Phones from before it fail to reach the address, and the next server is
+asked. A lookup that a program sends to another server goes there, and so does what is not DNS.
+
 ### Encrypted DNS
 
 Off by default (`kite encrypted-dns on`). With it on, every flow to port 53 that comes out of the stack,
