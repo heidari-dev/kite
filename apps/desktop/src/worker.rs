@@ -283,8 +283,13 @@ impl View {
         self.status.as_ref().map(|s| s.state)
     }
 
+    /// The daemon looks for the phone of a lost WiFi link, and connects again by itself.
+    pub fn looking(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.looking)
+    }
+
     pub fn can_pair(&self) -> bool {
-        self.unreachable.is_none() && self.state() == Some(State::Idle)
+        self.unreachable.is_none() && self.state() == Some(State::Idle) && !self.looking()
     }
 
     pub fn recovery_request(&self) -> Option<&Request> {
@@ -312,7 +317,9 @@ impl View {
             return None;
         }
         let s = self.status.as_ref()?;
-        s.error.as_deref().filter(|_| s.state == State::Idle)
+        s.error
+            .as_deref()
+            .filter(|_| s.state == State::Idle && !s.looking)
     }
 
     pub fn icon(&self) -> Icon {
@@ -1016,6 +1023,7 @@ mod tests {
             dns_error: None,
             block_microsoft: None,
             block_microsoft_error: None,
+            looking: false,
             listen: None,
             data: None,
         }
@@ -1538,6 +1546,11 @@ mod tests {
         );
         assert_eq!(view(State::Connected, None).icon(), Icon::Connected);
         assert_eq!(view(State::Idle, Some("not paired")).icon(), Icon::Error);
+        // Not an error while the phone is looked for.
+        let mut looking = view(State::Idle, Some("the phone disconnected"));
+        looking.status.as_mut().unwrap().looking = true;
+        assert_eq!(looking.icon(), Icon::Disconnected);
+        assert!(looking.failure().is_none() && !looking.can_pair());
         assert_eq!(
             view(State::Idle, Some("not paired")).failure(),
             Some("not paired")
@@ -1567,6 +1580,7 @@ mod recovery_tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                looking: false,
                 listen: None,
                 data: None,
             }),

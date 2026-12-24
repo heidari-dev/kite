@@ -109,6 +109,7 @@ pub async fn run_with(
                 tick.tick().await;
                 daemon.keep_data_used(false);
                 daemon.auto_connect().await;
+                daemon.look_again().await;
                 if let Some(request) = daemon.phone_connection_request().await {
                     let _ = daemon.start_unasked(request, true).await;
                 }
@@ -259,6 +260,8 @@ struct Inner {
     /// The kill switch of an earlier run of the daemon blocks traffic, and nothing was started since.
     standing: bool,
     auto: Auto,
+    /// The phone of a lost WiFi link is looked for.
+    look: Option<Look>,
     /// The USB serial each stored phone last answered a probe on; only keys still stored.
     names: HashMap<[u8; KEY_LEN], String>,
 }
@@ -274,6 +277,40 @@ struct Auto {
     /// Pauses between attempts, and giving up: see [`auto::Retry`].
     retry: auto::Retry,
 }
+
+impl Inner {
+    /// Brings `look` up to date with what became of the session.
+    fn note_loss(&mut self) {
+        let Some(a) = &self.session else { return };
+        if a.shared.snapshot().state == State::Connected {
+            self.look = None;
+        } else if a.idle() && a.shared.take_lost() {
+            let over_wifi = matches!(
+                a.request,
+                Request::Connect {
+                    transport: kite_ipc::Transport::Wifi { .. },
+                    ..
+                }
+            );
+            self.look = over_wifi.then(|| Look {
+                request: a.request.clone(),
+                next: Instant::now() + LOOK_FIRST,
+                wait: LOOK_FIRST,
+            });
+        }
+    }
+}
+
+/// The connection to start again when its phone is back.
+struct Look {
+    request: Request,
+    next: Instant,
+    wait: Duration,
+}
+
+/// The pause between two looks for the phone of a lost WiFi link: a look asks the network for it.
+const LOOK_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 });
+const LOOK_LAST: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 enum Pairing {
@@ -300,6 +337,8 @@ impl Drop for Restore<'_> {
 /// The tunnel, or what is left of the last one.
 struct Active {
     shared: Arc<Shared>,
+    /// What started it, with the kill switch the user chose.
+    request: Request,
     transport: String,
     mode: Mode,
     kill_switch: bool,
@@ -350,13 +389,24 @@ impl Daemon {
                 kill_switch,
                 listen,
             } => {
-                self.inner().phone_held = false;
+                {
+                    let mut inner = self.inner();
+                    inner.phone_held = false;
+                    inner.look = None;
+                }
                 self.connect(transport, mode, kill_switch, listen)
             }
             Request::Disconnect {} => {
                 {
                     let mut inner = self.inner();
                     inner.auto.held = true;
+                    inner.note_loss();
+                    if inner.look.take().is_some() {
+                        if let Some(a) = &inner.session {
+                            // The user knows why it ended.
+                            a.shared.lifted();
+                        }
+                    }
                     // A phone forgets its request once a tunnel is up, so after one every request is a
                     // new tap. Before that, the request this ends would start it again.
                     inner.phone_held = inner
@@ -498,7 +548,8 @@ impl Daemon {
     }
 
     fn status(&self) -> Response {
-        let inner = self.inner();
+        let mut inner = self.inner();
+        inner.note_loss();
         let data = Some(DataUse {
             used: self.data.used(),
             since: self.data.since(),
@@ -513,6 +564,7 @@ impl Daemon {
                 mode: None,
                 kill_switch: inner.standing,
                 error: inner.standing.then(|| STILL_BLOCKED.to_string()),
+                looking: false,
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
@@ -542,6 +594,7 @@ impl Daemon {
                         _ => a.kill_switch,
                     },
                     error,
+                    looking: s.state == State::Idle && inner.look.is_some(),
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
@@ -673,6 +726,7 @@ impl Daemon {
         // Nothing is connected yet, so nothing to put up that could fail.
         let _ = shared.microsoft.set(self.store.block_microsoft());
         let (stop, stopped) = oneshot::channel();
+        let request = remember.clone();
         let (store, theirs) = (self.store.clone(), shared.clone());
         let probe_slot = self.probe_slot.clone();
         let thread = std::thread::Builder::new()
@@ -703,6 +757,7 @@ impl Daemon {
                 inner.standing = false;
                 inner.session = Some(Active {
                     shared,
+                    request,
                     transport: shown,
                     mode,
                     kill_switch,
@@ -833,6 +888,47 @@ impl Daemon {
         }
         // A failure shows in `status`; the next look tries again.
         self.start_unasked(req, false).await;
+    }
+
+    /// Starts a lost WiFi connection again once its phone is back. Not one over USB: a pulled cable ends that,
+    /// and "connect when the phone is plugged in" is a choice of its own. With the kill switch the session
+    /// does not end, and looks for the phone itself.
+    async fn look_again(&self) {
+        let transport = {
+            let mut inner = self.inner();
+            inner.note_loss();
+            if inner.session.as_ref().is_some_and(|a| !a.idle()) {
+                return;
+            }
+            if inner.closing || self.data.full() {
+                inner.look = None;
+            }
+            let Some(look) = &mut inner.look else { return };
+            if Instant::now() < look.next {
+                return;
+            }
+            look.wait = (look.wait * 2).min(LOOK_LAST);
+            look.next = Instant::now() + look.wait;
+            let Request::Connect { transport, .. } = &look.request else {
+                return;
+            };
+            transport.clone()
+        };
+        if self.store.phones().is_ok_and(|phones| phones.is_empty()) {
+            self.inner().look = None;
+            return;
+        }
+        // Only a paired phone that shares counts: a start touches the system, so none is made in vain.
+        if self.probe(transport.into()).await.probe_paired != Some(true) {
+            return;
+        }
+        // Disconnect may have come meanwhile.
+        let request = self.inner().look.as_ref().map(|l| l.request.clone());
+        let Some(request) = request else { return };
+        self.start_unasked(request, false).await;
+        if self.inner().look.is_none() {
+            self.disconnect().await;
+        }
     }
 
     /// Takes the tunnel down, and with it the routes it set up, and waits for that. Whoever asks
@@ -1632,10 +1728,21 @@ mod tests {
             .unwrap()]));
         let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = relay.local_addr().unwrap();
+        share(relay, phone, pairing);
+        addr
+    }
+
+    /// Serves as `phone`. Ending the task ends its tunnels too, as a phone does that is out of reach.
+    fn share(
+        relay: tokio::net::TcpListener,
+        phone: Arc<kite_relay::noise::StaticKey>,
+        pairing: Arc<kite_relay::pair::Pairing>,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
+            let mut tunnels = tokio::task::JoinSet::new();
             while let Ok((stream, _)) = relay.accept().await {
                 let (phone, pairing) = (phone.clone(), pairing.clone());
-                tokio::spawn(async move {
+                tunnels.spawn(async move {
                     let Some(s) = kite_relay::pair::accept(stream, &phone, &pairing).await? else {
                         return Ok(());
                     };
@@ -1646,8 +1753,66 @@ mod tests {
                     kite_relay::pair::serve(s, cfg, &pairing).await
                 });
             }
-        });
-        addr
+        })
+    }
+
+    /// Over WiFi and without the kill switch: the phone is out of reach for longer than a session waits.
+    #[tokio::test]
+    async fn a_lost_wifi_connection_starts_again_when_the_phone_is_back() {
+        let d = start("look").await;
+        let store = Store::at(d.dir.join("state")).unwrap();
+        let phone = Arc::new(kite_relay::noise::StaticKey::generate().unwrap());
+        store.add_phone(phone.public().unwrap()).unwrap();
+        let computer = store.key().unwrap().public().unwrap();
+        let pairing = Arc::new(kite_relay::pair::Pairing::new(vec![computer]));
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = relay.local_addr().unwrap();
+        let mut there = share(relay, phone.clone(), pairing.clone());
+        let connect = format!(
+            r#"{{"cmd":"connect","transport":{{"type":"wifi","addr":"{addr}"}},"mode":"proxy","kill_switch":false,"listen":"127.0.0.1:0"}}"#
+        );
+        let status = || async {
+            let r = ask(&d.socket, r#"{"cmd":"status"}"#).await;
+            r.status.unwrap()
+        };
+        let until = |state, looking| async move {
+            for _ in 0..150 {
+                let s = status().await;
+                if (s.state, s.looking) == (state, looking) {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("{:?}, not {state:?} {looking}", status().await);
+        };
+        assert!(ask(&d.socket, &connect).await.ok);
+        until(State::Connected, false).await;
+        for round in 0..2 {
+            there.abort();
+            let _ = there.await;
+            assert!(until(State::Idle, true).await.error.is_some());
+            if round == 1 {
+                break;
+            }
+            let relay = tokio::net::TcpListener::bind(addr).await.unwrap();
+            there = share(relay, phone.clone(), pairing.clone());
+            until(State::Connected, false).await;
+        }
+        // Disconnect ends the looking, and nothing of it is left to see.
+        assert!(ask(&d.socket, r#"{"cmd":"disconnect"}"#).await.ok);
+        assert_eq!(until(State::Idle, false).await.error, None);
+        let relay = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let there = share(relay, phone.clone(), pairing.clone());
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(status().await.state, State::Idle);
+
+        // The phone's user ends it: nothing is looked for.
+        assert!(ask(&d.socket, &connect).await.ok);
+        until(State::Connected, false).await;
+        pairing.leave();
+        until(State::Idle, false).await;
+        there.abort();
+        d.end().await;
     }
 
     /// Asks a server that sends `n` bytes, through the proxy at `proxy`, and says how many came.

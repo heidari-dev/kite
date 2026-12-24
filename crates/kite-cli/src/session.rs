@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, watch};
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
 /// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
-const GRACE: Duration = Duration::from_secs(10);
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// The time for the log (UTC); the Windows service's file has no other.
 pub fn stamp() -> String {
@@ -67,6 +67,8 @@ pub struct Shared {
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
+    /// The link was lost, see [`Shared::take_lost`].
+    lost: AtomicBool,
     /// The session has ended and its kill switch still blocks traffic, see [`Shared::blocks`].
     blocks: AtomicBool,
     /// The phones this session may use.
@@ -103,6 +105,7 @@ impl Default for Shared {
                 up_since: None,
             }),
             left: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             blocks: AtomicBool::new(false),
             phones: Phones::default(),
         }
@@ -167,6 +170,11 @@ impl Shared {
     /// True once.
     pub fn take_phone_left(&self) -> bool {
         self.left.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the session was up and ended because the phone was gone for too long. True once.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::Relaxed)
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
@@ -512,13 +520,19 @@ async fn keep_until(
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,

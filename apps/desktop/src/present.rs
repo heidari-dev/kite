@@ -164,6 +164,7 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
         Some(State::Connected) => Show::Connected,
         Some(State::Connecting) => Show::Connecting,
         Some(State::Reconnecting) => Show::Dropped,
+        Some(State::Idle) if v.looking() => Show::Dropped,
         Some(State::Idle) if previous == Some(State::Connected) && !stopping => Show::Dropped,
         _ => Show::Disconnected,
     }
@@ -171,6 +172,10 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
 
 /// How long the user is told to look at the phone while connecting goes on.
 pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn it on.";
+
+/// The WiFi link was lost for long, with the kill switch off.
+const LOOKING: &str =
+    "Kite connects again by itself. Until then this computer uses its own connection.";
 
 /// Encrypted DNS is on and no server answers. The connection itself is up.
 const DNS_DOWN: &str =
@@ -380,6 +385,10 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
             label: "Cancel",
             ..busy("Connecting", if v.slow { SLOW_HINT } else { "" })
         },
+        Some(State::Idle) if v.looking() => Card {
+            label: "Stop",
+            ..busy("Looking for your phone", LOOKING)
+        },
         Some(State::Reconnecting) => Card {
             label: "Stop",
             ..busy("Reconnecting", "The phone dropped out. Trying again.")
@@ -494,6 +503,7 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
         ),
         Some(State::Connecting) => "Connecting".into(),
         Some(State::Reconnecting) => "Reconnecting".into(),
+        Some(State::Idle) if v.looking() => "Looking for your phone".into(),
         _ if v.limit_reached().is_some() => "Data limit reached".into(),
         _ if v.failure().is_some() => "Not connected".into(),
         _ => match link {
@@ -541,6 +551,7 @@ mod tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                looking: false,
                 listen: None,
                 data: None,
             }),

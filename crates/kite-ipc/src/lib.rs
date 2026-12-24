@@ -298,6 +298,10 @@ pub struct Status {
     pub kill_switch: bool,
     /// Why the last connection attempt or the last link ended.
     pub error: Option<String>,
+    /// Idle, but the phone is looked for: its WiFi link was lost, and the daemon connects again when it is
+    /// back. Until then this computer uses its own connection. `Disconnect` ends it.
+    #[serde(default)]
+    pub looking: bool,
     /// A `PairStart` is waiting for its code.
     pub pairing: bool,
     /// The daemon connects by itself when the phone is plugged in.
@@ -652,6 +656,7 @@ mod tests {
                 dns_error: Some("timed out".into()),
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),
+                looking: false,
                 listen: None,
                 data: None,
             }),

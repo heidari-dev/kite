@@ -1133,7 +1133,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
             card.detail.as_str()
         };
         ui.set_detail(detail.into());
-        let running = v.status.as_ref().filter(|st| st.state != Tunnel::Idle);
+        let running = v
+            .status
+            .as_ref()
+            .filter(|st| st.state != Tunnel::Idle || st.looking);
         let way = match running.and_then(|st| st.transport.as_deref()) {
             Some("usb") => "USB",
             Some(_) => "WiFi",
@@ -1145,6 +1148,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Icon::Connected => "Connected",
             Icon::Connecting => "Connecting",
             _ if v.state() == Some(Tunnel::Reconnecting) => "Reconnecting",
+            _ if v.looking() => "Searching",
             _ if limit_reached => "Data limit",
             _ if current_link.ready() => "Ready",
             _ => "Waiting",
@@ -1177,7 +1181,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_details(raw.into());
         ui.set_more_details(!card.details.is_empty());
-        ui.set_stops(v.state() == Some(Tunnel::Reconnecting));
+        ui.set_stops(v.state() == Some(Tunnel::Reconnecting) || v.looking());
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(
