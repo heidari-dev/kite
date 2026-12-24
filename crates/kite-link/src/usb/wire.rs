@@ -61,6 +61,53 @@ pub fn encode(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> io::Result<Vec
     Ok(out)
 }
 
+/// How much the next USB read may ask for. A bulk read ends when it is full or at a short packet, and
+/// the phone sends no empty packet after data that fills its last one. So a read that asks for more
+/// than what is left of an ADB packet can wait for ever with the end of the data in it.
+pub struct Reads {
+    /// The endpoint's max packet size.
+    packet: usize,
+    header: Vec<u8>,
+    /// What is left of the data whose header has come.
+    left: usize,
+}
+
+impl Reads {
+    pub fn new(packet: usize) -> Self {
+        Self {
+            // The device names it, and reads of 0 bytes would never bring anything.
+            packet: packet.max(1),
+            header: Vec::with_capacity(HEADER_LEN),
+            left: 0,
+        }
+    }
+
+    /// Takes note of what a read brought.
+    pub fn took(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.left > 0 {
+                let n = self.left.min(bytes.len());
+                self.left -= n;
+                bytes = &bytes[n..];
+                continue;
+            }
+            let n = (HEADER_LEN - self.header.len()).min(bytes.len());
+            self.header.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+            if let Ok(header) = self.header.as_slice().try_into() {
+                // A damaged one ends the session where the packets are read.
+                self.left = parse_header(header).map_or(0, |(_, _, _, len)| len);
+                self.header.clear();
+            }
+        }
+    }
+
+    /// The rest of the data in whole USB packets, or one packet, which any that comes completes.
+    pub fn next(&self) -> usize {
+        self.left.max(1).next_multiple_of(self.packet)
+    }
+}
+
 /// Reads one packet. The caller puts a timeout around it.
 pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Message> {
     read_message_with(r, None).await
@@ -173,5 +220,38 @@ mod tests {
             );
         }
         assert_eq!(parse_all(&bytes[..bytes.len() - 1]), 0);
+    }
+
+    #[test]
+    fn a_read_asks_for_what_is_left_of_the_packet() {
+        for packet in [64, 512, 1024] {
+            for len in [0, 1, 24, 511, 512, 513, 1024, 20480, 65535, MAX_DATA] {
+                let bytes = encode(WRTE, 1, 2, &vec![0; len]).unwrap();
+                let mut reads = Reads::new(packet);
+                // Nothing known yet: one packet, which whatever comes completes.
+                assert_eq!(reads.next(), packet);
+                reads.took(&bytes[..HEADER_LEN]);
+                assert_eq!(reads.next(), len.max(1).next_multiple_of(packet));
+                if len > packet {
+                    // A phone that ends a packet early: only the rest is asked for.
+                    reads.took(&bytes[HEADER_LEN..HEADER_LEN + 1]);
+                    assert_eq!(reads.next(), (len - 1).next_multiple_of(packet));
+                    reads.took(&bytes[HEADER_LEN + 1..]);
+                } else {
+                    reads.took(&bytes[HEADER_LEN..]);
+                }
+                assert_eq!(reads.next(), packet, "{len}");
+            }
+        }
+        // A header in pieces, a damaged one, and a device that names no packet size.
+        let mut reads = Reads::new(0);
+        let bytes = encode(WRTE, 1, 2, &[0; 100]).unwrap();
+        reads.took(&bytes[..10]);
+        assert_eq!(reads.next(), 1);
+        reads.took(&bytes[10..HEADER_LEN]);
+        assert_eq!(reads.next(), 100);
+        let mut reads = Reads::new(512);
+        reads.took(&[0xff; HEADER_LEN]);
+        assert_eq!(reads.next(), 512);
     }
 }

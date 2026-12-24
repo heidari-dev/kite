@@ -318,7 +318,9 @@ async fn write_usb<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{duplex, DuplexStream};
+    use std::pin::Pin;
+    use std::task::{ready, Context, Poll};
+    use tokio::io::{duplex, DuplexStream, ReadBuf};
 
     /// How the fake phone treats the host.
     #[derive(Clone, Copy, PartialEq)]
@@ -724,5 +726,81 @@ mod tests {
         let m = phone.await.unwrap();
         assert_eq!((m.command, m.arg0, m.arg1), (CLSE, LOCAL_ID, 5));
         assert!(session.await.unwrap().is_ok());
+    }
+
+    /// A phone on a bus: a read ends when it is full or at a short packet, and nothing marks the end of
+    /// data that fills its last packet.
+    struct Bus {
+        packets: mpsc::UnboundedReceiver<Vec<u8>>,
+        reads: wire::Reads,
+        read: Vec<u8>,
+        done: Vec<u8>,
+    }
+
+    impl AsyncRead for Bus {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            while self.done.is_empty() {
+                let Some(p) = ready!(self.packets.poll_recv(cx)) else {
+                    return Poll::Ready(Ok(()));
+                };
+                self.read.extend_from_slice(&p);
+                assert!(
+                    self.read.len() <= self.reads.next(),
+                    "more than was asked for"
+                );
+                if p.len() < 512 || self.read.len() == self.reads.next() {
+                    self.done = std::mem::take(&mut self.read);
+                    let this = &mut *self;
+                    this.reads.took(&this.done);
+                }
+            }
+            let n = self.done.len().min(buf.remaining());
+            buf.put_slice(&self.done[..n]);
+            self.done.drain(..n);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Bus {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn data_that_fills_its_usb_packets_does_not_wait_for_more() {
+        let (tx, packets) = mpsc::unbounded_channel();
+        let bus = Bus {
+            packets,
+            reads: wire::Reads::new(512),
+            read: Vec::new(),
+            done: Vec::new(),
+        };
+        let (mut mine, theirs) = duplex(1 << 17);
+        tokio::spawn(serve(bus, theirs, 5, MAX_DATA));
+        for size in [1, 512, 1023, 1024, 1025, 16384, 20480, 65535, 65536] {
+            let p = wire::encode(WRTE, 5, LOCAL_ID, &vec![7; size]).unwrap();
+            tx.send(p[..wire::HEADER_LEN].to_vec()).unwrap();
+            for part in p[wire::HEADER_LEN..].chunks(512) {
+                tx.send(part.to_vec()).unwrap();
+            }
+            let mut got = vec![0; size];
+            let all = timeout(Duration::from_secs(1), mine.read_exact(&mut got)).await;
+            assert!(all.is_ok(), "{size} bytes did not arrive");
+        }
     }
 }
