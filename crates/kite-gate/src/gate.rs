@@ -37,7 +37,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> io::Result<()> {
     let open = Places::default();
     for listener in listeners {
         let (app, open) = (app.clone(), open.clone());
-        thread::spawn(move || accept(&listener, &app, &open));
+        thread::spawn(move || {
+            accept(&listener, &app, &open);
+            // The app starts another one.
+            std::process::exit(1);
+        });
     }
     println!("ready");
     io::stdout().flush()?;
@@ -61,6 +65,8 @@ fn bind(at: &SocketAddr) -> io::Result<TcpListener> {
     }
 }
 
+/// Returns when the system closed the listener, as Android does when the address is taken away, for a moment
+/// too.
 fn accept(listener: &TcpListener, app: &UnixAddr, open: &Places) {
     loop {
         match listener.accept() {
@@ -78,6 +84,7 @@ fn accept(listener: &TcpListener, app: &UnixAddr, open: &Places) {
                     let _ = pass(computer, from, &app);
                 });
             }
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return,
             // Out of file descriptors, for one; do not spin.
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
