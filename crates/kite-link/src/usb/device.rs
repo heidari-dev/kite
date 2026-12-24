@@ -6,26 +6,25 @@
 
 use super::key::AdbKey;
 use super::session;
-use nusb::io::{EndpointRead, EndpointWrite};
-use nusb::transfer::{Bulk, Direction, In, Out};
-use nusb::DeviceInfo;
+use super::wire::{Reads, CHUNK};
+use nusb::io::EndpointWrite;
+use nusb::transfer::{Buffer, Bulk, Direction, In, Out};
+use nusb::{DeviceInfo, Endpoint};
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Class, subclass and protocol of the interface adb talks to.
 const ADB: (u8, u8, u8) = (0xff, 0x42, 0x01);
 const USB_MEDIA: (u8, u8, u8) = (0x06, 0x01, 0x01);
-/// Bytes per USB transfer; a multiple of every max packet size.
+/// Bytes per USB write; a multiple of every max packet size.
 const TRANSFER: usize = 16 * 1024;
-/// Transfers kept queued on each endpoint. With one, the bus idles from each completion to the
-/// next submit, and WinUSB's RAW_IO (which nusb turns on for reads) expects several reads queued.
-/// Eight reads hold a whole 64 KiB ADB packet with its header; four writes hold its data.
-const READS: usize = 8;
+/// Writes kept queued, so that the bus does not idle from each completion to the next submit. Four
+/// hold the data of a whole ADB packet.
 const WRITES: usize = 4;
 
 struct Phone {
@@ -206,10 +205,84 @@ fn select(phones: Vec<Phone>, serial: Option<&str>) -> io::Result<Phone> {
     }
 }
 
+/// The phone's packets as a stream of bytes. Reads ask for what is known to come, see [`Reads`].
+struct Reader {
+    endpoint: Endpoint<Bulk, In>,
+    reads: Reads,
+    /// The bytes that the reads under way ask for.
+    queued: usize,
+    /// What the last read brought, and how much of it has been taken.
+    done: Option<(Buffer, usize)>,
+    /// Buffers of earlier reads, to use again.
+    spare: Vec<Buffer>,
+}
+
+impl Reader {
+    fn new(endpoint: Endpoint<Bulk, In>) -> Self {
+        Self {
+            reads: Reads::new(endpoint.max_packet_size()),
+            endpoint,
+            queued: 0,
+            done: None,
+            spare: Vec::new(),
+        }
+    }
+
+    fn queue(&mut self) {
+        while let Some(len) = self.reads.next(self.queued) {
+            // Two kinds: for one USB packet, and for a piece of the data.
+            let packet = self.endpoint.max_packet_size();
+            let piece = len > packet;
+            let fits = |b: &Buffer| (b.capacity() >= CHUNK) == piece;
+            let mut buffer = match self.spare.iter().position(fits) {
+                Some(i) => self.spare.swap_remove(i),
+                None if piece => self.endpoint.allocate(CHUNK.next_multiple_of(packet)),
+                None => self.endpoint.allocate(packet),
+            };
+            buffer.clear();
+            buffer.set_requested_len(len);
+            self.endpoint.submit(buffer);
+            self.queued += len;
+        }
+    }
+}
+
+impl AsyncRead for Reader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        loop {
+            if let Some((buffer, taken)) = &mut this.done {
+                let left = &buffer[*taken..];
+                let n = left.len().min(buf.remaining());
+                if n > 0 || buf.remaining() == 0 {
+                    buf.put_slice(&left[..n]);
+                    *taken += n;
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            if let Some((buffer, _)) = this.done.take() {
+                this.spare.push(buffer);
+            }
+            this.queue();
+            let done = ready!(this.endpoint.poll_next_complete(cx));
+            this.queued -= done.buffer.requested_len();
+            done.status?;
+            this.reads.took(&done.buffer);
+            this.done = Some((done.buffer, 0));
+            // Before what came is used, so that the bus does not wait for that.
+            this.queue();
+        }
+    }
+}
+
 /// The two bulk endpoints as one stream. A flush ends the message with a short or zero-length
 /// packet, which is how the phone tells where a packet stops.
 struct Usb {
-    read: EndpointRead<Bulk>,
+    read: Reader,
     write: EndpointWrite<Bulk>,
     ending: bool,
 }
@@ -291,15 +364,18 @@ async fn open_nusb(phone: &Phone) -> io::Result<(Usb, (nusb::Device, nusb::Inter
             "the phone's ADB interface has no bulk endpoints",
         ));
     };
+    let ep_in = interface.endpoint::<Bulk, In>(ep_in)?;
+    let ep_out = interface.endpoint::<Bulk, Out>(ep_out)?;
+    // The device names the sizes, and transfers are cut to them: 0 would be a division by zero.
+    if ep_in.max_packet_size() == 0 || ep_out.max_packet_size() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the phone's ADB interface names no packet size",
+        ));
+    }
     let usb = Usb {
-        read: interface
-            .endpoint::<Bulk, In>(ep_in)?
-            .reader(TRANSFER)
-            .with_num_transfers(READS),
-        write: interface
-            .endpoint::<Bulk, Out>(ep_out)?
-            .writer(TRANSFER)
-            .with_num_transfers(WRITES),
+        read: Reader::new(ep_in),
+        write: ep_out.writer(TRANSFER).with_num_transfers(WRITES),
         ending: false,
     };
     Ok((usb, (device, interface)))
@@ -314,7 +390,16 @@ async fn open_fallback(
 ) -> io::Result<crate::Stream> {
     let parent_id = phone.info.instance_id().to_os_string();
     let interface = phone.interface;
-    match tokio::task::spawn_blocking(move || kite_win::usb::open_adb(&parent_id, interface))
+    let next_read = |packet| -> kite_win::usb::NextRead {
+        let mut reads = Reads::new(packet);
+        Box::new(move |got| {
+            reads.took(got);
+            // One read at a time, so there always is a next one.
+            reads.next(0).unwrap_or(packet)
+        })
+    };
+    let open = move || kite_win::usb::open_adb(&parent_id, interface, next_read);
+    match tokio::task::spawn_blocking(open)
         .await
         .map_err(io::Error::other)?
     {
