@@ -417,19 +417,21 @@ WiFi. A `--listen` address given to `kite connect` is not remembered; proxy mode
 kite encrypted-dns [on|off]
 ```
 
-With `on`, names that programs look up through the tunnel go to the resolver in DNS over TLS instead
-of plain DNS over TCP. Only TUN mode: in proxy mode the phone looks names up. It is off until you turn
+With `on`, names that programs look up through the tunnel go to the resolver in DNS over TLS or HTTPS
+instead of plain DNS over TCP. Only TUN mode: in proxy mode the phone looks names up. It is off until you turn
 it on. The daemon keeps the choice, and a change applies to the running tunnel at once. Without an
 argument the command shows the setting. The desktop app has the same switch in Settings.
 
 - The connection to the resolver goes through the phone like everything else, so through the phone's
   VPN if it has one on, and over the phone's plain connection if not.
-- The servers are 1.1.1.1 (Cloudflare), 9.9.9.9 (Quad9) and 8.8.8.8 (Google), port 853. The first one
+- The servers are 1.1.1.1 (Cloudflare), 9.9.9.9 (Quad9) and 8.8.8.8 (Google), on port 853. Where a
+  network closes that port, the first and the last are asked on port 443, as websites are. The first one
   that answers is kept; another is used only when it stops answering. A server that a program or the
   system asks for by itself is not used, as in plain mode for a server on the local network.
 - Their certificates are always checked, against the public authorities built into Kite.
-- If none of them answers, lookups fail, `kite status` says so, and nothing goes out plain. Some
-  networks block port 853: turn the switch off there, or turn the phone's VPN on.
+- If none of them answers, lookups fail, `kite status` says so, and nothing goes out plain. A
+  network that blocks the servers' addresses does that: turn the switch off there, or turn the phone's VPN
+  on.
 - A connection to TCP port 53 that is not DNS, such as a VPN server that listens there, does not work
   while it is on.
 

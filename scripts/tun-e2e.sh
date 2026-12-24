@@ -376,13 +376,19 @@ settle() {
   done
 }
 resolvers=(1.1.1.1 9.9.9.9 8.8.8.8)
-cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp --sport 853 -j DROP; }
+cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp -m multiport --sports "${3:-443,853}" -j DROP; }
 for alone in "${resolvers[@]}"; do
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -A "$ip"; done
   settle
   names_resolve "only $alone"
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -D "$ip"; done
 done
+# A network that lets nothing through on port 853.
+for ip in "${resolvers[@]}"; do cut_resolver -A "$ip" 853; done
+settle
+names_resolve "only port 443"
+no_plain_dns "only port 443"
+for ip in "${resolvers[@]}"; do cut_resolver -D "$ip" 853; done
 # None: the lookup fails, kite says so, and nothing goes out plain.
 for ip in "${resolvers[@]}"; do cut_resolver -A "$ip"; done
 for _ in 1 2; do
