@@ -329,10 +329,7 @@ async fn open_nusb(phone: &Phone) -> io::Result<(Usb, (nusb::Device, nusb::Inter
     let (mut ep_in, mut ep_out) = (None, None);
     if let Some(desc) = interface.descriptor() {
         for ep in desc.endpoints() {
-            // A size of 0 would be a division by zero in nusb.
-            if ep.transfer_type() == nusb::descriptors::TransferType::Bulk
-                && ep.max_packet_size() > 0
-            {
+            if ep.transfer_type() == nusb::descriptors::TransferType::Bulk {
                 match ep.direction() {
                     Direction::In => ep_in = ep_in.or(Some(ep.address())),
                     Direction::Out => ep_out = ep_out.or(Some(ep.address())),
@@ -346,12 +343,18 @@ async fn open_nusb(phone: &Phone) -> io::Result<(Usb, (nusb::Device, nusb::Inter
             "the phone's ADB interface has no bulk endpoints",
         ));
     };
+    let ep_in = interface.endpoint::<Bulk, In>(ep_in)?;
+    let ep_out = interface.endpoint::<Bulk, Out>(ep_out)?;
+    // The device names the sizes, and transfers are cut to them: 0 would be a division by zero.
+    if ep_in.max_packet_size() == 0 || ep_out.max_packet_size() == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the phone's ADB interface names no packet size",
+        ));
+    }
     let usb = Usb {
-        read: Reader::new(interface.endpoint::<Bulk, In>(ep_in)?),
-        write: interface
-            .endpoint::<Bulk, Out>(ep_out)?
-            .writer(TRANSFER)
-            .with_num_transfers(WRITES),
+        read: Reader::new(ep_in),
+        write: ep_out.writer(TRANSFER).with_num_transfers(WRITES),
         ending: false,
     };
     Ok((usb, (device, interface)))
