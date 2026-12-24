@@ -200,6 +200,11 @@ impl Relay {
     }
 
     /// Allows new USB code requests while the Android sharing screen is in front.
+    /// What the phone is called, for the lists of paired computers. Nobody else is told.
+    pub fn set_name(&self, name: String) {
+        self.pairing.set_name(&name);
+    }
+
     pub fn set_usb_pairing_foreground(&self, foreground: bool) {
         self.pairing.set_usb_foreground(foreground);
     }
@@ -210,6 +215,7 @@ impl Relay {
             id,
             fingerprint: kite_relay::pair::fingerprint(&key)?,
             verified,
+            over_usb: self.pairing.request_is_usb(),
         })
     }
 
@@ -294,6 +300,7 @@ pub struct UsbPairingRequest {
     pub id: u64,
     pub fingerprint: String,
     pub verified: bool,
+    pub over_usb: bool,
 }
 
 #[derive(Default)]
@@ -1165,7 +1172,7 @@ mod tests {
         .await
         .expect("no USB pairing request");
 
-        assert!(!request.verified);
+        assert!(!request.verified && request.over_usb);
         assert_eq!(relay.stats().tunnels, 0);
         assert_eq!(relay.answer_usb_pairing(request.id, Some(code)), Some(true));
         assert!(relay.peers().is_empty());
@@ -1180,7 +1187,7 @@ mod tests {
         // The phone keeps the computer only once the user clicks Done on the computer.
         assert!(relay.peers().is_empty());
         assert_eq!(
-            attempt.confirm_display_with_io().await.unwrap().0,
+            attempt.confirm_display_with_io().await.unwrap().0.key,
             phone_public
         );
         assert_eq!(relay.peers(), vec![computer.public().unwrap().to_vec()]);
@@ -1246,7 +1253,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no code shown");
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
-        let pinned = attempt.finish(&code).await.unwrap();
+        let pinned = attempt.finish(&code).await.unwrap().key;
 
         let mut phone = phone;
         assert_eq!(
