@@ -125,9 +125,9 @@ To keep the real address from getting out when the VPN stops, see
 
 ## No site opens with encrypted DNS on
 
-The Kite window says "Encrypted DNS gets no answer", and `kite status` "no server answers". The phone's network or VPN blocks port 853. Turn
-encrypted DNS off in Settings, or turn on the phone's VPN, or use another one. Kite does not switch to plain DNS by
-itself. A wrong clock on the computer has the same effect, since certificates look expired.
+The Kite window says "Encrypted DNS gets no answer", and `kite status` "no server answers". The phone's network or VPN blocks the servers
+(1.1.1.1, 9.9.9.9 and 8.8.8.8), on port 443 too. Turn encrypted DNS off in Settings, or turn on the phone's
+VPN, or use another one. Kite does not switch to plain DNS by itself. A wrong clock on the computer has the same effect, since certificates look expired.
 
 ## Names on my home network stopped working
 

@@ -24,7 +24,7 @@ rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 sha1 = { version = "0.11.0", features = ["oid"] }
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 zeroize = "1.9.1"
-# DNS over TLS (dot.rs). ring is already in the tree; the authorities are compiled in, so a
+# Encrypted DNS (dot.rs). ring is already in the tree; the authorities are compiled in, so a
 # certificate installed on this computer cannot stand in for a resolver.
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
@@ -36,6 +36,6 @@ kite-win = { path = "../kite-win" }
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
-# Certificates for the DNS over TLS tests.
+# Certificates for the encrypted DNS tests.
 rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 tokio = { version = "1.53", features = ["macros", "rt", "test-util"] }

@@ -64,7 +64,7 @@ const USAGE: &str = "usage:
       connection (mode, kill switch, phone). Off until turned on. Without an argument,
       show the setting.
   kite encrypted-dns [on|off]
-      With --tun, look names up in DNS over TLS, through the phone like everything else. Off until
+      With --tun, look names up in DNS over TLS or HTTPS, through the phone like everything else. Off until
       turned on; a change applies at once. Without an argument, show the setting.
   kite block-microsoft [on|off]
       Windows: while connected, keep Windows Update, the Store, Defender updates, OneDrive, Office,

@@ -110,17 +110,28 @@ the same to the older polkit of Ubuntu 22.04. polkit cannot
 name the link, so the rule covers any link, and the daemon only touches its own. Without it TUN mode
 stops with an error instead of running with DNS that could leak.
 
+### Lookups without encryption
+
+Programs that name no server of their own ask `kite0`'s, 1.1.1.1. `kite-link::dot` answers those over one
+connection that all programs share, and tries 8.8.8.8, the phone itself and 9.9.9.9 in this order when a
+server does not answer: some networks let nothing through to public resolvers. What answered is kept
+for as long as the tunnel is up. The phone answers on `192.0.2.1:53`, a reserved address like the UDP
+gateway's, with what its own resolver says (`kite-relay::names`). It knows addresses only, and says that
+there is none of any other kind. Phones from before it fail to reach the address, and the next server is
+asked. A lookup that a program sends to another server goes there, and so does what is not DNS.
+
 ### Encrypted DNS
 
 Off by default (`kite encrypted-dns on`). With it on, every flow to port 53 that comes out of the stack,
 which carries all lookups as DNS over TCP, ends in Kite's proxy instead of at the phone. `kite-link::dot`
-answers it over one DNS over TLS connection that all programs share. That connection is an ordinary stream
+answers it over one DNS over TLS connection that all programs share, or DNS over HTTPS (HTTP/1.1, the
+questions sent without waiting) where port 853 is closed. That connection is an ordinary stream
 of the tunnel: the phone opens it, so it takes the phone's VPN, and Kite opens no socket for it on the
 computer. A second VPN, its firewall or its kill switch finds nothing more than the link to the phone.
 Stepping aside for a second VPN's DNS works as without it, since it decides where programs send their
 lookups, not what happens to the ones that reach `kite0`.
 
-The next server is tried beside a slow one after 2 s, and at once after a failure. A server that owes an
+The next server is tried beside a slow one after 1.5 s, and at once after a failure. A server that owes an
 answer and says nothing for 5 s is left. Questions still open are asked again on the new connection, and
 one without an answer after 11 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
 that are still open when it is turned on are closed. What does not parse as a lookup is dropped, never passed on.

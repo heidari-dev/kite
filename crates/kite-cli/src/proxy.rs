@@ -7,7 +7,7 @@ use kite_link::dot::{self, Question};
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -335,6 +335,17 @@ where
         bytes.clone(),
         dns.clone(),
     ));
+    let (ask_plain, questions) = mpsc::channel(32);
+    resolver.spawn(resolve_plain(
+        questions,
+        opener.clone(),
+        bytes.clone(),
+        dns.clone(),
+    ));
+    let ask = Askers {
+        encrypted: ask,
+        plain: ask_plain,
+    };
     loop {
         active.store(conns.len(), Ordering::Relaxed);
         tokio::select! {
@@ -397,24 +408,82 @@ async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
         .ok()?
 }
 
-/// Answers questions with [`dot`], whose only way to a server is a stream of this tunnel: the phone
-/// connects, as for any program.
-async fn resolve(
-    questions: mpsc::Receiver<Question>,
+/// The server of `kite0`, which gets the lookups of programs that name none.
+const OURS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
+
+/// Who is asked instead of [`OURS`] when that does not answer: some networks let nothing through to it. The
+/// phone itself knows addresses only, so it is not the first choice, but it always has a way.
+const PLAIN: [dot::Server; 4] = [
+    dot::Server::plain(OURS),
+    dot::Server::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53)),
+    dot::Server::plain(kite_relay::DNS_ADDR),
+    dot::Server::plain(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), 53)),
+];
+
+/// As [`resolve`], without encryption, while encrypted DNS is off. What is still open when that is turned
+/// on is dropped.
+async fn resolve_plain(
+    mut questions: mpsc::Receiver<Question>,
     opener: mpsc::Sender<OpenRequest>,
     bytes: Arc<Bytes>,
     dns: Arc<Dns>,
 ) {
-    let dial = |to: SocketAddr| {
+    let mut on = dns.on.subscribe();
+    loop {
+        let off = tokio::select! {
+            biased;
+            off = on.wait_for(|on| !on) => off.is_ok(),
+            question = questions.recv() => match question {
+                Some(_) => continue,
+                None => return,
+            },
+        };
+        if !off {
+            return;
+        }
+        tokio::select! {
+            biased;
+            () = dns.turned_on() => {}
+            () = dot::run(&mut questions, &PLAIN, || Ok(None), dialler(&opener, &bytes), |error| {
+                if let Some(e) = error {
+                    let now = crate::session::stamp();
+                    eprintln!("kite: {now} names: no server answers: {e}");
+                }
+            }) => return,
+        }
+    }
+}
+
+/// Opens connections of the phone.
+fn dialler(
+    opener: &mpsc::Sender<OpenRequest>,
+    bytes: &Arc<Bytes>,
+) -> impl Fn(SocketAddr) -> BoxFuture<io::Result<Counted<Compat<yamux::Stream>>>> + Sync {
+    let (opener, bytes) = (opener.clone(), bytes.clone());
+    move |to| {
         let (opener, bytes) = (opener.clone(), bytes.clone());
-        async move {
+        Box::pin(async move {
             let inner = open(&opener).await.ok_or(io::ErrorKind::NotConnected)?;
             let mut stream = Counted::new(inner, bytes, true);
             connect(&mut stream, to).await?;
             Ok(stream)
-        }
-    };
-    dot::run(questions, dot::public_tls, dial, |error| {
+        })
+    }
+}
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Answers questions with [`dot`], whose only way to a server is a stream of this tunnel: the phone
+/// connects, as for any program.
+async fn resolve(
+    mut questions: mpsc::Receiver<Question>,
+    opener: mpsc::Sender<OpenRequest>,
+    bytes: Arc<Bytes>,
+    dns: Arc<Dns>,
+) {
+    let tls = || dot::public_tls().map(Some);
+    let dial = dialler(&opener, &bytes);
+    dot::run(&mut questions, &dot::SERVERS, tls, dial, |error| {
         if let Some(e) = &error {
             let now = crate::session::stamp();
             eprintln!("kite: {now} encrypted DNS: no server answers: {e}");
@@ -457,6 +526,9 @@ where
     s.read_exact(&mut [0; 18][..address]).await?;
     Ok(())
 }
+
+/// How a request of tun2proxy for [`OURS`] ends.
+const TO_OURS: [u8; 10] = [5, 1, 0, 1, 1, 1, 1, 1, 0, 53];
 
 /// Whether what tun2proxy sends first, its SOCKS5 greeting and request in one piece, asks for port 53.
 /// `None` for anything else.
@@ -587,13 +659,21 @@ where
     }
 }
 
-/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends.
-async fn lookups<L>(mut local: L, dns: &Dns, ask: mpsc::Sender<Question>) -> io::Result<()>
+/// Where the questions of programs go.
+#[derive(Clone)]
+struct Askers {
+    encrypted: mpsc::Sender<Question>,
+    plain: mpsc::Sender<Question>,
+}
+
+/// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends. `said` is
+/// what it sent already.
+async fn lookups<L>(local: L, dns: &Dns, ask: mpsc::Sender<Question>, said: &[u8]) -> io::Result<()>
 where
     L: AsyncRead + AsyncWrite + Unpin,
 {
-    local.write_all(&CONNECTED).await?;
-    let (mut r, mut w) = tokio::io::split(local);
+    let (r, mut w) = tokio::io::split(local);
+    let mut r = said.chain(r);
     let (answer, mut answers) = mpsc::channel::<Vec<u8>>(16);
     let asked = async move {
         loop {
@@ -638,7 +718,7 @@ where
 async fn pipe<L>(
     mut local: L,
     gone: Option<oneshot::Receiver<Infallible>>,
-    dns: Option<(Arc<Dns>, mpsc::Sender<Question>)>,
+    dns: Option<(Arc<Dns>, Askers)>,
     opener: mpsc::Sender<OpenRequest>,
     bytes: Arc<Bytes>,
 ) where
@@ -665,15 +745,27 @@ async fn pipe<L>(
         match asks_dns(&first[..n]) {
             Some(false) => {}
             Some(true) if dns.on() => {
-                tokio::select! {
-                    () = gone => {}
-                    _ = lookups(local, &dns, ask) => {}
+                if local.write_all(&CONNECTED).await.is_ok() {
+                    tokio::select! {
+                        () = gone => {}
+                        _ = lookups(local, &dns, ask.encrypted, &[]) => {}
+                    }
                 }
                 return;
             }
             Some(true) => {
-                if dns.refuses() {
+                let ours = first[..n].ends_with(&TO_OURS);
+                if ours || dns.refuses() {
                     match screen(&mut local, &dns).await {
+                        Ok((first, true)) if ours => {
+                            tokio::select! {
+                                biased;
+                                () = dns.turned_on() => {}
+                                () = gone => {}
+                                _ = lookups(local, &dns, ask.plain, &first) => {}
+                            }
+                            return;
+                        }
                         Ok(first) => said = Some(first),
                         Err(_) => return,
                     }
@@ -1005,7 +1097,7 @@ pub(crate) mod tests {
         let seen = std::mem::take(&mut *noted.lock().unwrap());
         assert!(seen.len() >= 3);
         for (to, sent) in seen {
-            assert!(to.port() == 853 && dot::SERVERS.iter().any(|(ip, _)| to.ip() == *ip));
+            assert!(dot::SERVERS.iter().any(|s| s.at == to));
             // A TLS handshake record.
             assert_eq!(sent[..2], [0x16, 3]);
             assert!(!sent.windows(6).any(|w| w == b"secret"));
@@ -1035,6 +1127,88 @@ pub(crate) mod tests {
         assert!(open.await.is_err());
         let to: Vec<_> = noted.lock().unwrap().iter().map(|(to, _)| *to).collect();
         assert_eq!(to[..2], [web, plain]);
+    }
+
+    /// A phone in a network that lets nothing through to public resolvers. It answers lookups itself.
+    fn cut_off_phone(tunnel: DuplexStream) -> Arc<Mutex<Vec<SocketAddr>>> {
+        let asked = Arc::<Mutex<Vec<SocketAddr>>>::default();
+        let notes = asked.clone();
+        tokio::spawn(async move {
+            let cfg = yamux::Config::default();
+            let mut conn = yamux::Connection::new(tunnel.compat(), cfg, yamux::Mode::Server);
+            while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+                let notes = notes.clone();
+                tokio::spawn(async move {
+                    let mut s = stream.compat();
+                    let mut request = [0; 13];
+                    s.read_exact(&mut request).await.unwrap();
+                    let ip = [request[7], request[8], request[9], request[10]];
+                    let to = SocketAddr::from((ip, u16::from_be_bytes([request[11], request[12]])));
+                    if to == kite_relay::LIMIT_ADDR {
+                        return;
+                    }
+                    notes.lock().unwrap().push(to);
+                    let code = if to == kite_relay::DNS_ADDR { 0 } else { 5 };
+                    s.write_all(&[5, 0, 5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+                        .await
+                        .unwrap();
+                    if code != 0 {
+                        return;
+                    }
+                    while let Ok(len) = s.read_u16().await {
+                        let mut m = vec![0; usize::from(len)];
+                        s.read_exact(&mut m).await.unwrap();
+                        m[2] |= 0x80;
+                        s.write_all(&framed(&m)).await.unwrap();
+                    }
+                });
+            }
+        });
+        asked
+    }
+
+    #[tokio::test]
+    async fn plain_lookups_find_another_way() {
+        let (tunnel, phone) = duplex(64 * 1024);
+        let asked = cut_off_phone(phone);
+        let (p, flows) = flow_proxy(tunnel);
+        let mut answer = LOOKUP.to_vec();
+        answer[4] |= 0x80;
+        for _ in 0..3 {
+            let mut s = open_flow(&flows, OURS).await;
+            // Two questions at once.
+            s.write_all(&[LOOKUP, LOOKUP].concat()).await.unwrap();
+            for _ in 0..2 {
+                let mut got = vec![0; LOOKUP.len()];
+                s.read_exact(&mut got).await.unwrap();
+                assert_eq!(got, answer);
+            }
+        }
+        // Found once, then kept: one connection for all.
+        let found = [OURS, PLAIN[1].at, kite_relay::DNS_ADDR];
+        assert_eq!(*asked.lock().unwrap(), found);
+        // A server that a program chose is the one that is asked.
+        let other = "192.0.2.9:53".parse().unwrap();
+        let mut s = open_flow(&flows, other).await;
+        s.write_all(LOOKUP).await.unwrap();
+        let _ = s.read_to_end(&mut Vec::new()).await;
+        // What is not DNS goes on to where it was sent.
+        let mut s = open_flow(&flows, OURS).await;
+        s.write_all(b"SSH-2.0-").await.unwrap();
+        let _ = s.read_to_end(&mut Vec::new()).await;
+        assert_eq!(asked.lock().unwrap()[3..], [other, OURS]);
+        // An open flow ends when encrypted DNS is turned on, and nothing is asked in plain any more.
+        let mut s = open_flow(&flows, OURS).await;
+        s.write_all(LOOKUP).await.unwrap();
+        s.read_exact(&mut vec![0; LOOKUP.len()]).await.unwrap();
+        p.dns.set(true);
+        assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
+        let mut s = open_flow(&flows, OURS).await;
+        s.write_all(LOOKUP).await.unwrap();
+        s.read_exact(&mut vec![0; LOOKUP.len()]).await.unwrap();
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() > 5);
+        assert!(asked[5..].iter().all(|to| to.port() != 53));
     }
 
     /// A name that "block Microsoft connections" refuses never leaves the computer, and every other lookup

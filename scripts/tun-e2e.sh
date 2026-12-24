@@ -339,6 +339,22 @@ if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after kite re
 if grep -q "^530[0-3]:" <<<"$(pc ip rule)"; then fail "rules of an earlier version left after kite restore"; fi
 foreign_rule || fail "kite restore removed another program's rule"
 
+echo "== the first resolver is closed"
+start_kite
+# The packets of the direct checks above are not leaks.
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+phone iptables -t raw -A PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+for _ in 1 2 3; do
+  pc dig +short +time=10 +tries=1 example.com A | grep -q . || fail "no other resolver was asked"
+done
+check_leaks "the first resolver is closed"
+phone iptables -t raw -D PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+kill -TERM "$kite_pid"
+wait "$kite_pid" || fail "kite exited with an error on SIGTERM without the first resolver"
+kite_pid=
+
 echo "== encrypted DNS"
 encrypted=$CONF/kite/encrypted-dns
 install -m 600 -o nobody /dev/null "$encrypted"
@@ -376,13 +392,19 @@ settle() {
   done
 }
 resolvers=(1.1.1.1 9.9.9.9 8.8.8.8)
-cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp --sport 853 -j DROP; }
+cut_resolver() { phone iptables -t raw "$1" PREROUTING -s "$2" -p tcp -m multiport --sports "${3:-443,853}" -j DROP; }
 for alone in "${resolvers[@]}"; do
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -A "$ip"; done
   settle
   names_resolve "only $alone"
   for ip in "${resolvers[@]}"; do [ "$ip" = "$alone" ] || cut_resolver -D "$ip"; done
 done
+# A network that lets nothing through on port 853.
+for ip in "${resolvers[@]}"; do cut_resolver -A "$ip" 853; done
+settle
+names_resolve "only port 443"
+no_plain_dns "only port 443"
+for ip in "${resolvers[@]}"; do cut_resolver -D "$ip" 853; done
 # None: the lookup fails, kite says so, and nothing goes out plain.
 for ip in "${resolvers[@]}"; do cut_resolver -A "$ip"; done
 for _ in 1 2; do
