@@ -696,6 +696,9 @@ impl Daemon {
                     },
                     tun,
                 );
+                if let Err(e) = &result {
+                    eprintln!("kite: {} ended: {e}", crate::session::stamp());
+                }
                 theirs.finish(&result);
             });
         match thread {
