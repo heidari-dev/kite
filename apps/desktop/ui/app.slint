@@ -57,6 +57,8 @@ component KiteStage inherits Rectangle {
     out property <length> pad: root.width * 0.05;
     property <length> art-size: root.width * 0.9;
     out property <length> unit: root.art-size / 64;
+    // 0 on the ground, 1 soon after the start.
+    property <float> flying: min(1, 4 * root.f.altitude);
 
     Path {
         x: root.pad;
@@ -91,7 +93,8 @@ component KiteStage inherits Rectangle {
         LineTo { x: root.f.x3; y: root.f.y3; }
         Close {}
     }
-    // The strings: slack and snapped are baked, the taut one follows the rig.
+    // The strings: snapped is baked, the taut one follows the rig, and the slack one keeps its end at the
+    // kite when that hops on the ground.
     Path {
         x: root.pad;
         y: root.pad;
@@ -103,7 +106,15 @@ component KiteStage inherits Rectangle {
         stroke-width: 2 * root.unit;
         stroke-line-cap: round;
         opacity: root.f.slack * root.f.art;
-        commands: "M6 62 C10 65 15 58 20 50";
+        MoveTo { x: 6; y: 62; }
+        CubicTo {
+            control-1-x: 10;
+            control-1-y: 65;
+            control-2-x: 15;
+            control-2-y: 58;
+            x: root.f.x8 + (20 - root.f.x8) * root.flying;
+            y: root.f.y8 + (50 - root.f.y8) * root.flying;
+        }
     }
     Path {
         x: root.pad;
@@ -1034,6 +1045,10 @@ export component AppWindow inherits Window {
     /// The connected or failed page has more to say in "Error details".
     in property <bool> more-details;
 
+    /// The window is open and Kite looks for the phone of a lost connection.
+    in property <bool> searching;
+    property <int> dots: 1;
+
     property <bool> settings-page: false;
     in property <string> version;
     property <string> guides: "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md";
@@ -1108,6 +1123,13 @@ export component AppWindow inherits Window {
         interval: 1500ms;
         running: root.copied || root.command-copied;
         triggered => { root.copied = false; root.command-copied = false; }
+    }
+
+    // One, two, three dots, a moment more, and again: two frames a second, not an animation that runs on.
+    Timer {
+        interval: 500ms;
+        running: root.searching && !root.settings-page && !Theme.reduced-motion;
+        triggered => { root.dots = root.dots >= 4 ? 1 : root.dots + 1; }
     }
 
     limit-timer := Timer {
@@ -1204,7 +1226,7 @@ export component AppWindow inherits Window {
 
             if !root.settings-page: VerticalLayout {
                 spacing: 4px;
-                Text {
+                headline-text := Text {
                     text: root.blocker != "" ? "Kite is not available"
                         : root.pair-step == 2 ? "Phone paired"
                         : root.pair-phone-fingerprint != "" ? (root.pair-by-cable || root.pair-paired ? "Code accepted" : "Code accepted?")
@@ -1215,6 +1237,21 @@ export component AppWindow inherits Window {
                     font-weight: 700;
                     horizontal-alignment: center;
                     wrap: word-wrap;
+                    // They come one by one after the headline, which stays where it is. In larger text
+                    // there is no room for them on its line.
+                    if root.searching && Theme.text-scale <= 1.25: HorizontalLayout {
+                        x: (headline-text.width + headline-text.preferred-width) / 2;
+                        width: self.preferred-width;
+                        for i in 3: Text {
+                            text: ".";
+                            accessible-role: AccessibleRole.none;
+                            color: Theme.text;
+                            font-size: headline-text.font-size;
+                            font-weight: 700;
+                            opacity: Theme.reduced-motion || root.dots > i ? 1 : 0;
+                            animate opacity { duration: Theme.reduced-motion ? 0ms : 120ms; }
+                        }
+                    }
                 }
                 if !root.pairing || root.pair-step == 2: Note {
                     text: root.blocker != "" ? root.blocker

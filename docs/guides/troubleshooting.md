@@ -121,7 +121,8 @@ To keep the real address from getting out when the VPN stops, see
 - Over WiFi, a weak signal on either side shows up as stalls. Try the cable.
 - After the phone drops out, a computer with the kill switch on blocks everything until it is back.
   Press Disconnect to get your normal connection. Without the switch the computer falls back to its
-  own connection by itself.
+  own connection by itself. Over WiFi Kite then goes on looking for the phone and connects again when it is
+  back; Stop ends that.
 
 ## No site opens with encrypted DNS on
 

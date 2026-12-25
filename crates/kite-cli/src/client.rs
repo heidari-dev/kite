@@ -302,6 +302,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     if let Some(error) = s.block_microsoft_error {
         println!("Microsoft connections are not blocked: {error}");
     }
+    if s.looking {
+        println!("looking for the phone, to connect again; kite disconnect ends that");
+    }
     if let Some(error) = s.error {
         println!("last error: {error}");
     }

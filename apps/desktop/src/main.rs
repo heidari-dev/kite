@@ -61,6 +61,8 @@ struct State {
     speed_limits: Rc<VecModel<SharedString>>,
     settings_sent: u64,
     kite: Kite,
+    /// The last look for a lost phone that the kite hopped for.
+    looks: u32,
     cloud_ms: f32,
     motion_reduced: bool,
     /// The window is open; the kite only gets frames then.
@@ -342,6 +344,7 @@ fn main() -> Result<(), slint::PlatformError> {
         speed_limits: speed_limits.clone(),
         settings_sent: 0,
         kite,
+        looks: 0,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
         motion_reduced: reduced,
         open: false,
@@ -607,7 +610,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     let cancel_pairing = windows_pair::wire(ui, cmds);
 
     // Closing the window hides it; the tray keeps the program alive.
-    let v = visible.clone();
+    let (handle, v) = (ui.as_weak(), visible.clone());
     #[cfg(not(windows))]
     let cancel_pairing = cmds.clone();
     ui.window().on_close_requested(move || {
@@ -617,6 +620,9 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         let _ = cancel_pairing.send(Cmd::PairCancel);
         v.store(false, Ordering::Relaxed);
         with_state(|s| s.open = false);
+        if let Some(ui) = handle.upgrade() {
+            ui.set_searching(false);
+        }
         TICK.with(Timer::stop);
         slint::CloseRequestResponse::HideWindow
     });
@@ -981,6 +987,14 @@ fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {
     {
         s.kite.settle();
     }
+    let looks = s.view.looks();
+    if looks != s.looks {
+        s.looks = looks;
+        // A look nobody could see is not shown later.
+        if looks > 0 && s.open && !s.occluded {
+            s.kite.hop();
+        }
+    }
 }
 
 /// Where a Connect or a pairing goes; `None` while the choice cannot be used.
@@ -1133,7 +1147,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
             card.detail.as_str()
         };
         ui.set_detail(detail.into());
-        let running = v.status.as_ref().filter(|st| st.state != Tunnel::Idle);
+        let running = v
+            .status
+            .as_ref()
+            .filter(|st| st.state != Tunnel::Idle || st.looking);
         let way = match running.and_then(|st| st.transport.as_deref()) {
             Some("usb") => "USB",
             Some(_) => "WiFi",
@@ -1145,6 +1162,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             Icon::Connected => "Connected",
             Icon::Connecting => "Connecting",
             _ if v.state() == Some(Tunnel::Reconnecting) => "Reconnecting",
+            _ if v.looking() => "Searching",
             _ if limit_reached => "Data limit",
             _ if current_link.ready() => "Ready",
             _ => "Waiting",
@@ -1177,7 +1195,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_details(raw.into());
         ui.set_more_details(!card.details.is_empty());
-        ui.set_stops(v.state() == Some(Tunnel::Reconnecting));
+        ui.set_stops(v.state() == Some(Tunnel::Reconnecting) || v.looking());
+        ui.set_searching(v.looking() && s.open);
         ui.set_main_pair(pair_next || recovery);
         ui.set_pair_again(recovery);
         ui.set_action_label(

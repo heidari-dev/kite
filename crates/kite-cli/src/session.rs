@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, watch};
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
 /// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
-const GRACE: Duration = Duration::from_secs(10);
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// The time for the log (UTC); the Windows service's file has no other.
 pub fn stamp() -> String {
@@ -67,6 +67,8 @@ pub struct Shared {
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
+    /// The link was lost, see [`Shared::take_lost`].
+    lost: AtomicBool,
     /// The session has ended and its kill switch still blocks traffic, see [`Shared::blocks`].
     blocks: AtomicBool,
     /// The phones this session may use.
@@ -103,6 +105,7 @@ impl Default for Shared {
                 up_since: None,
             }),
             left: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             blocks: AtomicBool::new(false),
             phones: Phones::default(),
         }
@@ -169,6 +172,11 @@ impl Shared {
         self.left.swap(false, Ordering::Relaxed)
     }
 
+    /// Whether the session was up and ended because the phone was gone for too long. True once.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::Relaxed)
+    }
+
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -225,6 +233,7 @@ struct Link {
     /// Where the last tunnel reached the relay.
     reached: Mutex<Option<SocketAddr>>,
     tun: bool,
+    kill_switch: bool,
     key: StaticKey,
     /// For the ADB key and the phone's last address.
     store: Store,
@@ -251,7 +260,7 @@ impl Link {
     /// at another address (a new hotspot subnet, a new DHCP lease), so when the old one fails it is
     /// looked up again, and the kill switch is told to let the new address through.
     async fn redial(&self, phones: &Phones) -> io::Result<(Tunnel, Option<SocketAddr>)> {
-        // With the kill switch on, `permit` keeps the way to the phone open; without it there is no block.
+        // With the kill switch on, `permit` keeps the way to the phone open.
         let lost = match self.establish(phones).await {
             Ok(tunnel) => return Ok(tunnel),
             Err(e) => e,
@@ -290,10 +299,10 @@ impl Link {
     }
 
     /// Tells the kill switch which relay address to let through, and whether this program may ask
-    /// the network for the phone.
+    /// the network for the phone. Without the kill switch there is no block, and none is put up.
     async fn permit(&self, relay: Option<SocketAddr>, discovery: bool) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if self.tun {
+        if self.tun && self.kill_switch {
             return crate::tun::allow(relay, discovery).await;
         }
         let _ = (relay, discovery);
@@ -349,6 +358,7 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
         lookup: matches!(p.transport, Transport::Wifi(None)),
         reached: Mutex::new(None),
         tun: p.tun,
+        kill_switch: p.kill_switch,
         key: store.key()?,
         store: store.clone(),
     };
@@ -510,13 +520,19 @@ async fn keep_until(
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,
