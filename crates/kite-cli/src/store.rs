@@ -4,6 +4,7 @@
 
 use crate::auto::Last;
 use kite_relay::noise::{StaticKey, KEY_LEN};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
@@ -109,6 +110,40 @@ impl Store {
             phones.push(key);
         }
         self.save(&phones)
+    }
+
+    /// What the paired phones call themselves. Only for showing; a file that cannot be read holds none.
+    pub fn phone_names(&self) -> HashMap<[u8; KEY_LEN], String> {
+        let mut text = String::new();
+        let read = open_private(&self.dir.join("phone-names"))
+            .and_then(|f| f.take(MAX_PHONES_FILE).read_to_string(&mut text));
+        if read.is_err() {
+            return HashMap::new();
+        }
+        text.lines()
+            .filter_map(|l| {
+                let (key, name) = l.split_once(' ')?;
+                Some((decode(key)?, kite_relay::pair::clean_name(name)?))
+            })
+            .collect()
+    }
+
+    pub fn save_phone_names(&self, names: &HashMap<[u8; KEY_LEN], String>) -> io::Result<()> {
+        let line = |(key, name): (&[u8; KEY_LEN], &String)| format!("{} {name}\n", hex(&key[..]));
+        let text: String = names.iter().map(line).collect();
+        write_private(&self.dir.join("phone-names"), text.as_bytes())
+    }
+
+    /// The phone of the last connection that came up.
+    pub fn last_phone(&self) -> Option<[u8; KEY_LEN]> {
+        decode(self.short_file("last-phone")?.trim())
+    }
+
+    pub fn save_last_phone(&self, key: &[u8; KEY_LEN]) -> io::Result<()> {
+        write_private(
+            &self.dir.join("last-phone"),
+            format!("{}\n", hex(&key[..])).as_bytes(),
+        )
     }
 
     /// Removes the one phone whose hex key starts with `prefix`.
@@ -340,7 +375,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn decode(s: &str) -> Option<[u8; KEY_LEN]> {
+pub fn decode(s: &str) -> Option<[u8; KEY_LEN]> {
     // from_str_radix alone would take a leading '+'.
     if s.len() != 2 * KEY_LEN || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;

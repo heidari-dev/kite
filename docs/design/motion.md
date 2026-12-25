@@ -61,8 +61,10 @@ Poses are a translation plus a rotation about B, in stage units:
 | Connecting | -1, 2 | -8° |
 | Connected | 0, 0 | 0° |
 | Dip (only inside Link dropped) | 0, 5 | 6° |
+| Hop (only while a lost phone is looked for) | -16, 1 | 44° |
 
-The string never changes shape while it moves. Slack, taut and snapped are three baked paths and
+The string never changes shape while it moves, except that the slack string keeps its end at the kite
+during a hop. Slack, taut and snapped are three baked paths and
 the app crossfades between them, so every property that animates is a transform or an opacity.
 The crossfade starts late enough that the kite is already near its target, which hides the moment
 when the string end and the kite are not exactly together.
@@ -134,6 +136,17 @@ kite lands. From a resting pose only the last two rows run, from delay 0.
 | String slack to snapped | 800 | 120 | crossfade | `out` |
 | Badge | 750 | 160 | opacity to 1, scale 0.9 to 1 | `out` |
 
+**Hop** (Disconnected, desktop only)
+
+While the window says "Looking for your phone", the kite hops once each time the daemon really looks:
+after 4, 8 and 16 seconds, then every 30. It is one animation with two segments. A look during the fall,
+or while the window cannot be seen, gets no hop. Between two hops nothing is scheduled for the kite.
+
+| Part | Delay | Duration | Motion | Curve |
+| --- | --- | --- | --- | --- |
+| Pose to Hop | 0 | 500 | lift | `out` |
+| Pose from Hop to Rest | 500 | 700 | drift down | `sine` |
+
 Choreography, in short: the pose leads, the string follows once the kite is most of the way there,
 the badge arrives last, and loops start only after the pose has landed so they never fight it. Exits
 are simultaneous and shorter than entrances. Nothing is staggered for its own sake.
@@ -198,6 +211,8 @@ These are requirements for every platform, not tuning notes.
 
 - Animate transform (translate, rotate, scale) and opacity only. No path morphing, no size or
   layout changes, no filters or blur.
+- While the desktop window says "Looking for your phone", three dots come one by one after it, a change
+  every 500 ms, and start over. In reduced motion all three stand still.
 - Zero CPU when idle. In Disconnected, Error and every reduced-motion state nothing is scheduled:
   no timer, no frame callback, no running animator.
 - Loops run only while the kite can be seen. Pause them when the window is minimised, hidden,

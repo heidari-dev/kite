@@ -36,8 +36,13 @@ pub enum Transport {
     /// A phone connected by USB, through the adb server. `serial` picks one of several.
     Usb { serial: Option<String> },
     /// The phone's relay on the local network or its hotspot: `addr` is `HOST` or `HOST:PORT`
-    /// (port 47810 if left out), or None to look for the phone with mDNS.
-    Wifi { addr: Option<String> },
+    /// (port 47810 if left out), or None to look for the phone with mDNS. `phone` is the key of the paired
+    /// phone to look for, where there are several.
+    Wifi {
+        addr: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone: Option<String>,
+    },
 }
 
 /// What to share.
@@ -208,7 +213,9 @@ impl Request {
                 // lookup goes into the block.
                 let named = match transport {
                     Transport::Tcp { addr } => addr.parse::<SocketAddr>().is_err(),
-                    Transport::Wifi { addr: Some(addr) } => !is_ip(addr),
+                    Transport::Wifi {
+                        addr: Some(addr), ..
+                    } => !is_ip(addr),
                     _ => false,
                 };
                 if *kill_switch && named {
@@ -228,9 +235,10 @@ impl Request {
                     serial: serial.clone(),
                 })?;
             }
-            Self::PairDisplayWifiStart { addr } => {
-                check_transport(&Transport::Wifi { addr: addr.clone() })?
-            }
+            Self::PairDisplayWifiStart { addr } => check_transport(&Transport::Wifi {
+                addr: addr.clone(),
+                phone: None,
+            })?,
             Self::Pair { code } if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) => {
                 return bad("code");
             }
@@ -260,9 +268,16 @@ fn is_ip(addr: &str) -> bool {
 
 fn check_transport(t: &Transport) -> Result<(), String> {
     match t {
-        Transport::Tcp { addr } | Transport::Wifi { addr: Some(addr) }
-            if addr.is_empty() || addr.len() > 255 || addr.chars().any(char::is_control) =>
-        {
+        Transport::Wifi {
+            addr,
+            phone: Some(key),
+        } if addr.is_some() || key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Err("bad phone".into())
+        }
+        Transport::Tcp { addr }
+        | Transport::Wifi {
+            addr: Some(addr), ..
+        } if addr.is_empty() || addr.len() > 255 || addr.chars().any(char::is_control) => {
             Err("bad addr".into())
         }
         // The serial goes back into an adb request, so it keeps to what adb itself uses.
@@ -298,6 +313,16 @@ pub struct Status {
     pub kill_switch: bool,
     /// Why the last connection attempt or the last link ended.
     pub error: Option<String>,
+    /// What the phone of the connection calls itself.
+    #[serde(default)]
+    pub phone: Option<String>,
+    /// Idle, but the phone is looked for: its WiFi link was lost, and the daemon connects again when it is
+    /// back. Until then this computer uses its own connection. `Disconnect` ends it.
+    #[serde(default)]
+    pub looking: bool,
+    /// How often it was looked for since the link was lost; 0 while `looking` is false.
+    #[serde(default)]
+    pub looks: u32,
     /// A `PairStart` is waiting for its code.
     pub pairing: bool,
     /// The daemon connects by itself when the phone is plugged in.
@@ -391,9 +416,13 @@ pub struct PairedPhone {
     pub key: String,
     /// The key as both screens show it, such as `8C1D 4E70 B2A9 5F36`.
     pub fingerprint: String,
-    /// The USB serial the phone last answered on, while the daemon runs.
+    /// What the phone calls itself. For one that does not say, the USB serial it last answered on, while the
+    /// daemon runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The last connection was to this one.
+    #[serde(default)]
+    pub last_used: bool,
 }
 
 /// The answer to one request. Only the field that belongs to the command is set. Unknown fields are
@@ -422,6 +451,10 @@ pub struct Response {
     /// Set on `Peers`: at most `MAX_LISTED` of the same phones, with what the desktop shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_phones: Option<Vec<PairedPhone>>,
+    /// Set on a `Probe` that looks for the phone on WiFi and finds several paired ones, the last used first:
+    /// `Connect` needs the `phone` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearby: Option<Vec<PairedPhone>>,
     /// This computer's key as the phone shows it, from `PairStart` and `PairDisplayStart`; the
     /// phone's key from `PairDisplayWait`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,6 +685,9 @@ mod tests {
                 dns_error: Some("timed out".into()),
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),
+                phone: None,
+                looking: false,
+                looks: 0,
                 listen: None,
                 data: None,
             }),

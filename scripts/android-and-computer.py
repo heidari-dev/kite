@@ -256,9 +256,10 @@ def killed(connect):
     if not is_state("connected")():
         # Android took longer than the computer waits for a lost link.
         until("the link is back or given up", lambda: status()["state"] in ("connected", "idle"), 15)
-        if is_state("idle")():
+        # Over WiFi the computer looks for the phone by itself then.
+        if is_state("idle")() and not status()["looking"]:
             connect()
-    until("connected after the app came back", is_state("connected"), 15)
+    until("connected after the app came back", is_state("connected"), 45)
     until("the phone says Connected", lambda: shows("Connected"), 10)
 
 
@@ -414,6 +415,12 @@ try:
     stays_idle("turned on again on the phone, over WiFi")
     connect_over_wifi()
     killed(connect_over_wifi)
+
+    # The computer forgets the phone, which still knows it: Kite in front is enough to pair again.
+    ask("remove_peer", key=ask("peers")["peers"][0])
+    until("the phone is without a computer", lambda: not shows("Connected"), 15)
+    pair("pair_display_wifi_start", addr=wifi["addr"])
+    connect_over_wifi()
 
     # Share over WiFi off is the user's choice too.
     tap("open_settings")

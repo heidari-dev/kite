@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, watch};
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
 /// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
-const GRACE: Duration = Duration::from_secs(10);
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// The time for the log (UTC); the Windows service's file has no other.
 pub fn stamp() -> String {
@@ -67,10 +67,14 @@ pub struct Shared {
     live: Mutex<Live>,
     /// The phone's user ended the session, see [`Shared::take_phone_left`].
     left: AtomicBool,
+    /// The link was lost, see [`Shared::take_lost`].
+    lost: AtomicBool,
     /// The session has ended and its kill switch still blocks traffic, see [`Shared::blocks`].
     blocks: AtomicBool,
     /// The phones this session may use.
     phones: Phones,
+    /// The one it uses.
+    phone: Mutex<Option<[u8; KEY_LEN]>>,
 }
 
 struct Live {
@@ -103,8 +107,10 @@ impl Default for Shared {
                 up_since: None,
             }),
             left: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             blocks: AtomicBool::new(false),
             phones: Phones::default(),
+            phone: Mutex::default(),
         }
     }
 }
@@ -159,6 +165,11 @@ impl Shared {
         self.phones.removals.send_replace(());
     }
 
+    /// The phone of the connection, or of the last one.
+    pub fn phone(&self) -> Option<[u8; KEY_LEN]> {
+        *self.phone.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn set_phone_left(&self) {
         self.left.store(true, Ordering::Relaxed);
     }
@@ -167,6 +178,11 @@ impl Shared {
     /// True once.
     pub fn take_phone_left(&self) -> bool {
         self.left.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the session was up and ended because the phone was gone for too long. True once.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::Relaxed)
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
@@ -224,7 +240,10 @@ struct Link {
     lookup: bool,
     /// Where the last tunnel reached the relay.
     reached: Mutex<Option<SocketAddr>>,
+    /// The phone it reached, where it was looked up. A lost link is made again to that one only.
+    phone: Mutex<Option<[u8; KEY_LEN]>>,
     tun: bool,
+    kill_switch: bool,
     key: StaticKey,
     /// For the ADB key and the phone's last address.
     store: Store,
@@ -242,7 +261,9 @@ impl Link {
         let stream = dial(&transport, self.tun, &self.store).await?;
         let relay = stream.peer_addr().ok();
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = relay;
-        let known = phones.list().clone();
+        let mut known = phones.list().clone();
+        let phone = *self.phone.lock().unwrap_or_else(PoisonError::into_inner);
+        known.retain(|k| phone.is_none_or(|phone| phone == *k));
         let tunnel = pair::connect(stream, &self.key, &known).await?;
         Ok((tunnel, relay))
     }
@@ -251,7 +272,7 @@ impl Link {
     /// at another address (a new hotspot subnet, a new DHCP lease), so when the old one fails it is
     /// looked up again, and the kill switch is told to let the new address through.
     async fn redial(&self, phones: &Phones) -> io::Result<(Tunnel, Option<SocketAddr>)> {
-        // With the kill switch on, `permit` keeps the way to the phone open; without it there is no block.
+        // With the kill switch on, `permit` keeps the way to the phone open.
         let lost = match self.establish(phones).await {
             Ok(tunnel) => return Ok(tunnel),
             Err(e) => e,
@@ -265,20 +286,32 @@ impl Link {
         if self.permit(old, true).await.is_err() {
             return Err(lost);
         }
-        let found = crate::find_phone(self.mark(), &self.store).await;
-        let new = found.as_ref().ok().copied().or(old);
-        // Failing to close the lookup again is not worth losing the new address for.
-        let _ = self.permit(new, false).await;
-        match found {
-            Ok(new) if Some(new) != old => {
-                *self
-                    .transport
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(new.to_string());
-                self.establish(phones).await
+        let found = crate::nearby::candidates(self.mark(), &self.store).await;
+        // With several phones here, only the one of this connection takes the handshake.
+        for new in found
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|at| Some(*at) != old)
+        {
+            // Failing to close the lookup again is not worth losing the new address for.
+            let _ = self.permit(Some(new), false).await;
+            *self
+                .transport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(new.to_string());
+            if let Ok(tunnel) = self.establish(phones).await {
+                return Ok(tunnel);
             }
-            _ => Err(lost),
         }
+        let _ = self.permit(old, false).await;
+        *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = old;
+        if let Some(old) = old {
+            *self
+                .transport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Transport::Tcp(old.to_string());
+        }
+        Err(lost)
     }
 
     /// The routing mark that lets the lookup past the kill switch (Linux).
@@ -290,10 +323,10 @@ impl Link {
     }
 
     /// Tells the kill switch which relay address to let through, and whether this program may ask
-    /// the network for the phone.
+    /// the network for the phone. Without the kill switch there is no block, and none is put up.
     async fn permit(&self, relay: Option<SocketAddr>, discovery: bool) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if self.tun {
+        if self.tun && self.kill_switch {
             return crate::tun::allow(relay, discovery).await;
         }
         let _ = (relay, discovery);
@@ -346,16 +379,26 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
     let link = Link {
         // Once, before the tunnel exists, so the first dial does not wait on a lookup twice.
         transport: Mutex::new(crate::resolve(&p.transport, store).await?),
-        lookup: matches!(p.transport, Transport::Wifi(None)),
+        lookup: matches!(p.transport, Transport::Wifi(None) | Transport::WifiPhone(_)),
         reached: Mutex::new(None),
+        phone: Mutex::new(None),
         tun: p.tun,
+        kill_switch: p.kill_switch,
         key: store.key()?,
         store: store.clone(),
     };
     let (first, relay) = link.establish(&shared.phones).await?;
-    if let (Transport::Wifi(_), Some(at)) = (&p.transport, relay) {
+    if let (Transport::Wifi(_) | Transport::WifiPhone(_), Some(at)) = (&p.transport, relay) {
         // Only a help for the next lookup; the connection is up without it.
         let _ = store.save_last_wifi(at);
+    }
+    if let Some(phone) = first.peer_key() {
+        // Only for the order in which the phones are listed.
+        let _ = store.save_last_phone(&phone);
+        if link.lookup {
+            // Another phone found instead would be another way out.
+            *link.phone.lock().unwrap_or_else(PoisonError::into_inner) = Some(phone);
+        }
     }
     Ok(Started {
         link,
@@ -463,11 +506,12 @@ async fn keep_until(
     tokio::pin!(shutdown);
     let mut tunnel = first;
     loop {
-        shared.set(State::Connected, None);
         // Ok means shutdown; the tunnel itself ends in an error.
         let Some(phone) = tunnel.peer_key() else {
             return Err(io::Error::other("tunnel without a phone key"));
         };
+        *shared.phone.lock().unwrap_or_else(PoisonError::into_inner) = Some(phone);
+        shared.set(State::Connected, None);
         let run = proxy::run(
             tunnel,
             source,
@@ -510,13 +554,19 @@ async fn keep_until(
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 () = tokio::time::sleep(delay) => {}
             }
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
-                () = &mut expired => return Err(lost),
+                () = &mut expired => {
+                    shared.lost.store(true, Ordering::Relaxed);
+                    return Err(lost);
+                }
                 never = source.refuse() => match never {},
                 r = link.redial(&shared.phones) => match r {
                     Ok((t, _)) => break t,

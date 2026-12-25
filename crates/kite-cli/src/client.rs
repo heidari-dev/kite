@@ -85,7 +85,14 @@ fn transport(t: &Transport) -> kite_ipc::Transport {
         Transport::Usb(serial) => kite_ipc::Transport::Usb {
             serial: serial.clone(),
         },
-        Transport::Wifi(addr) => kite_ipc::Transport::Wifi { addr: addr.clone() },
+        Transport::Wifi(addr) => kite_ipc::Transport::Wifi {
+            addr: addr.clone(),
+            phone: None,
+        },
+        Transport::WifiPhone(key) => kite_ipc::Transport::Wifi {
+            addr: None,
+            phone: Some(crate::store::hex(key)),
+        },
     }
 }
 
@@ -301,6 +308,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     }
     if let Some(error) = s.block_microsoft_error {
         println!("Microsoft connections are not blocked: {error}");
+    }
+    if s.looking {
+        println!("looking for the phone, to connect again; kite disconnect ends that");
     }
     if let Some(error) = s.error {
         println!("last error: {error}");
