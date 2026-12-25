@@ -321,6 +321,7 @@ impl Inner {
                 request,
                 next: Instant::now() + LOOK_FIRST,
                 wait: LOOK_FIRST,
+                looks: 0,
             });
         }
     }
@@ -331,6 +332,7 @@ struct Look {
     request: Request,
     next: Instant,
     wait: Duration,
+    looks: u32,
 }
 
 /// The pause between two looks for the phone of a lost WiFi link: a look asks the network for it.
@@ -593,6 +595,7 @@ impl Daemon {
                 error: inner.standing.then(|| STILL_BLOCKED.to_string()),
                 phone: None,
                 looking: false,
+                looks: 0,
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
@@ -613,6 +616,7 @@ impl Daemon {
                     }
                     e => e,
                 };
+                let look = inner.look.as_ref().filter(|_| s.state == State::Idle);
                 Status {
                     state: s.state,
                     transport: Some(a.transport.clone()),
@@ -623,7 +627,8 @@ impl Daemon {
                     },
                     error,
                     phone: a.shared.phone().and_then(|k| inner.names.get(&k).cloned()),
-                    looking: s.state == State::Idle && inner.look.is_some(),
+                    looking: look.is_some(),
+                    looks: look.map_or(0, |l| l.looks),
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
@@ -938,6 +943,7 @@ impl Daemon {
             }
             look.wait = (look.wait * 2).min(LOOK_LAST);
             look.next = Instant::now() + look.wait;
+            look.looks = look.looks.saturating_add(1);
             let Request::Connect { transport, .. } = &look.request else {
                 return;
             };
@@ -1890,7 +1896,17 @@ mod tests {
         for round in 0..2 {
             there.abort();
             let _ = there.await;
-            assert!(until(State::Idle, true).await.error.is_some());
+            let s = until(State::Idle, true).await;
+            assert!(s.error.is_some());
+            // Each look is counted, from none after each loss.
+            assert!(s.looks <= 1, "{}", s.looks);
+            for _ in 0..100 {
+                if status().await.looks > s.looks {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(status().await.looks > s.looks);
             if round == 1 {
                 break;
             }
@@ -1900,7 +1916,8 @@ mod tests {
         }
         // Disconnect ends the looking, and nothing of it is left to see.
         assert!(ask(&d.socket, r#"{"cmd":"disconnect"}"#).await.ok);
-        assert_eq!(until(State::Idle, false).await.error, None);
+        let s = until(State::Idle, false).await;
+        assert_eq!((s.error, s.looks), (None, 0));
         let relay = tokio::net::TcpListener::bind(addr).await.unwrap();
         let there = share(relay, phone.clone(), pairing.clone());
         tokio::time::sleep(Duration::from_secs(5)).await;

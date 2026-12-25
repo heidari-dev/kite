@@ -64,6 +64,8 @@ struct State {
     speed_limits: Rc<VecModel<SharedString>>,
     settings_sent: u64,
     kite: Kite,
+    /// The last look for a lost phone that the kite hopped for.
+    looks: u32,
     cloud_ms: f32,
     motion_reduced: bool,
     /// The window is open; the kite only gets frames then.
@@ -350,6 +352,7 @@ fn main() -> Result<(), slint::PlatformError> {
         speed_limits: speed_limits.clone(),
         settings_sent: 0,
         kite,
+        looks: 0,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
         motion_reduced: reduced,
         open: false,
@@ -1019,6 +1022,14 @@ fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {
         && !s.open
     {
         s.kite.settle();
+    }
+    let looks = s.view.looks();
+    if looks != s.looks {
+        s.looks = looks;
+        // A look nobody could see is not shown later.
+        if looks > 0 && s.open && !s.occluded {
+            s.kite.hop();
+        }
     }
 }
 

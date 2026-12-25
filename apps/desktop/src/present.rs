@@ -589,6 +589,7 @@ mod tests {
                 block_microsoft_error: None,
                 phone: None,
                 looking: false,
+                looks: 0,
                 listen: None,
                 data: None,
             }),

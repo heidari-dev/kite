@@ -320,6 +320,9 @@ pub struct Status {
     /// back. Until then this computer uses its own connection. `Disconnect` ends it.
     #[serde(default)]
     pub looking: bool,
+    /// How often it was looked for since the link was lost; 0 while `looking` is false.
+    #[serde(default)]
+    pub looks: u32,
     /// A `PairStart` is waiting for its code.
     pub pairing: bool,
     /// The daemon connects by itself when the phone is plugged in.
@@ -684,6 +687,7 @@ mod tests {
                 block_microsoft_error: Some("the filtering engine is not running".into()),
                 phone: None,
                 looking: false,
+                looks: 0,
                 listen: None,
                 data: None,
             }),
