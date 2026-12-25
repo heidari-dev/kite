@@ -288,6 +288,11 @@ impl View {
         self.status.as_ref().is_some_and(|s| s.looking)
     }
 
+    /// Grows each time the daemon looks for it.
+    pub fn looks(&self) -> u32 {
+        self.status.as_ref().map_or(0, |s| s.looks)
+    }
+
     pub fn can_pair(&self) -> bool {
         self.unreachable.is_none() && self.state() == Some(State::Idle) && !self.looking()
     }
@@ -1024,6 +1029,7 @@ mod tests {
             block_microsoft: None,
             block_microsoft_error: None,
             looking: false,
+            looks: 0,
             listen: None,
             data: None,
         }
@@ -1581,6 +1587,7 @@ mod recovery_tests {
                 block_microsoft: None,
                 block_microsoft_error: None,
                 looking: false,
+                looks: 0,
                 listen: None,
                 data: None,
             }),

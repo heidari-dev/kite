@@ -552,6 +552,7 @@ mod tests {
                 block_microsoft: None,
                 block_microsoft_error: None,
                 looking: false,
+                looks: 0,
                 listen: None,
                 data: None,
             }),

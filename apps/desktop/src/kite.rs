@@ -148,6 +148,7 @@ const REST: Pose = Pose(-18.0, 9.0, 72.0);
 const CONNECTING: Pose = Pose(-1.0, 2.0, -8.0);
 const CONNECTED: Pose = Pose(0.0, 0.0, 0.0);
 const DIP: Pose = Pose(0.0, 5.0, 6.0);
+const HOP: Pose = Pose(-16.0, 1.0, 44.0);
 
 /// A sine on one angle. It starts at its zero crossing, so it joins the pose without a jump, and
 /// it leaves by shrinking its size, so it never jumps either. The phase keeps running while it
@@ -318,6 +319,14 @@ impl Kite {
         };
         self.apply(event);
         true
+    }
+
+    /// A small hop from the ground and back, each time the lost phone is looked for.
+    pub fn hop(&mut self) {
+        if self.reduced || self.state != Show::Disconnected {
+            return;
+        }
+        self.pose_through(HOP, 500.0, 700.0);
     }
 
     /// Finishes whatever is moving at once, for a window that opens after the state changed.
@@ -601,14 +610,19 @@ impl Kite {
 
     /// The dip and the drift are one move: an interruption cancels both.
     fn fall(&mut self) {
-        for (t, (dip, rest)) in
+        self.pose_through(DIP, 180.0, 720.0);
+        self.loops_leave();
+    }
+
+    /// To `via` in `there` ms, then to rest in `back` ms.
+    fn pose_through(&mut self, via: Pose, there: f32, back: f32) {
+        for (t, (via, rest)) in
             self.pose
                 .iter_mut()
-                .zip([(DIP.0, REST.0), (DIP.1, REST.1), (DIP.2, REST.2)])
+                .zip([(via.0, REST.0), (via.1, REST.1), (via.2, REST.2)])
         {
-            t.go(&[leg(0.0, 180.0, dip, OUT), leg(0.0, 720.0, rest, SINE)]);
+            t.go(&[leg(0.0, there, via, OUT), leg(0.0, back, rest, SINE)]);
         }
-        self.loops_leave();
     }
 
     fn lost(&mut self) {
@@ -820,6 +834,33 @@ mod tests {
         // A connect works from the end of the fall.
         k.show(Show::Connecting);
         assert!(k.animating());
+    }
+
+    #[test]
+    fn each_look_for_the_phone_is_one_hop_from_the_ground() {
+        let mut k = Kite::new();
+        k.hop();
+        let up = run(&mut k, 500.0);
+        assert!(near(up.points[3], (22.0, 42.0)), "{:?}", up.points[3]);
+        // The meadow and the string stay as they are on the ground.
+        assert_eq!((up.altitude, up.slack, up.taut), (0.0, 1.0, 0.0));
+        assert!(near(run(&mut k, 710.0).points[3], (20.0, 50.0)));
+        assert!(!k.animating());
+        // The phone is back in the middle of a hop.
+        k.hop();
+        run(&mut k, 300.0);
+        k.show(Show::Connecting);
+        assert!(near(run(&mut k, 450.0).points[3], (37.0, 43.0)));
+        // Not in the air, not during the fall, and never in reduced motion.
+        k.show(Show::Connected);
+        run(&mut k, 1000.0);
+        k.show(Show::Dropped);
+        run(&mut k, 190.0);
+        k.hop();
+        assert!(near(run(&mut k, 720.0).points[3], (20.0, 50.0)));
+        k.set_reduced(true);
+        k.hop();
+        assert!(!k.animating());
     }
 
     #[test]

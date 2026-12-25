@@ -57,6 +57,8 @@ component KiteStage inherits Rectangle {
     out property <length> pad: root.width * 0.05;
     property <length> art-size: root.width * 0.9;
     out property <length> unit: root.art-size / 64;
+    // 0 on the ground, 1 soon after the start.
+    property <float> flying: min(1, 4 * root.f.altitude);
 
     Path {
         x: root.pad;
@@ -91,7 +93,8 @@ component KiteStage inherits Rectangle {
         LineTo { x: root.f.x3; y: root.f.y3; }
         Close {}
     }
-    // The strings: slack and snapped are baked, the taut one follows the rig.
+    // The strings: snapped is baked, the taut one follows the rig, and the slack one keeps its end at the
+    // kite when that hops on the ground.
     Path {
         x: root.pad;
         y: root.pad;
@@ -103,7 +106,15 @@ component KiteStage inherits Rectangle {
         stroke-width: 2 * root.unit;
         stroke-line-cap: round;
         opacity: root.f.slack * root.f.art;
-        commands: "M6 62 C10 65 15 58 20 50";
+        MoveTo { x: 6; y: 62; }
+        CubicTo {
+            control-1-x: 10;
+            control-1-y: 65;
+            control-2-x: 15;
+            control-2-y: 58;
+            x: root.f.x8 + (20 - root.f.x8) * root.flying;
+            y: root.f.y8 + (50 - root.f.y8) * root.flying;
+        }
     }
     Path {
         x: root.pad;
