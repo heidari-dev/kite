@@ -7,4 +7,6 @@
 !crates
 !vendor
 !apps/desktop
+!LICENSE
+!scripts/third-party-licenses.py
 **/target

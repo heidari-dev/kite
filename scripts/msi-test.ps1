@@ -53,7 +53,7 @@ Check (-not (Get-LocalGroup -Name kite -ErrorAction SilentlyContinue)) 'the grou
 Msiexec '/i' 'install'
 
 # What the install did.
-foreach ($f in 'kite.exe', 'kite-desktop.exe', 'wintun.dll', 'wintun-LICENSE.txt', 'LICENSE.txt',
+foreach ($f in 'kite.exe', 'kite-desktop.exe', 'wintun.dll', 'wintun-LICENSE.txt', 'LICENSE.txt', 'third-party.txt',
         'adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll', 'adb-NOTICE.txt') {
     Check (Test-Path (Join-Path $app $f)) "$f was not installed"
 }
