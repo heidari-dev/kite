@@ -185,7 +185,32 @@ start_kite() {
   fail "kite did not set up routing"
 }
 
+# Sends a lookup over UDP and one over TCP to the LAN's resolver from sockets that are bound to the network card.
+card_lookups() {
+  pc python3 - <<'PY'
+import socket
+query = b"\x12\x34\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1"
+for kind in socket.SOCK_DGRAM, socket.SOCK_STREAM:
+    s = socket.socket(socket.AF_INET, kind)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"veth-pc")
+    s.settimeout(1)
+    try:
+        s.connect(("10.200.0.1", 53))
+        s.send(query)
+    except OSError:
+        pass
+PY
+}
+phone iptables -A INPUT -i veth-down -p udp --dport 53
+phone iptables -A INPUT -i veth-down -p tcp --dport 53
+card_lookups_arrived() { echo $(($(counter phone iptables INPUT 1) + $(counter phone iptables INPUT 2))); }
+card_lookups
+[ "$(card_lookups_arrived)" -ge 2 ] || fail "lookups on the network card do not arrive without kite either"
+
 start_kite
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" = 0 ] || fail "a lookup left on the network card"
 # Counting starts with the tunnel up; late replies to the direct checks above are not leaks.
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
@@ -425,7 +450,13 @@ kite_pid=
 rm "$encrypted"
 
 echo "== kill switch: the link drops mid-download"
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" -ge 2 ] || fail "kite left its DNS guard behind"
 start_kite --kill-switch
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" = 0 ] || fail "a lookup left on the network card with the kill switch"
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
 phone iptables -Z

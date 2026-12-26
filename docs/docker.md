@@ -78,7 +78,8 @@ or is recreated, and gets it back only when it is restarted too.
 ## TUN mode
 
 TUN mode sends everything in the shared namespace through the phone, DNS included, so the other
-containers need no proxy settings. It needs `CAP_NET_ADMIN` and `/dev/net/tun`. Docker does not
+containers need no proxy settings. It needs `CAP_NET_ADMIN`, `/dev/net/tun` and a host with nf_tables
+and Linux 5.12 or newer, which some NAS systems do not have; proxy mode works there. Docker does not
 give capabilities to a user other than root, so TUN mode runs as root in the container with every
 other capability dropped; `DAC_OVERRIDE` lets root read the volume, which belongs to user 65532.
 
