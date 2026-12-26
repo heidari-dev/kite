@@ -175,6 +175,7 @@ pub enum Cmd {
     /// The user opened the window.
     Opened,
     /// Ask for everything now.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Refresh,
 }
 
