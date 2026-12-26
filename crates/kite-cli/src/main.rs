@@ -58,7 +58,7 @@ const USAGE: &str = "usage:
       Tunnel through the relay at HOST:PORT, through the phone on the same WiFi or
       hotspot (its address, port 47810 unless given, or found with mDNS if left
       out; turn on Share over WiFi in the app), or through a phone connected by USB
-      (needs a running adb server), and serve a SOCKS5 proxy on ADDR
+      (with USB debugging on), and serve a SOCKS5 proxy on ADDR
       (a loopback address, default 127.0.0.1:1080).
   kite connect (--tcp HOST:PORT | --wifi [ADDR[:PORT]] | --usb [--serial SERIAL]) --tun [--kill-switch]
       Send all traffic and DNS of this computer through the relay (Linux, needs

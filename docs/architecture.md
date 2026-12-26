@@ -400,7 +400,7 @@ costs no connection and frees the GUI's memory.
   start, and the same two-minute lifetime as on the phone. On Windows a headless helper, started
   through UAC, sends these for the window, which passes it the Done click over a private pipe.
 - While idle the daemon follows a Connect tapped on a paired Android phone, if
-  `set_allow_phone_connect` is on (the default). Every 5 s, only while a phone is paired and no
+  `set_allow_phone_connect` is on (the default). Every 2 s, only while a phone is paired and no
   tunnel is up, it lists the USB devices; only when adb lists a phone as ready does it dial it and
   ask, with its own key, whether that phone wants to connect. Never over WiFi or mDNS. A
   `disconnect` before the tunnel is up also ends the request that started it; a new tap on the phone

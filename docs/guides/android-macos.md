@@ -55,7 +55,7 @@ Pairing tells each side which device to trust.
    **Add another computer** in Settings first.
 3. On the Mac, open **Kite** from Applications and click **Pair this phone**. The window shows a
    6-digit code: type it into Kite on the phone. You have three tries before you need another code.
-4. When the phone says Code accepted, click **Done** on the Mac; the phone then shows Paired. Over
+4. When the phone says Code accepted, click **Done** on the Mac; the phone is then ready to connect. Over
    the cable Done fills up and clicks itself after 5 seconds; over WiFi you click it. The
    Mac trusts the phone only after Done, so click **Cancel** instead if the phone does not accept
    the code.
@@ -114,7 +114,7 @@ plug it in again, and so it does after you click Disconnect or turn Kite off on 
 sudo "/Library/Application Support/Kite/uninstall.sh"
 ```
 
-On the phone, open Kite and remove the computer from Paired computers. More about what the package
+On the phone, open Kite and remove the computer in its Settings, under Computers. More about what the package
 does: [macos.md](../macos.md).
 
 Stuck? [Troubleshooting](troubleshooting.md).
