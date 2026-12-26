@@ -1264,7 +1264,8 @@ pub(crate) mod tests {
         // A server that a program chose is the one that is asked.
         let other = "192.0.2.9:53".parse().unwrap();
         let mut s = open_flow(&flows, other).await;
-        s.write_all(LOOKUP).await.unwrap();
+        // The phone does not reach it, so the flow may have ended by now.
+        let _ = s.write_all(LOOKUP).await;
         let _ = s.read_to_end(&mut Vec::new()).await;
         // What is not DNS goes on to where it was sent.
         let mut s = open_flow(&flows, OURS).await;
