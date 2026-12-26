@@ -180,6 +180,15 @@ function Reach {
     $c = [Net.Sockets.TcpClient]::new()
     try { $c.ConnectAsync('1.1.1.1', 443).Wait(5000) -and $c.Connected } catch { $false } finally { $c.Dispose() }
 }
+# Whether an open connection to a web server still gets an answer.
+function Ask-Http([Net.Sockets.TcpClient]$Client) {
+    try {
+        $Client.ReceiveTimeout = 5000
+        $ask = [Text.Encoding]::ASCII.GetBytes("HEAD / HTTP/1.1`r`nHost: 1.1.1.1`r`n`r`n")
+        $Client.GetStream().Write($ask, 0, $ask.Length)
+        $Client.GetStream().Read([byte[]]::new(4096), 0, 4096) -gt 0
+    } catch { $false }
+}
 function Reach-IPv6 {
     $c = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)
     try { $c.ConnectAsync('2606:4700:4700::1111', 443).Wait(5000) -and $c.Connected } catch { $false } finally { $c.Dispose() }
@@ -529,8 +538,19 @@ try {
     & $Kite connect --tcp $relay --tun --kill-switch --socket $pipe 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { Fail 'kite connected past the data limit' }
     Kite @('data', 'limit', 'off')
+    # Proxy mode changes nothing about the block, so the status still tells of it, and Disconnect lifts it.
+    Kite @('connect', '--tcp', $relay)
+    if (-not ((& $Kite status --socket $pipe) -match 'kill switch: on')) { Fail 'the status in proxy mode hides the block of an earlier connection' }
+    Assert-Blocked 'proxy mode after the kill switch'
+    Kite @('disconnect')
+    Assert-Open 'after disconnect from proxy mode'
+    # A connection from before ends too, instead of going on around the tunnel.
+    $old = [Net.Sockets.TcpClient]::new('1.1.1.1', 80)
+    if (-not (Ask-Http $old)) { Fail 'no answer from 1.1.1.1 before the kill switch' }
     Kite @('connect', '--tcp', $relay, '--tun', '--kill-switch')
     Assert-Up $true
+    if (Ask-Http $old) { Fail 'a connection that was open before the kill switch still gets out' }
+    $old.Dispose()
     Write-Host 'data limit: it ends the connection, nothing gets out, and it connects again without it'
     Stop-Process -Id $relayProc.Id -Force
     Wait-For 'the tunnel to notice the lost relay' { (& $Kite status --socket $pipe) -match 'state: reconnecting' }

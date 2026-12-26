@@ -365,7 +365,7 @@ after a crash (or a service that was killed) or an error of the tunnel traffic s
 `kite restore`, `kite disconnect` or the next `kite connect` without `--kill-switch`, as on Linux; an
 orderly stop lifts it. They are not persistent, so a reboot (or restarting that
 service) removes them and the computer is never left offline for good. Connections that were
-already open when the block went up are not cut by it.
+already open when the block went up end too, with the next thing they send or get.
 
 On macOS the block is a set of pf rules in the anchor `com.apple/kite`, loaded with `pfctl -a
 com.apple/kite -f -`. It holds one rule, `anchor "block" out on ! lo0`, which sends what does not
@@ -397,8 +397,9 @@ kite auto-connect [on|off]
 
 With `on`, the daemon connects by itself when a phone is plugged in by USB, so the steps are plug
 in, start sharing on the phone (tap the kite on Android), done. It repeats the last USB connection
-that came up: the mode (all traffic or proxy), the kill switch and the phone. Until there has been
-one, it does nothing. It is off until you turn it on, and the daemon keeps the choice across
+that came up: the mode (all traffic or proxy) and the phone. The kill switch is as it is set in the desktop
+app, or as last time if it never was. Until there has been
+a connection, it does nothing. It is off until you turn it on, and the daemon keeps the choice across
 restarts. Without an argument the command shows the setting. The desktop app has the same switch.
 
 The daemon looks every 2 seconds, and only while the setting is on and no tunnel is up or

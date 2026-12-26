@@ -586,6 +586,7 @@ mod tests {
                 pairing: false,
                 auto_connect: false,
                 allow_phone_connect: true,
+                kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
                 around_tunnel: false,

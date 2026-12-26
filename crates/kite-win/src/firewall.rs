@@ -28,9 +28,8 @@
 //! the next connect), and the system drops them when the filtering engine stops, so a reboot never
 //! leaves the computer offline.
 //!
-//! Connections that were already open when the block went up are not affected: WFP decides on the
-//! first packet of a flow. They keep working until they close, or until the routes of the tunnel
-//! catch them.
+//! Connections that were already open when the block went up are blocked too: WFP decides on them again,
+//! with their next packet, when the filters change.
 
 pub mod microsoft;
 

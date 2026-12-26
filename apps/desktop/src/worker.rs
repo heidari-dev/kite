@@ -137,6 +137,9 @@ pub enum Cmd {
     SetAllowPhoneConnect {
         on: bool,
     },
+    SetKillSwitch {
+        on: bool,
+    },
     SetEncryptedDns {
         on: bool,
     },
@@ -185,6 +188,7 @@ impl std::fmt::Debug for Cmd {
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
+            Self::SetKillSwitch { on } => write!(f, "SetKillSwitch {{ on: {on} }}"),
             Self::SetEncryptedDns { on } => write!(f, "SetEncryptedDns {{ on: {on} }}"),
             Self::SetBlockMicrosoft { on } => write!(f, "SetBlockMicrosoft {{ on: {on} }}"),
             Self::ResetData => f.write_str("ResetData"),
@@ -645,6 +649,7 @@ impl Worker {
             Cmd::SetAllowPhoneConnect { on } => {
                 self.setting(Request::SetAllowPhoneConnect { on }).await;
             }
+            Cmd::SetKillSwitch { on } => self.setting(Request::SetKillSwitch { on }).await,
             Cmd::SetEncryptedDns { on } => self.setting(Request::SetEncryptedDns { on }).await,
             Cmd::SetBlockMicrosoft { on } => self.setting(Request::SetBlockMicrosoft { on }).await,
             Cmd::ResetData => self.setting(Request::ResetData {}).await,
@@ -1031,6 +1036,7 @@ mod tests {
             pairing: false,
             auto_connect: false,
             allow_phone_connect: true,
+            kill_switch_setting: None,
             encrypted_dns: false,
             dns_error: None,
             around_tunnel: false,
@@ -1594,6 +1600,7 @@ mod recovery_tests {
                 pairing: false,
                 auto_connect: false,
                 allow_phone_connect: true,
+                kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
                 around_tunnel: false,
