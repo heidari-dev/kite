@@ -6,13 +6,16 @@ use crate::Config;
 use std::io;
 use std::net::IpAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 
 /// Longest question taken; real ones are below 300 bytes.
 const MAX_QUESTION: usize = 512;
 /// Questions of one stream looked up at once; the next waits.
 const MAX_AT_ONCE: usize = 8;
+/// Lookups the system works on for all streams together. It does not stop one that nobody waits for any more,
+/// so each counts until the system is done with it.
+static LOOKUPS: Semaphore = Semaphore::const_new(32);
 /// Most addresses in an answer.
 const MAX_ADDRESSES: usize = 16;
 const HEADER: usize = 12;
@@ -124,12 +127,21 @@ impl Question {
             // "There is none of that kind" makes programs go on with the addresses.
             return self.answer(0, &[]);
         }
-        let found = tokio::time::timeout(cfg.connect_timeout, tokio::net::lookup_host((name, 0)));
-        let Ok(Ok(found)) = found.await else {
+        let Ok(slot) = LOOKUPS.try_acquire() else {
+            return self.answer(SERVFAIL, &[]);
+        };
+        let name = name.to_owned();
+        let found = tokio::spawn(async move {
+            let _slot = slot;
+            let found = tokio::net::lookup_host((name, 0)).await?;
+            io::Result::Ok(found.collect::<Vec<_>>())
+        });
+        let Ok(Ok(Ok(found))) = tokio::time::timeout(cfg.connect_timeout, found).await else {
             // The system does not say whether the name is unknown or nobody answered.
             return self.answer(SERVFAIL, &[]);
         };
         let addresses: Vec<IpAddr> = found
+            .into_iter()
             .map(|a| a.ip())
             .filter(|ip| ip.is_ipv4() == (self.kind == A) && cfg.allows(*ip))
             .take(MAX_ADDRESSES)
@@ -201,16 +213,26 @@ mod tests {
         answers
     }
 
+    /// The tests share the lookups too, so one at a time.
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
-    async fn the_phones_own_addresses_are_not_told() {
-        let answers = ask(&Config::default(), &[query("localhost", A)]).await;
-        assert_eq!(answers.len(), 1);
+    async fn the_phones_own_addresses_are_not_told_and_lookups_are_capped() {
+        let _alone = ALONE.lock().await;
+        let ask = || async {
+            let answers = ask(&Config::default(), &[query("localhost", A)]).await;
+            assert_eq!(answers.len(), 1);
+            answers[0][..8].to_vec()
+        };
         // No error, and no address.
-        assert_eq!(answers[0][..8], [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0]);
+        assert_eq!(ask().await, [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0]);
+        let _taken = LOOKUPS.acquire_many(32).await.unwrap();
+        assert_eq!(ask().await, [0x12, 0x34, 0x81, 0x82, 0, 1, 0, 0]);
     }
 
     #[tokio::test]
     async fn names_are_looked_up_as_the_phone_does() {
+        let _alone = ALONE.lock().await;
         let cfg = Config {
             allow_loopback: true,
             ..Config::default()

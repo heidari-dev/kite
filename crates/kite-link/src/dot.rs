@@ -408,7 +408,7 @@ fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
 
 /// Answers `questions` from `servers` until their senders are gone. `tls` is made with the first one; with
 /// `None` only plain servers are asked. `dial` opens a connection to an address. `state` hears why no server answers, and `None` once one does. Nothing is connected before the
-/// first question, and nothing is ever asked unencrypted.
+/// first question, and an encrypted server is never asked without encryption.
 pub async fn run<D, F, S>(
     questions: &mut mpsc::Receiver<Question>,
     servers: &[Server],
