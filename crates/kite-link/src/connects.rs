@@ -168,7 +168,8 @@ impl Connects {
         else {
             return true;
         };
-        // Data goes out first; the end is then sent again without it.
+        // ipstack (1.1.1) sends its end only once the program has all data, and never puts data in that packet.
+        // Data is not to be lost if that changes.
         if !tcp.payload().is_empty() || tcp.rst() {
             return true;
         }
@@ -618,7 +619,7 @@ mod tests {
             connect.connected();
             assert!(c.answered(&fin(b"")), "an orderly end");
             connect.broken();
-            assert!(c.answered(&fin(b"rest")), "data goes out first");
+            assert!(c.answered(&fin(b"rest")), "data is not dropped");
             // The stack sends its end again until the program answers, which it does not.
             for over in [false, true] {
                 if over {
