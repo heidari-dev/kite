@@ -24,7 +24,7 @@
 //! stays blocked until `restore` (or the next run without the kill switch) deletes it.
 
 use futures_util::TryStreamExt;
-use netlink_packet_route::route::{RouteAttribute, RouteMessage, RouteType};
+use netlink_packet_route::route::{RouteAttribute, RouteMessage, RouteProtocol, RouteType};
 use netlink_packet_route::rule::{
     RuleAction, RuleAttribute, RuleFlags, RuleMessage, RulePortRange,
 };
@@ -35,6 +35,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// Routing table of the tunnel, also the firewall mark of the relay transport socket.
 pub const TABLE: u32 = 5300;
+/// Whose the rules and routes are, as the kernel notes it. A network service that starts again, such as
+/// systemd-networkd, removes what it did not make itself, but leaves what is the kernel's.
+const OWNER: RouteProtocol = RouteProtocol::Kernel;
 /// Priority of the first rule; the others follow it.
 const PREF: u32 = 32760;
 /// Where the rules were up to 0.1.0-rc.2.
@@ -72,17 +75,20 @@ fn ipv6_off_on_device(family: AddressFamily, e: &io::Error) -> bool {
 // Above 1024: the kernel stores an IPv6 route's metric 0 as 1024.
 const BLACKHOLE_METRIC: u32 = 4096;
 
-fn blackhole(family: AddressFamily) -> RouteMessage {
+/// To delete one, `protocol` is `Unspec`, which matches also what an earlier version added.
+fn blackhole(family: AddressFamily, protocol: RouteProtocol) -> RouteMessage {
     match family {
         AddressFamily::Inet => RouteMessageBuilder::<Ipv4Addr>::new()
             .table_id(TABLE)
             .priority(BLACKHOLE_METRIC)
             .kind(RouteType::BlackHole)
+            .protocol(protocol)
             .build(),
         _ => RouteMessageBuilder::<Ipv6Addr>::new()
             .table_id(TABLE)
             .priority(BLACKHOLE_METRIC)
             .kind(RouteType::BlackHole)
+            .protocol(protocol)
             .build(),
     }
 }
@@ -109,12 +115,12 @@ pub async fn blocked() -> io::Result<bool> {
 }
 
 /// Sends all traffic except the relay transport into the device with index `link`. With
-/// `kill_switch` it also blocks that traffic once the device is gone. With `standing` such a block is
-/// there already and is built upon, so that it holds all the time.
-pub async fn setup(link: u32, kill_switch: bool, standing: bool) -> io::Result<()> {
+/// `kill_switch` it also blocks that traffic once the device is gone. What is there already then, the block
+/// of a tunnel that was lost, is built upon, so that it holds all the time.
+pub async fn setup(link: u32, kill_switch: bool) -> io::Result<()> {
     let h = handle()?;
     let new = |r: Result<(), rtnetlink::Error>| match r.map_err(nl) {
-        Err(e) if standing && e.raw_os_error() == Some(17) => Ok(()), // EEXIST
+        Err(e) if kill_switch && e.raw_os_error() == Some(17) => Ok(()), // EEXIST
         r => r,
     };
     for family in FAMILIES {
@@ -124,10 +130,12 @@ pub async fn setup(link: u32, kill_switch: bool, standing: bool) -> io::Result<(
                 .output_interface(link)
                 .gateway(GATEWAY)
                 .table_id(TABLE)
+                .protocol(OWNER)
                 .build(),
             _ => RouteMessageBuilder::<Ipv6Addr>::new()
                 .output_interface(link)
                 .table_id(TABLE)
+                .protocol(OWNER)
                 .build(),
         };
         match new(h.route().add(route).execute().await) {
@@ -138,9 +146,11 @@ pub async fn setup(link: u32, kill_switch: bool, standing: bool) -> io::Result<(
             r => r?,
         }
         if kill_switch || no_v6_device {
-            new(h.route().add(blackhole(family)).execute().await)?;
+            new(h.route().add(blackhole(family, OWNER)).execute().await)?;
         }
-        for rule in rules(family, PREF) {
+        for mut rule in rules(family, PREF) {
+            // Not in `rules`: without it a deletion finds also what an earlier version added.
+            rule.attributes.push(RuleAttribute::Protocol(OWNER));
             let mut req = h.rule().add();
             *req.message_mut() = rule;
             new(req.execute().await)?;
@@ -155,7 +165,8 @@ pub async fn setup(link: u32, kill_switch: bool, standing: bool) -> io::Result<(
 pub async fn restore() -> io::Result<()> {
     let h = handle()?;
     for family in FAMILIES {
-        match h.route().del(blackhole(family)).execute().await.map_err(nl) {
+        let old = blackhole(family, RouteProtocol::Unspec);
+        match h.route().del(old).execute().await.map_err(nl) {
             // The kernel answers ESRCH for a route that is not there.
             Err(e) if e.raw_os_error() == Some(3) || no_ipv6(family, &e) => {}
             r => r?,
@@ -239,7 +250,8 @@ mod tests {
     #[test]
     fn blackhole_is_a_default_route_behind_the_tunnel_device() {
         for family in FAMILIES {
-            let r = blackhole(family);
+            let r = blackhole(family, OWNER);
+            assert_eq!(r.header.protocol, RouteProtocol::Kernel);
             assert_eq!(r.header.kind, RouteType::BlackHole);
             assert_eq!(r.header.destination_prefix_length, 0);
         }
