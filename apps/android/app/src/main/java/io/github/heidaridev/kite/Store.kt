@@ -28,6 +28,7 @@ internal object Store {
 
     private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "relay-key-wrap"
+    private const val PROBE = "probe"
     private const val IV = 12
     private const val KEY = 32
     private const val TAG = 16
@@ -70,7 +71,7 @@ internal object Store {
 
     private fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+        cipher.init(Cipher.ENCRYPT_MODE, storedKey() ?: newKey(ALIAS))
         return cipher.iv + cipher.doFinal(plain)
     }
 
@@ -90,14 +91,23 @@ internal object Store {
         }
     }
 
-    private fun storedKey(): SecretKey? =
-        KeyStore.getInstance(KEYSTORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+    private fun storedKey(): SecretKey? {
+        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        return try {
+            keyStore.getKey(ALIAS, null) as? SecretKey
+        } catch (e: UnrecoverableKeyException) {
+            // Android says this of a lost key, but also while the keystore starts again. Making another key
+            // fails then, with an error of its own; once that works, the second answer is the true one.
+            newKey(PROBE)
+            keyStore.deleteEntry(PROBE)
+            keyStore.getKey(ALIAS, null) as? SecretKey
+        }
+    }
 
-    private fun wrappingKey(): SecretKey {
-        storedKey()?.let { return it }
+    private fun newKey(alias: String): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
