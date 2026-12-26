@@ -13,11 +13,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIM_MODIFY, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowRect, GetWindowThreadProcessId, SetWindowPos, SystemParametersInfoW,
-    HWND_MESSAGE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
+    FindWindowExW, GetWindowRect, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW,
+    SetWindowPos, SystemParametersInfoW, HWND_MESSAGE, SPI_GETCLIENTAREAANIMATION,
+    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER,
 };
 
 /// Whether "Animation effects" is on; `None` when Windows does not say.
@@ -60,27 +62,56 @@ pub fn text_scale_percent() -> Option<u32> {
     (status == ERROR_SUCCESS).then_some(data)
 }
 
-/// Shows a notification from this process's tray icon. `false` when there is none or Windows says no.
-pub fn notify(title: &str, text: &str) -> bool {
-    // The hidden window and the icon number that Slint's tray registers its icon with.
+/// The number Slint's tray registers its icon with.
+const TRAY_ICON: u32 = 1;
+
+/// The hidden window of this process that Slint's tray icon belongs to.
+fn icon_window() -> Option<HWND> {
     let class: Vec<u16> = "SlintSystemTrayWindow\0".encode_utf16().collect();
-    const TRAY_ICON: u32 = 1;
     let mut icon = std::ptr::null_mut();
     loop {
         // SAFETY: `class` is NUL-terminated UTF-16 that outlives the call, a null title matches any, and
         // `icon` is null or the window the last call returned.
         icon = unsafe { FindWindowExW(HWND_MESSAGE, icon, class.as_ptr(), std::ptr::null()) };
         if icon.is_null() {
-            return false;
+            return None;
         }
         let mut process = 0;
         // SAFETY: `icon` is a window handle, which may be gone by now (the call then returns 0), and
         // `process` is a u32 that Windows writes.
         unsafe { GetWindowThreadProcessId(icon, &raw mut process) };
         if process == std::process::id() {
-            break;
+            return Some(icon);
         }
     }
+}
+
+/// Puts the tray icon back when the taskbar has lost it: Explorer forgets every icon when it starts again,
+/// and tells all windows but those of the kind that Slint's tray has. Cheap while the icon is there.
+pub fn restore_icon() {
+    let Some(icon) = icon_window() else { return };
+    let this = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: icon,
+        uID: TRAY_ICON,
+        ..Default::default()
+    };
+    let mut place = RECT::default();
+    // SAFETY: `this` is initialised and says its own size, and `place` is a RECT that Windows writes.
+    if unsafe { Shell_NotifyIconGetRect(&raw const this, &raw mut place) } == 0 {
+        return;
+    }
+    let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+    // SAFETY: `name` is NUL-terminated UTF-16 that outlives the call; the message carries no pointers, and
+    // a window that is gone by now makes the post fail.
+    unsafe { PostMessageW(icon, RegisterWindowMessageW(name.as_ptr()), 0, 0) };
+}
+
+/// Shows a notification from this process's tray icon. `false` when there is none or Windows says no.
+pub fn notify(title: &str, text: &str) -> bool {
+    let Some(icon) = icon_window() else {
+        return false;
+    };
     // SAFETY: NOTIFYICONDATAW is plain data; all zeroes is a valid value of it.
     let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;

@@ -4,6 +4,7 @@
 
 use crate::data::{Data, Way};
 use kite_link::dot::{self, Question};
+use kite_relay::Muxed;
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
@@ -18,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
-use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Most concurrent streams, with a phone that takes as many. The relay may keep a stream for a moment
 /// after this side dropped it, hence the headroom.
@@ -34,6 +35,10 @@ const BUF: usize = 16 * 1024;
 /// A local client must send its first bytes within this time, or it gives up its slot.
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a write may wait without moving once the target has ended.
+const STUCK: Duration = Duration::from_secs(40);
+/// How long the programs' connections get to end after the tunnel did.
+const FAREWELL: Duration = Duration::from_millis(300);
 /// What a program sent before it ended in order gets this long to reach the relay.
 const LINGER: Duration = Duration::from_secs(5);
 
@@ -165,6 +170,7 @@ pub struct Flow {
     pub stream: DuplexStream,
     /// Completes when the other side is dropped.
     pub gone: oneshot::Receiver<Infallible>,
+    broken: Arc<AtomicBool>,
 }
 
 /// The program's side of an in-memory flow. Dropped before the target's end of stream, it is a reset
@@ -173,13 +179,28 @@ pub struct Flow {
 pub struct FlowStream {
     inner: DuplexStream,
     _gone: oneshot::Sender<Infallible>,
+    /// The end of the data is not the target's: it was cut off.
+    broken: Arc<AtomicBool>,
 }
 
 /// A new in-memory flow.
 pub fn flow() -> (FlowStream, Flow) {
     let (inner, stream) = tokio::io::duplex(BUF);
     let (_gone, gone) = oneshot::channel();
-    (FlowStream { inner, _gone }, Flow { stream, gone })
+    let broken = Arc::<AtomicBool>::default();
+    let theirs = FlowStream {
+        inner,
+        _gone,
+        broken: broken.clone(),
+    };
+    (
+        theirs,
+        Flow {
+            stream,
+            gone,
+            broken,
+        },
+    )
 }
 
 impl AsyncRead for FlowStream {
@@ -188,7 +209,13 @@ impl AsyncRead for FlowStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        std::task::ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        let end = buf.filled().len() == before && buf.remaining() > 0;
+        if end && self.broken.load(Ordering::Relaxed) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -216,6 +243,12 @@ struct Counted<T> {
     bytes: Arc<Bytes>,
     /// The target sent everything.
     ended: Arc<AtomicBool>,
+    /// The first bytes of the phone: its answers to the greeting and to the request.
+    head: Vec<u8>,
+    /// The phone reached the target. Before that, what it sends is why it did not, and has to arrive.
+    reached: Arc<AtomicBool>,
+    /// A write that waits after the target ended: the phone may have dropped the stream without a word.
+    stuck: Option<Pin<Box<Sleep>>>,
     /// Name lookups are counted but never wait, so that a slow connection still answers.
     lookup: bool,
     /// The speed limit's turn, one per [`Way`].
@@ -228,6 +261,9 @@ impl<T> Counted<T> {
             inner,
             bytes,
             ended: Arc::default(),
+            head: Vec::with_capacity(4),
+            reached: Arc::default(),
+            stuck: None,
             lookup,
             turn: [None, None],
         }
@@ -259,6 +295,12 @@ impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
         let mut part = ReadBuf::new(buf.initialize_unfilled_to(room));
         let r = Pin::new(&mut self.inner).poll_read(cx, &mut part);
         let n = part.filled().len();
+        if self.head.len() < 4 {
+            let more = 4 - self.head.len();
+            self.head.extend(part.filled().iter().take(more));
+            self.reached
+                .store(self.head[..] == [5, 0, 5, 0], Ordering::Relaxed);
+        }
         buf.advance(n);
         if r.is_ready() {
             let n = n as u64;
@@ -282,6 +324,15 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
         std::task::ready!(self.poll_turn(Way::Up, cx));
         let data = &data[..data.len().min(self.bytes.data.share())];
         let r = Pin::new(&mut self.inner).poll_write(cx, data);
+        if r.is_ready() {
+            self.stuck = None;
+        } else if self.ended.load(Ordering::Relaxed) {
+            let stuck = self
+                .stuck
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(STUCK)));
+            std::task::ready!(stuck.as_mut().poll(cx));
+            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
         if let Poll::Ready(Ok(n)) = r {
             self.bytes.up.fetch_add(n as u64, Ordering::Relaxed);
             let until = self.bytes.data.count(Way::Up, n as u64);
@@ -349,17 +400,28 @@ where
     loop {
         active.store(conns.len(), Ordering::Relaxed);
         tokio::select! {
-            r = &mut driver => return r,
+            r = &mut driver => {
+                // Each sees that its stream is gone, and tells its program that the data is not all.
+                let end = async { while conns.join_next().await.is_some() {} };
+                let _ = tokio::time::timeout(FAREWELL, end).await;
+                return r;
+            }
             Some(_) = conns.join_next() => {}
             // At the cap new connections wait: in the kernel's accept queue, or in tun2proxy.
             accepted = source.accept(), if conns.len() < cap.load(Ordering::Relaxed) => match accepted {
                 Ok(local) => {
                     let (opener, bytes) = (opener.clone(), bytes.clone());
                     match local {
-                        Local::Port(s) => conns.spawn(pipe(s, None, None, opener, bytes)),
+                        Local::Port(s) => {
+                            let cut = |s: &TcpStream| {
+                                let _ = s.set_zero_linger();
+                            };
+                            conns.spawn(pipe(s, None, None, cut, opener, bytes))
+                        }
                         Local::Flow(f) => {
                             let dns = Some((dns.clone(), ask.clone()));
-                            conns.spawn(pipe(f.stream, Some(f.gone), dns, opener, bytes))
+                            let cut = move |_: &DuplexStream| f.broken.store(true, Ordering::Relaxed);
+                            conns.spawn(pipe(f.stream, Some(f.gone), dns, cut, opener, bytes))
                         }
                     };
                 }
@@ -381,10 +443,10 @@ where
 }
 
 /// A new stream to the relay; `None` once the tunnel is gone.
-async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Compat<yamux::Stream>> {
+async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Muxed> {
     let (tx, rx) = oneshot::channel();
     opener.send(tx).await.ok()?;
-    Some(rx.await.ok()?.compat())
+    Some(Muxed::new(rx.await.ok()?))
 }
 
 /// Asks the phone how many streams it takes; `None` from one that does not know the question.
@@ -458,7 +520,7 @@ async fn resolve_plain(
 fn dialler(
     opener: &mpsc::Sender<OpenRequest>,
     bytes: &Arc<Bytes>,
-) -> impl Fn(SocketAddr) -> BoxFuture<io::Result<Counted<Compat<yamux::Stream>>>> + Sync {
+) -> impl Fn(SocketAddr) -> BoxFuture<io::Result<Counted<Muxed>>> + Sync {
     let (opener, bytes) = (opener.clone(), bytes.clone());
     move |to| {
         let (opener, bytes) = (opener.clone(), bytes.clone());
@@ -715,10 +777,13 @@ where
 
 /// Pipes one local connection into a new stream until both sides are done, or the program is `gone`.
 /// With `dns`, the flow comes from tun2proxy, and one to port 53 is answered there while that is on.
+/// `cut` is called before `local` ends although the target did not: the program must not take what it has for
+/// everything.
 async fn pipe<L>(
     mut local: L,
     gone: Option<oneshot::Receiver<Infallible>>,
     dns: Option<(Arc<Dns>, Askers)>,
+    cut: impl FnOnce(&L),
     opener: mpsc::Sender<OpenRequest>,
     bytes: Arc<Bytes>,
 ) where
@@ -787,36 +852,44 @@ async fn pipe<L>(
         return;
     };
     let mut stream = Counted::new(stream, bytes, plain.is_some());
-    let ended = stream.ended.clone();
-    let copy = async {
-        stream.write_all(&first[..n]).await?;
-        if let (Some((said, is_dns)), Some(dns)) = (&said, &plain) {
-            stream.flush().await?;
-            // The program has this answer already.
-            connected(&mut stream).await?;
-            if *is_dns {
-                return screened(&mut local, &mut stream, dns, said).await;
+    let (ended, reached) = (stream.ended.clone(), stream.reached.clone());
+    let failed = {
+        let copy = async {
+            stream.write_all(&first[..n]).await?;
+            if let (Some((said, is_dns)), Some(dns)) = (&said, &plain) {
+                stream.flush().await?;
+                // The program has this answer already.
+                connected(&mut stream).await?;
+                if *is_dns {
+                    return screened(&mut local, &mut stream, dns, said).await;
+                }
+                stream.write_all(said).await?;
             }
-            stream.write_all(said).await?;
+            stream.flush().await?;
+            tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF)
+                .await
+                .map(drop)
+        };
+        tokio::pin!(copy);
+        tokio::select! {
+            // First: a reset also ends the program's data. If `copy` saw that end before, it would pass on
+            // an orderly one, and the phone would keep the connection for a target that says nothing.
+            biased;
+            () = encrypted => return,
+            () = gone => {
+                // A program that ends in order stays for the target's end of stream. After that it may leave
+                // with data still on its way; before that it was reset, and nothing of it goes on.
+                if ended.load(Ordering::Relaxed) {
+                    let _ = tokio::time::timeout(LINGER, copy).await;
+                }
+                return;
+            }
+            r = &mut copy => r.is_err(),
         }
-        stream.flush().await?;
-        tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF)
-            .await
-            .map(drop)
     };
-    tokio::pin!(copy);
-    tokio::select! {
-        // First: a reset also ends the program's data. If `copy` saw that end before, it would pass on
-        // an orderly one, and the phone would keep the connection for a target that says nothing.
-        biased;
-        () = encrypted => return,
-        () = gone => {}
-        _ = &mut copy => return,
-    }
-    // A program that ends in order stays for the target's end of stream. After that it may leave with
-    // data still on its way; before that it was reset, and nothing of it goes on.
-    if ended.load(Ordering::Relaxed) {
-        let _ = tokio::time::timeout(LINGER, copy).await;
+    // Once the target sent everything, the program has to get all of it, whatever became of its own data.
+    if failed && reached.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
+        cut(&local);
     }
 }
 
@@ -1065,6 +1138,7 @@ pub(crate) mod tests {
                     let mut sent = vec![0; TAKEN];
                     let _ = s.read_exact(&mut sent).await;
                     notes.lock().unwrap().push((to, sent));
+                    let _ = s.shutdown().await;
                 });
             }
         });
@@ -1190,7 +1264,8 @@ pub(crate) mod tests {
         // A server that a program chose is the one that is asked.
         let other = "192.0.2.9:53".parse().unwrap();
         let mut s = open_flow(&flows, other).await;
-        s.write_all(LOOKUP).await.unwrap();
+        // The phone does not reach it, so the flow may have ended by now.
+        let _ = s.write_all(LOOKUP).await;
         let _ = s.read_to_end(&mut Vec::new()).await;
         // What is not DNS goes on to where it was sent.
         let mut s = open_flow(&flows, OURS).await;
@@ -1825,5 +1900,107 @@ pub(crate) mod tests {
                 n += k;
             }
         }
+    }
+
+    /// The same end for a flow of Full mode and for a program that uses the proxy.
+    #[tokio::test]
+    async fn a_download_that_breaks_off_is_an_error_for_the_program() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = target.local_addr().unwrap();
+        for tunnel_lost in [false, true] {
+            let (tunnel, relay_task) = relay();
+            let (_p, flows) = flow_proxy(tunnel);
+            let mut flow = open_flow(&flows, to).await;
+            let (mut remote, _) = target.accept().await.unwrap();
+            let (tunnel, relay_task_2) = relay();
+            let p = proxy(tunnel).await;
+            let mut port = TcpStream::connect(p.addr).await.unwrap();
+            assert_eq!(socks_connect(&mut port, to).await, 0);
+            let (mut remote_2, _) = target.accept().await.unwrap();
+            for (s, remote) in [
+                (&mut flow as &mut dyn Stream, &mut remote),
+                (&mut port, &mut remote_2),
+            ] {
+                remote.write_all(b"part").await.unwrap();
+                s.read_exact(&mut [0; 4]).await.unwrap();
+            }
+            if tunnel_lost {
+                relay_task.abort();
+                relay_task_2.abort();
+            } else {
+                for remote in [remote, remote_2] {
+                    remote.set_zero_linger().unwrap();
+                }
+            }
+            for s in [&mut flow as &mut dyn Stream, &mut port] {
+                let r = tokio::time::timeout(Duration::from_secs(10), s.read(&mut [0; 1])).await;
+                assert!(matches!(r, Ok(Err(_))), "lost {tunnel_lost}: {r:?}");
+            }
+        }
+        // An end in order is none, and a target that cannot be reached is still told as one.
+        let (tunnel, _relay) = relay();
+        let p = proxy(tunnel).await;
+        let mut s = TcpStream::connect(p.addr).await.unwrap();
+        assert_eq!(socks_connect(&mut s, to).await, 0);
+        let (mut remote, _) = target.accept().await.unwrap();
+        remote.write_all(b"all").await.unwrap();
+        drop(remote);
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"all");
+        drop(target);
+        let mut s = TcpStream::connect(p.addr).await.unwrap();
+        let SocketAddr::V4(v4) = to else {
+            panic!("IPv4 only")
+        };
+        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+        request.extend_from_slice(&v4.ip().octets());
+        request.extend_from_slice(&v4.port().to_be_bytes());
+        s.write_all(&request).await.unwrap();
+        let mut why = [0; 12];
+        s.read_exact(&mut why).await.unwrap();
+        assert!(why[..3] == [5, 0, 5] && why[3] != 0, "{why:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_gives_up_leaves_the_whole_download() {
+        let (tunnel, phone) = duplex(64 * 1024);
+        tokio::spawn(async move {
+            let cfg = yamux::Config::default();
+            let mut conn = yamux::Connection::new(phone.compat(), cfg, yamux::Mode::Server);
+            while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+                tokio::spawn(async move {
+                    let mut s = stream.compat();
+                    s.read_exact(&mut [0; 13]).await.unwrap();
+                    let _ = s.write_all(b"\x05\0\x05\0\0\x01\0\0\0\0\0\0all").await;
+                    let _ = s.shutdown().await;
+                    // Takes nothing more, and does not say so.
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        let (_p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, "192.0.2.9:80".parse().unwrap()).await;
+        let sent = tokio::time::timeout(2 * STUCK, s.write_all(&vec![7; 1 << 20])).await;
+        assert!(matches!(sent, Ok(Err(_))), "{sent:?}");
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"all");
+    }
+
+    trait Stream: AsyncRead + AsyncWrite + Unpin {}
+    impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_to_a_target_that_went_away_ends() {
+        // A stream that ended on the target's side, and that takes nothing more.
+        let (near, _far) = tokio::io::duplex(1024);
+        let mut s = Counted::new(near, Arc::default(), false);
+        s.write_all(&[7; 1024]).await.unwrap();
+        let wait = tokio::time::timeout(2 * STUCK, s.write(&[7])).await;
+        assert!(wait.is_err(), "a slow target is waited for");
+        s.ended.store(true, Ordering::Relaxed);
+        let wait = tokio::time::timeout(2 * STUCK, s.write(&[7])).await;
+        assert_eq!(wait.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }

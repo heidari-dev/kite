@@ -619,6 +619,7 @@ mod tests {
                 kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
+                around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
                 phone: None,

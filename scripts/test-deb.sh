@@ -25,6 +25,7 @@ files=(
   /usr/share/applications/kite.desktop
   /usr/share/icons/hicolor/scalable/apps/kite.svg
   /etc/xdg/autostart/kite-desktop.desktop
+  /usr/share/doc/kite/third-party.txt
 )
 
 check_installed() {

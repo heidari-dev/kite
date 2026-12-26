@@ -185,7 +185,32 @@ start_kite() {
   fail "kite did not set up routing"
 }
 
+# Sends a lookup over UDP and one over TCP to the LAN's resolver from sockets that are bound to the network card.
+card_lookups() {
+  pc python3 - <<'PY'
+import socket
+query = b"\x12\x34\1\0\0\1\0\0\0\0\0\0\7example\3com\0\0\1\0\1"
+for kind in socket.SOCK_DGRAM, socket.SOCK_STREAM:
+    s = socket.socket(socket.AF_INET, kind)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"veth-pc")
+    s.settimeout(1)
+    try:
+        s.connect(("10.200.0.1", 53))
+        s.send(query)
+    except OSError:
+        pass
+PY
+}
+phone iptables -A INPUT -i veth-down -p udp --dport 53
+phone iptables -A INPUT -i veth-down -p tcp --dport 53
+card_lookups_arrived() { echo $(($(counter phone iptables INPUT 1) + $(counter phone iptables INPUT 2))); }
+card_lookups
+[ "$(card_lookups_arrived)" -ge 2 ] || fail "lookups on the network card do not arrive without kite either"
+
 start_kite
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" = 0 ] || fail "a lookup left on the network card"
 # Counting starts with the tunnel up; late replies to the direct checks above are not leaks.
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
@@ -225,6 +250,40 @@ for size in 3000 9000; do
   udp_echo "$size" || fail "a $size-byte UDP datagram through the tunnel"
 done
 check_leaks UDP
+
+echo "== a download that breaks off is not taken for a whole one"
+# No length in the answer, so only the end of the connection says whether that was all: /all ends in order,
+# anything else with a reset once the program has it.
+python3 - "$HOST_IP" <<'PY' &
+import socket, struct, sys
+s = socket.create_server((sys.argv[1], 8010))
+while True:
+    c, _ = s.accept()
+    asked = c.recv(4096)
+    c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 200000)
+    if b"/all" not in asked:
+        c.recv(1)
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+PY
+pids+=($!)
+sleep 0.5
+[ "$(pc curl -sS --max-time 20 "http://$HOST_IP:8010/all" | wc -c)" = 200000 ] || fail "a download that ends in order"
+pc python3 - "$HOST_IP" <<'PY' || fail "a download that broke off looks whole"
+import socket, sys
+s = socket.create_connection((sys.argv[1], 8010), 20)
+s.sendall(b"GET /part HTTP/1.0\r\n\r\n")
+got = 0
+while got < 200000:
+    got += len(s.recv(65536))
+s.sendall(b"!")
+try:
+    end = s.recv(65536)
+except ConnectionResetError:
+    sys.exit(0)
+print("the program got", got, "bytes and then", end)
+sys.exit(1)
+PY
 
 echo "== a connect ends the way the phone's does"
 # connect PORT SECONDS: how it ended, and the milliseconds it took.
@@ -425,7 +484,13 @@ kite_pid=
 rm "$encrypted"
 
 echo "== kill switch: the link drops mid-download"
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" -ge 2 ] || fail "kite left its DNS guard behind"
 start_kite --kill-switch
+phone iptables -Z INPUT
+card_lookups
+[ "$(card_lookups_arrived)" = 0 ] || fail "a lookup left on the network card with the kill switch"
 pc iptables -Z OUTPUT
 pc ip6tables -Z OUTPUT
 phone iptables -Z

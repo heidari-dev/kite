@@ -303,6 +303,9 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     }
     println!("reconnects: {}", stats.reconnects);
     println!("uptime: {}s", stats.uptime_secs);
+    if s.around_tunnel {
+        println!("a network card carries traffic that should go through the phone; see its routes");
+    }
     if let Some(error) = s.dns_error {
         println!("encrypted DNS: no server answers, so names do not resolve: {error}");
     }

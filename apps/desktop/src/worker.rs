@@ -518,6 +518,8 @@ pub async fn run(
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
         show(&w.view);
+        #[cfg(windows)]
+        kite_win::prefs::restore_icon();
         let wait = if visible.load(Ordering::Relaxed) {
             POLL_OPEN
         } else {
@@ -1053,6 +1055,7 @@ mod tests {
             kill_switch_setting: None,
             encrypted_dns: false,
             dns_error: None,
+            around_tunnel: false,
             block_microsoft: None,
             block_microsoft_error: None,
             phone: None,
@@ -1631,6 +1634,7 @@ mod recovery_tests {
                 kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
+                around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
                 phone: None,

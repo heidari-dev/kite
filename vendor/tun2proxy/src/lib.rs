@@ -105,8 +105,8 @@ pub type ProxyStream = Box<dyn ProxyIo>;
 /// Opens streams to the proxy server in place of TCP connections to its address.
 pub type Connector = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<ProxyStream>> + Send>> + Send + Sync>;
 
-/// Told once how the proxy's connect for a TCP session went: `None` when the target was reached, else
-/// what kind of failure it was. Dropped when the session ends, however it ends.
+/// Told how the proxy's connect for a TCP session went: `None` when the target was reached, else what kind
+/// of failure it was. After `None`, told again if the data from the target broke off. Dropped when the session ends, however it ends.
 pub type Connecting = Box<dyn FnMut(Option<ErrorKind>) + Send>;
 
 /// Asked for one at every new TCP session, with the application's address and the target's.
@@ -753,6 +753,10 @@ async fn relay_tcp_session(
         },
         async move {
             let r = copy_and_record_traffic(&mut s_rx, &mut t_tx, false).await;
+            // Before the shutdown, which the application would take for an orderly end.
+            if let (Err(err), Some(connecting)) = (&r, connecting) {
+                connecting(Some(err.kind()));
+            }
             server_done.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Err(err) = t_tx.shutdown().await {
                 log::trace!("{session_info} t_tx shutdown error {err}");
