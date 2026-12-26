@@ -1,6 +1,6 @@
 //! Entry points for the cargo-fuzz targets in `fuzz/`. Not part of the API.
 
-use crate::{noise, socks5, udpgw};
+use crate::{names, noise, socks5, udpgw};
 use std::future::Future;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -8,6 +8,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub fn socks5_request(data: &[u8]) {
     let mut client = tokio::io::join(data, tokio::io::sink());
     let _ = block_on(socks5::handshake(&mut client));
+}
+
+/// Reads `data` as a lookup, and makes an answer to it.
+pub fn dns_query(data: &[u8]) {
+    if let Some(question) = names::Question::parse(data) {
+        let answer = question.answer(0, &[std::net::Ipv4Addr::LOCALHOST.into()]);
+        assert!(answer.len() <= data.len() + 16);
+    }
 }
 
 /// Splits `data` into udpgw frames and parses each one the way the gateway does.

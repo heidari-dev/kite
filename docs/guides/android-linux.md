@@ -54,7 +54,7 @@ Pairing tells each side which device to trust. On packaged Linux it needs admini
    **Add another computer** in Settings first.
 3. Choose USB in the desktop app and click **Pair this phone**. The window shows a 6-digit code: type
    it into Kite on the phone. When the phone says Code accepted, click **Done** on the computer;
-   the phone then shows Paired. Click **Cancel** if the phone does not accept the code: the
+   the phone is then ready to connect. Click **Cancel** if the phone does not accept the code: the
    computer trusts the phone only after Done. Over the cable Done fills up and clicks itself after 5
    seconds; over WiFi you click it.
 
@@ -115,7 +115,6 @@ plug it in again, and so it does after you press Disconnect or turn Kite off on 
 sudo apt remove kite
 ```
 
-This also forgets the paired phones. On the phone, open Kite and remove the computer from Paired
-computers. More about the packages: [packaging/linux](../../packaging/linux/README.md).
+This also forgets the paired phones. On the phone, open Kite and remove the computer in its Settings, under Computers. More about the packages: [packaging/linux](../../packaging/linux/README.md).
 
 Stuck? [Troubleshooting](troubleshooting.md).
