@@ -266,8 +266,8 @@ whether Kite runs or not.
   given as a link-local IPv6 address is therefore not asked while Kite is connected. Loopback, TUN/TAP, WireGuard, XFRM
   and VTI links continue through the other firewall chains. A lookup can time out during a
   handoff. A VPN using another link type also loses DNS while Kite is active.
-- Kite does not start the tunnel when the guard cannot go up (it needs nftables and Linux 5.12 or later),
-  nor when names go to a dnsmasq that NetworkManager runs (`dns=dnsmasq`), which binds each query to the
+- Kite does not start the tunnel when the guard cannot go up (it needs nf_tables in the kernel, and
+  without the kill switch Linux 5.12 or newer: a table that goes when Kite does), nor when names go to a dnsmasq that NetworkManager runs (`dns=dnsmasq`), which binds each query to the
   network card. NetworkManager itself is asked for that, over D-Bus.
 - The guard needs the service's existing `CAP_NET_ADMIN`. Without the kill switch the kernel
   releases it with Kite's netlink socket. With the kill switch a crash leaves the guard and

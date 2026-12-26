@@ -10,6 +10,7 @@ const LOCKED: &str = "kite_resolved_locked";
 const OWNER: &str = "Kite TUN resolver guard";
 const DNS: &str = "resolver";
 const ARPHRD_LOOPBACK: u16 = 772;
+const EINVAL: i32 = 22;
 
 fn matches(rule: Rule, key: MetaKey, bytes: Vec<u8>) -> Rule {
     rule.expr(Expr::Meta {
@@ -33,7 +34,15 @@ pub(super) async fn install(
     resolver: Option<u32>,
     kill_switch: bool,
 ) -> io::Result<Connection<Nftables>> {
-    let conn = Connection::<Nftables>::new().map_err(io::Error::other)?;
+    let (conn, stale) = look().await.map_err(|e| {
+        if absent(&e) {
+            io::Error::other(format!(
+                "{e}; Full mode needs nf_tables in the kernel, Proxy mode does not"
+            ))
+        } else {
+            io::Error::other(e)
+        }
+    })?;
     let (table, flags) = if kill_switch {
         (LOCKED, 0)
     } else {
@@ -52,9 +61,7 @@ pub(super) async fn install(
         None => vec![sent().match_udp_dport(53), sent().match_tcp_dport(53)],
     };
     let rule = || Rule::new(table, DNS).family(Family::Inet);
-    let mut batch = stale_removal(&conn)
-        .await
-        .map_err(io::Error::other)?
+    let mut batch = stale
         .unwrap_or_else(|| conn.transaction())
         .add_table_with_comment(table, Family::Inet, flags, Some(OWNER))
         .add_chain(output)
@@ -82,7 +89,16 @@ pub(super) async fn install(
         .add_rule(rule().drop())
         .commit(&conn)
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|e| {
+            // An older kernel does not know a table that goes with its socket.
+            if !kill_switch && e.errno() == Some(EINVAL) {
+                io::Error::other(format!(
+                    "{e}; Full mode needs Linux 5.12 or newer, Proxy mode does not"
+                ))
+            } else {
+                io::Error::other(e)
+            }
+        })?;
     Ok(conn)
 }
 
@@ -102,16 +118,22 @@ async fn stale_removal(conn: &Connection<Nftables>) -> nlink::netlink::Result<Op
     }))
 }
 
+async fn look() -> nlink::netlink::Result<(Connection<Nftables>, Option<Transaction>)> {
+    let conn = Connection::<Nftables>::new()?;
+    let removal = stale_removal(&conn).await?;
+    Ok((conn, removal))
+}
+
+/// Whether the first question failed because the kernel has no nf_tables: a kernel without its part of
+/// netlink answers one of the last three, without nf_tables in it EINVAL.
+fn absent(e: &nlink::netlink::Error) -> bool {
+    matches!(e.errno(), Some(2 | EINVAL | 93 | 95 | 97))
+}
+
 pub(super) async fn restore() -> io::Result<()> {
-    let lookup = async {
-        let conn = Connection::<Nftables>::new()?;
-        let removal = stale_removal(&conn).await?;
-        Ok::<_, nlink::netlink::Error>((conn, removal))
-    }
-    .await;
-    match lookup {
-        // No nftables subsystem: there cannot be a guard from an earlier run.
-        Err(e) if matches!(e.errno(), Some(2 | 93 | 95 | 97)) => Ok(()),
+    match look().await {
+        // There cannot be a guard from an earlier run.
+        Err(e) if absent(&e) => Ok(()),
         Err(e) => Err(io::Error::other(e)),
         Ok((conn, Some(removal))) => removal.commit(&conn).await.map_err(io::Error::other),
         Ok((_, None)) => Ok(()),

@@ -271,7 +271,7 @@ What it changes on the system, and nothing else:
   rule. Otherwise `/etc/resolv.conf` is not touched, and Kite blocks port 53 on the physical network for
   every program. With `dns=dnsmasq` in NetworkManager's settings the tunnel does not start: that dnsmasq
   asks only through the network card. Take the line out and restart NetworkManager, or use Proxy mode.
-- Either way the tunnel needs nftables in the kernel, and Linux 5.12 or later.
+- Either way the tunnel needs nf_tables in the kernel, and Linux 5.12 or newer. Proxy mode does not.
 
 DNS queries go to the relay as DNS over TCP, other UDP through the relay's UDP gateway. AAAA answers
 are dropped, so clients use IPv4.

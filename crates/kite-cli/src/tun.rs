@@ -81,11 +81,7 @@ where
     };
     let _guard = dns_guard::install(resolver, kill_switch)
         .await
-        .map_err(|e| {
-            io::Error::other(format!(
-                "guarding DNS: {e}; this needs nftables and Linux 5.12 or later"
-            ))
-        })?;
+        .map_err(|e| io::Error::other(format!("guarding DNS: {e}")))?;
     // The block of a tunnel that was lost: it holds while this starts, and stays if that fails.
     let standing = kill_switch && blocked().await.unwrap_or(true);
     let mut stopped = true;
