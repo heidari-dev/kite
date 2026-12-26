@@ -112,6 +112,8 @@ struct DisplayRequest {
 struct Pending {
     id: u64,
     display: bool,
+    /// The computer is on the cable.
+    usb: bool,
     entry: Option<DisplayRequest>,
     /// The computer asking to pair, until the user has answered.
     request: Option<[u8; KEY_LEN]>,
@@ -298,6 +300,11 @@ impl Pairing {
         ))
     }
 
+    /// Whether the computer of [`Pairing::usb_request`] is on the cable, where it finishes by itself.
+    pub fn request_is_usb(&self) -> bool {
+        self.lock().pending.as_ref().is_some_and(|p| p.usb)
+    }
+
     /// Three local guesses per code. None cancels the attempt.
     pub fn answer_usb(&self, id: u64, typed: Option<&str>) -> Option<bool> {
         let mut state = self.lock();
@@ -359,7 +366,7 @@ impl Pairing {
     }
 
     /// Takes the single pairing slot, if pairing is allowed now.
-    fn begin(&self, display: bool, require_open: bool) -> Result<Slot<'_>, u8> {
+    fn begin(&self, display: bool, usb: bool, require_open: bool) -> Result<Slot<'_>, u8> {
         let now = Instant::now();
         let mut state = self.lock();
         if state.locked_until.is_some_and(|t| t > now) {
@@ -380,6 +387,7 @@ impl Pairing {
         state.pending = Some(Pending {
             id,
             display,
+            usb,
             entry: None,
             request: None,
             decision: None,
@@ -596,7 +604,10 @@ where
         }
         return Ok(Some(s));
     }
-    let mut slot = match pairing.begin(display, !display || !usb) {
+    // A code to type is only asked for while the app is in front. Over WiFi it takes more: anything on the
+    // network could ask. A computer that is paired here already, and lost its side of it, is not anything.
+    let require_open = !display || !usb && !pairing.knows(&peer.key);
+    let mut slot = match pairing.begin(display, usb, require_open) {
         Ok(slot) => slot,
         Err(reason) => {
             let _ = send(&mut s, &[if display { reason } else { DENIED }]).await;
@@ -1213,6 +1224,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_computer_that_forgot_the_phone_pairs_again_over_wifi() {
+        let (phone, computer, stranger) = (key(), key(), key());
+        let known = computer.public().unwrap();
+        let pairing = Pairing::new(vec![known]);
+        // Not while Kite is not on the phone's screen, and never a computer the phone does not know.
+        for (who, in_front) in [(&computer, false), (&stranger, true)] {
+            pairing.set_usb_foreground(in_front);
+            let (desktop, android) = duplex(4096);
+            let (attempt, _) = tokio::join!(
+                start_usb_display(desktop, who),
+                accept_android(android, &phone, &pairing),
+            );
+            assert!(attempt.is_err());
+        }
+        assert!(pairing.usb_request().is_none());
+
+        let (desktop, android) = duplex(4096);
+        let user = async {
+            let mut attempt = start_usb_display(desktop, &computer).await.unwrap();
+            let (_, code) = attempt.displayed_code().unwrap();
+            let (id, who, _) = loop {
+                if let Some(request) = pairing.usb_request() {
+                    break request;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(who, known);
+            assert!(!pairing.request_is_usb());
+            // The code counts as for a new computer.
+            assert_eq!(pairing.answer_usb(id, Some("000000x")), Some(false));
+            assert_eq!(pairing.answer_usb(id, Some(&code)), Some(true));
+            let deadline = Instant::now() + CODE_LIFETIME;
+            attempt.phone_accepted(deadline).await.unwrap();
+            attempt.confirm_display_with_io().await.unwrap().0
+        };
+        let (phones_key, accepted) = tokio::join!(user, accept_android(android, &phone, &pairing));
+        assert!(accepted.unwrap().is_none());
+        assert_eq!(phones_key, phone.public().unwrap());
+        assert_eq!(pairing.peers(), [known]);
+    }
+
+    #[tokio::test]
     async fn android_usb_pairs_only_after_the_phone_accepts_the_displayed_code() {
         let pairing = Arc::new(Pairing::new(vec![]));
         pairing.set_usb_foreground(true);
@@ -1756,13 +1809,13 @@ mod tests {
     async fn one_pairing_at_a_time_and_only_while_open() {
         let pairing = Pairing::new(Vec::new());
         assert!(
-            pairing.begin(false, true).is_err(),
+            pairing.begin(false, false, true).is_err(),
             "pairing without open()"
         );
         pairing.open();
-        let stale = pairing.begin(false, true).unwrap();
+        let stale = pairing.begin(false, false, true).unwrap();
         assert!(
-            pairing.begin(false, true).is_err(),
+            pairing.begin(false, false, true).is_err(),
             "second pairing while one is pending"
         );
 
@@ -1770,19 +1823,19 @@ mod tests {
         // old slot finally drops.
         tokio::time::sleep(CODE_LIFETIME + Duration::from_secs(1)).await;
         pairing.open();
-        let mut slot = pairing.begin(false, true).unwrap();
+        let mut slot = pairing.begin(false, false, true).unwrap();
         slot.show(42);
         drop(stale);
         assert_eq!(pairing.pairing_code().as_deref(), Some("000042"));
         assert!(
-            pairing.begin(false, true).is_err(),
+            pairing.begin(false, false, true).is_err(),
             "slot freed by a stale drop"
         );
         slot.store([1; KEY_LEN]).unwrap();
         assert_eq!(pairing.peers(), vec![[1; KEY_LEN]]);
         assert_eq!(pairing.pairing_code(), None);
         assert!(
-            pairing.begin(false, true).is_err(),
+            pairing.begin(false, false, true).is_err(),
             "pairing stays open after success"
         );
     }
