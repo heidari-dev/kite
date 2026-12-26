@@ -795,7 +795,8 @@ async fn pipe<L>(
             r = &mut copy => r.is_err(),
         }
     };
-    if failed && reached.load(Ordering::Relaxed) {
+    // Once the target sent everything, the program has to get all of it, whatever became of its own data.
+    if failed && reached.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
         cut(&local);
     }
 }
@@ -1045,6 +1046,7 @@ pub(crate) mod tests {
                     let mut sent = vec![0; TAKEN];
                     let _ = s.read_exact(&mut sent).await;
                     notes.lock().unwrap().push((to, sent));
+                    let _ = s.shutdown().await;
                 });
             }
         });
@@ -1741,7 +1743,7 @@ pub(crate) mod tests {
             assert_eq!(socks_connect(&mut port, to).await, 0);
             let (mut remote_2, _) = target.accept().await.unwrap();
             for (s, remote) in [
-                (&mut flow as &mut (dyn Stream), &mut remote),
+                (&mut flow as &mut dyn Stream, &mut remote),
                 (&mut port, &mut remote_2),
             ] {
                 remote.write_all(b"part").await.unwrap();
@@ -1755,7 +1757,7 @@ pub(crate) mod tests {
                     remote.set_zero_linger().unwrap();
                 }
             }
-            for s in [&mut flow as &mut (dyn Stream), &mut port] {
+            for s in [&mut flow as &mut dyn Stream, &mut port] {
                 let r = tokio::time::timeout(Duration::from_secs(10), s.read(&mut [0; 1])).await;
                 assert!(matches!(r, Ok(Err(_))), "lost {tunnel_lost}: {r:?}");
             }
@@ -1783,6 +1785,32 @@ pub(crate) mod tests {
         let mut why = [0; 12];
         s.read_exact(&mut why).await.unwrap();
         assert!(why[..3] == [5, 0, 5] && why[3] != 0, "{why:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_gives_up_leaves_the_whole_download() {
+        let (tunnel, phone) = duplex(64 * 1024);
+        tokio::spawn(async move {
+            let cfg = yamux::Config::default();
+            let mut conn = yamux::Connection::new(phone.compat(), cfg, yamux::Mode::Server);
+            while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+                tokio::spawn(async move {
+                    let mut s = stream.compat();
+                    s.read_exact(&mut [0; 13]).await.unwrap();
+                    let _ = s.write_all(b"\x05\0\x05\0\0\x01\0\0\0\0\0\0all").await;
+                    let _ = s.shutdown().await;
+                    // Takes nothing more, and does not say so.
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        let (_p, flows) = flow_proxy(tunnel);
+        let mut s = open_flow(&flows, "192.0.2.9:80".parse().unwrap()).await;
+        let sent = tokio::time::timeout(2 * STUCK, s.write_all(&vec![7; 1 << 20])).await;
+        assert!(matches!(sent, Ok(Err(_))), "{sent:?}");
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"all");
     }
 
     trait Stream: AsyncRead + AsyncWrite + Unpin {}
