@@ -2,11 +2,15 @@ package io.github.heidaridev.kite
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import io.github.heidaridev.kite.ffi.generateKey
 import java.io.File
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -16,16 +20,26 @@ import javax.crypto.spec.GCMParameterSpec
  * The relay's private key and the paired computers' public keys, in files only this app can read
  * and that backups skip. The private key is stored encrypted with an AES key that stays inside
  * Android Keystore.
+ *
+ * Some phones lose that AES key, after a system update for one. What it encrypted is gone then, so the
+ * phone starts as a new one: a new key and no computers. They have to be paired again.
  */
 internal object Store {
 
+    private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "relay-key-wrap"
     private const val IV = 12
     private const val KEY = 32
+    private const val TAG = 16
 
     fun privateKey(context: Context): ByteArray {
         val file = AtomicFile(File(context.noBackupFilesDir, "relay.key"))
-        if (file.baseFile.exists()) return decrypt(file.readFully())
+        if (file.baseFile.exists()) {
+            decrypt(file.readFully())?.let { return it }
+            // The computers trust the lost key, not the new one.
+            AtomicFile(File(context.noBackupFilesDir, "peers")).delete()
+            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(ALIAS)
+        }
         val key = generateKey()
         write(file, encrypt(key))
         return key
@@ -60,16 +74,28 @@ internal object Store {
         return cipher.iv + cipher.doFinal(plain)
     }
 
-    private fun decrypt(data: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, data, 0, IV))
-        return cipher.doFinal(data, IV, data.size - IV)
+    /** Null when it can never be read again. Any other failure is thrown: the next start may be luckier. */
+    private fun decrypt(data: ByteArray): ByteArray? {
+        if (data.size != IV + KEY + TAG) return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, storedKey() ?: return null, GCMParameterSpec(8 * TAG, data, 0, IV))
+            cipher.doFinal(data, IV, data.size - IV)
+        } catch (e: BadPaddingException) {
+            null // encrypted with another key, or damaged
+        } catch (e: UnrecoverableKeyException) {
+            null
+        } catch (e: InvalidKeyException) {
+            if (e is KeyPermanentlyInvalidatedException) null else throw e
+        }
     }
 
+    private fun storedKey(): SecretKey? =
+        KeyStore.getInstance(KEYSTORE).apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+
     private fun wrappingKey(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        storedKey()?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

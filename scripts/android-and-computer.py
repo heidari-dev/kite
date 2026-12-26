@@ -427,6 +427,15 @@ try:
     tap("wifi")
     until("the computer is told", is_state("idle"), 5)
     stays_idle("Share over WiFi turned off")
+
+    # The phone's key can be read no more, as after some system updates: it starts as a new phone.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", f"run-as {PKG} sh -c 'head -c 60 /dev/zero > no_backup/relay.key'")
+    open_app()
+    until("the phone is off", is_off)
+    tap("kite")
+    until("the phone starts as a new one", lambda: shows("USB or WiFi?"))
+    pair()
     print("the phone and the computer agree everywhere", flush=True)
 finally:
     daemon.send_signal(signal.SIGCONT)
