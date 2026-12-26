@@ -134,6 +134,18 @@ impl Store {
         write_private(&self.dir.join("phone-names"), text.as_bytes())
     }
 
+    /// The phone of the last connection that came up.
+    pub fn last_phone(&self) -> Option<[u8; KEY_LEN]> {
+        decode(self.short_file("last-phone")?.trim())
+    }
+
+    pub fn save_last_phone(&self, key: &[u8; KEY_LEN]) -> io::Result<()> {
+        write_private(
+            &self.dir.join("last-phone"),
+            format!("{}\n", hex(&key[..])).as_bytes(),
+        )
+    }
+
     /// Removes the one phone whose hex key starts with `prefix`.
     pub fn remove_phone(&self, prefix: &str) -> io::Result<[u8; KEY_LEN]> {
         let prefix = prefix.to_ascii_lowercase();
@@ -363,7 +375,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn decode(s: &str) -> Option<[u8; KEY_LEN]> {
+pub fn decode(s: &str) -> Option<[u8; KEY_LEN]> {
     // from_str_radix alone would take a leading '+'.
     if s.len() != 2 * KEY_LEN || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;

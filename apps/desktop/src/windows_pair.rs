@@ -107,6 +107,7 @@ fn read_transport(kind: &str, value: Option<&str>) -> Option<Transport> {
         },
         "wifi" => Transport::Wifi {
             addr: value.map(str::to_owned),
+            phone: None,
         },
         _ => return None,
     };
@@ -121,7 +122,7 @@ fn read_transport(kind: &str, value: Option<&str>) -> Option<Transport> {
 fn arguments(transport: &Transport) -> Option<String> {
     let (kind, value) = match transport {
         Transport::Usb { serial } => ("usb", serial.as_deref()),
-        Transport::Wifi { addr } => ("wifi", addr.as_deref()),
+        Transport::Wifi { addr, .. } => ("wifi", addr.as_deref()),
         Transport::Tcp { .. } => return None,
     };
     read_transport(kind, value)?;
@@ -553,7 +554,7 @@ pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
         }
         let request = match read_transport(kind, value).ok_or_else(invalid)? {
             Transport::Usb { serial } => Request::PairDisplayStart { serial },
-            Transport::Wifi { addr } => Request::PairDisplayWifiStart { addr },
+            Transport::Wifi { addr, .. } => Request::PairDisplayWifiStart { addr },
             Transport::Tcp { .. } => return Err(invalid()),
         };
         let rt = runtime().map_err(|error| PlatformError::Other(error.to_string()))?;

@@ -85,7 +85,14 @@ fn transport(t: &Transport) -> kite_ipc::Transport {
         Transport::Usb(serial) => kite_ipc::Transport::Usb {
             serial: serial.clone(),
         },
-        Transport::Wifi(addr) => kite_ipc::Transport::Wifi { addr: addr.clone() },
+        Transport::Wifi(addr) => kite_ipc::Transport::Wifi {
+            addr: addr.clone(),
+            phone: None,
+        },
+        Transport::WifiPhone(key) => kite_ipc::Transport::Wifi {
+            addr: None,
+            phone: Some(crate::store::hex(key)),
+        },
     }
 }
 

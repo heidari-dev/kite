@@ -8,7 +8,8 @@
 //!
 //! The JSON file is read again for each request, so editing it changes what the window shows. Its
 //! keys match the daemon's response fields. Set `probe_paired` to false or true to simulate an
-//! available phone, and `pair_requested` to true for one that asks to pair. For a desktop code,
+//! available phone, and `pair_requested` to true for one that asks to pair. `nearby` lists paired
+//! phones to pick from. For a desktop code,
 //! set `fingerprint` and `display_pairing` (an attempt ID and a six-digit code); the phone then
 //! "accepts" at once with `phone_fingerprint`, and Done answers with `peers`. Settings lists
 //! `paired_phones`. A missing field gives an empty answer.
@@ -38,6 +39,9 @@ fn answer(state: &serde_json::Value, req: &Request, totals: &mut [u64; 2]) -> Re
             // A phone that answers always says whether it asks to pair.
             if state.get("probe_paired").is_some() {
                 r["pair_requested"] = state.get("pair_requested").cloned().unwrap_or(false.into());
+            }
+            if let Some(nearby) = state.get("nearby") {
+                r["nearby"] = nearby.clone();
             }
             "probe_paired"
         }

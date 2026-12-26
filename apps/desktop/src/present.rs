@@ -193,6 +193,10 @@ pub fn explain(raw: &str) -> (String, String) {
          Without the phone, restarting the computer lifts it."
     } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
+    } else if has(&["several of your phones"]) {
+        "Several of your phones are on this WiFi. Click Connect to pick one."
+    } else if has(&["several new phones"]) {
+        "Several phones that are not paired are on this WiFi. Turn Share over WiFi off on all but one."
     } else if has(&["not paired", "no paired"]) {
         "This computer is not paired with the phone yet."
     } else if has(&["no phone answered"]) {
@@ -435,7 +439,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
 
 /// The view as the found phone sees it: `paired` says whether that phone is paired with this
 /// computer, whatever other phones are stored.
-pub fn for_phone(view: &View, found: Option<Discovery>) -> View {
+pub fn for_phone(view: &View, found: Option<&Discovery>) -> View {
     let mut view = view.clone();
     view.paired = usize::from(found.is_some_and(|d| d.paired));
     // Pairing is the next step, whatever the last connect said (most often that it was not paired).
@@ -461,7 +465,7 @@ pub fn pair_ready(view: &View, link: Link) -> bool {
 /// Whether the phone, found over WiFi, does not say that it waits for a computer. Its user has to open Kite
 /// then. One that knows this computer asks for the code at once; a new one refuses, and the refusal says what
 /// to do there. It cannot be told before: the probe does not say who asks.
-pub fn ask_to_open_kite(wifi: bool, found: Option<Discovery>) -> bool {
+pub fn ask_to_open_kite(wifi: bool, found: Option<&Discovery>) -> bool {
     wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
 }
 
@@ -481,6 +485,34 @@ pub fn uptime(seconds: u64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+/// The rows to pick a phone from: its name, with what tells it apart where the name does not.
+pub fn choices(phones: &[kite_ipc::PairedPhone]) -> Vec<String> {
+    let name = |p: &kite_ipc::PairedPhone| phone_name(p.name.as_deref()).to_owned();
+    phones
+        .iter()
+        .map(|p| {
+            let mut row = name(p);
+            if phones.iter().filter(|other| name(other) == row).count() > 1 {
+                row += &format!(" {}", p.fingerprint.get(..9).unwrap_or(&p.fingerprint));
+            }
+            if p.last_used {
+                row += " (last used)";
+            }
+            row
+        })
+        .collect()
+}
+
+pub fn choice_detail(phones: usize) -> String {
+    let count = match phones {
+        2 => "Two",
+        3 => "Three",
+        4 => "Four",
+        _ => "Several",
+    };
+    format!("{count} of your phones are on this WiFi.")
 }
 
 /// The phone a running link goes to: its name. For one that tells none the serial for USB, else the address
@@ -559,9 +591,9 @@ mod tests {
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                phone: None,
                 looking: false,
                 looks: 0,
-                phone: None,
                 listen: None,
                 data: None,
             }),
@@ -774,7 +806,10 @@ mod tests {
         ] {
             assert!(!usb(serial), "{serial:?}");
         }
-        assert!(!by_cable(&Transport::Wifi { addr: None }));
+        assert!(!by_cable(&Transport::Wifi {
+            addr: None,
+            phone: None
+        }));
         assert!(!by_cable(&Transport::Tcp { addr: "a:1".into() }));
     }
 
@@ -836,17 +871,18 @@ mod tests {
         v.paired = 0;
         let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(!c.enabled && c.headline == "New phone found");
-        let found = |paired, pair_requested| {
-            Some(Discovery {
-                paired,
-                pair_requested,
-            })
+        let found = |paired, pair_requested| Discovery {
+            paired,
+            pair_requested,
+            ..Discovery::default()
         };
-        assert!(ask_to_open_kite(true, found(false, false)));
-        assert!(!ask_to_open_kite(true, found(false, true)));
-        assert!(!ask_to_open_kite(true, found(true, false)) && !ask_to_open_kite(true, None));
+        assert!(ask_to_open_kite(true, Some(&found(false, false))));
+        assert!(!ask_to_open_kite(true, Some(&found(false, true))));
+        assert!(
+            !ask_to_open_kite(true, Some(&found(true, false))) && !ask_to_open_kite(true, None)
+        );
         // A cable needs nothing opened.
-        assert!(!ask_to_open_kite(false, found(false, false)));
+        assert!(!ask_to_open_kite(false, Some(&found(false, false))));
         assert!(!pair_ready(&v, wifi_link(true, false)));
         assert!(pair_ready(&v, wifi_link(true, true)));
     }
@@ -937,12 +973,40 @@ mod tests {
     }
 
     #[test]
+    fn phones_to_pick_from_can_be_told_apart() {
+        let phone = |name: Option<&str>, fingerprint: &str, last_used| kite_ipc::PairedPhone {
+            key: String::new(),
+            fingerprint: fingerprint.into(),
+            name: name.map(Into::into),
+            last_used,
+        };
+        assert_eq!(
+            choices(&[
+                phone(Some("Galaxy S22"), "0AEE B227 7951 ADC6", true),
+                phone(Some("LG G5"), "1111 2222 3333 4444", false),
+                phone(None, "AAAA BBBB CCCC DDDD", false),
+                phone(None, "", false),
+            ]),
+            [
+                "Galaxy S22 (last used)",
+                "LG G5",
+                "Phone AAAA BBBB",
+                "Phone "
+            ]
+        );
+        assert_eq!(choice_detail(2), "Two of your phones are on this WiFi.");
+        let (plain, _) = explain(
+            "several of your phones are on this network (Galaxy S22 at 192.168.1.7:47810, LG G5 at \
+             192.168.1.8:47810); pick one with --wifi ADDRESS",
+        );
+        assert!(plain.contains("Click Connect"));
+    }
+
+    #[test]
     fn a_new_phone_is_offered_pairing_even_with_other_phones_stored() {
-        let found = |paired| {
-            Some(Discovery {
-                paired,
-                pair_requested: false,
-            })
+        let found = |paired| Discovery {
+            paired,
+            ..Discovery::default()
         };
         // Three old phones stored, and the last connect failed because this one is new.
         let mut stored = view(
@@ -950,7 +1014,7 @@ mod tests {
             Some("the phone is not paired with this computer"),
         );
         stored.paired = 3;
-        let v = for_phone(&stored, found(false));
+        let v = for_phone(&stored, Some(&found(false)));
         assert!(pair_ready(&v, USB));
         assert_eq!(kite_state(&v, None, false), Show::Disconnected);
         let c = card(&v, Mode::Tun, USB);
@@ -959,7 +1023,7 @@ mod tests {
         assert_eq!(c.icon, Icon::Disconnected);
         assert!(!c.enabled);
 
-        let v = for_phone(&stored, found(true));
+        let v = for_phone(&stored, Some(&found(true)));
         assert!(!pair_ready(&v, USB));
         assert_eq!(v.failure(), stored.failure());
         // Not probed yet: the last error stays.
