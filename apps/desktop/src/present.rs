@@ -177,6 +177,29 @@ pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn it on.
 const LOOKING: &str =
     "Kite connects again by itself. Until then this computer uses its own connection.";
 
+/// The link was lost with the kill switch on.
+const BLOCKED_MEANWHILE: &str =
+    "The phone dropped out. The kill switch blocks the Internet until it is back or you click Stop.";
+
+/// What the kill switch means for the user now, for someone who does not see the window. `previous` is the state
+/// before, None when the app has just started. A lost link is told of by [`BLOCKED_NOTICE`], once it lasts.
+pub fn kill_switch_notice(previous: Option<State>, v: &View) -> Option<&'static str> {
+    let status = v.status.as_ref().filter(|s| s.kill_switch)?;
+    match (previous, status.state) {
+        (Some(State::Connected | State::Reconnecting), State::Connected) => None,
+        (_, State::Connected) => Some(
+            "Connected, with the kill switch on. If the phone goes away, this computer has no Internet \
+             until you disconnect in Kite.",
+        ),
+        // Blocked since before the app started.
+        (None, State::Idle | State::Reconnecting) => Some(BLOCKED_NOTICE),
+        _ => None,
+    }
+}
+
+pub const BLOCKED_NOTICE: &str =
+    "The phone is gone, and Kite's kill switch blocks the Internet. Open Kite to lift it.";
+
 /// Encrypted DNS is on and no server answers. The connection itself is up.
 const DNS_DOWN: &str =
     "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
@@ -395,7 +418,14 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         },
         Some(State::Reconnecting) => Card {
             label: "Stop",
-            ..busy("Reconnecting", "The phone dropped out. Trying again.")
+            ..busy(
+                "Reconnecting",
+                if v.status.as_ref().is_some_and(|s| s.kill_switch) {
+                    BLOCKED_MEANWHILE
+                } else {
+                    "The phone dropped out. Trying again."
+                },
+            )
         },
         _ => {
             let (detail, details) = if let Some(raw) = v.message.as_deref().or(v.failure()) {
@@ -997,6 +1027,29 @@ mod tests {
              192.168.1.8:47810); pick one with --wifi ADDRESS",
         );
         assert!(plain.contains("Click Connect"));
+    }
+
+    #[test]
+    fn the_kill_switch_is_told_of_once_and_only_while_it_matters() {
+        let mut v = view(Some(State::Connected), None);
+        assert_eq!(kill_switch_notice(None, &v), None);
+        let status = v.status.as_mut().unwrap();
+        status.kill_switch = true;
+        for before in [None, Some(State::Idle), Some(State::Connecting)] {
+            assert!(kill_switch_notice(before, &v)
+                .unwrap()
+                .contains("Connected"));
+        }
+        for before in [State::Connected, State::Reconnecting] {
+            assert_eq!(kill_switch_notice(Some(before), &v), None);
+        }
+        v.status.as_mut().unwrap().state = State::Reconnecting;
+        assert_eq!(kill_switch_notice(None, &v), Some(BLOCKED_NOTICE));
+        assert_eq!(kill_switch_notice(Some(State::Connected), &v), None);
+        let blocked = card(&v, Mode::Tun, Link::Ready).detail;
+        assert_eq!(blocked, BLOCKED_MEANWHILE);
+        v.status.as_mut().unwrap().kill_switch = false;
+        assert!(!card(&v, Mode::Tun, Link::Ready).detail.contains("blocks"));
     }
 
     #[test]
