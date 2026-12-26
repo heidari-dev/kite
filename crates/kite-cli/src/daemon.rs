@@ -227,11 +227,11 @@ fn log_line(req: &Request) -> Option<String> {
     })
 }
 
-/// Whether a network card carries traffic that the tunnel should. Only looked at on Windows.
+/// Whether a network card carries traffic that the tunnel should. Not looked at on macOS.
 fn around_tunnel() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return crate::tun::around();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
@@ -662,7 +662,8 @@ impl Daemon {
                     dns_error: a.shared.dns.error(),
                     around_tunnel: a.mode == Mode::Tun
                         && s.state != State::Idle
-                        && !a.kill_switch
+                        // On Windows the kill switch stops it.
+                        && !(cfg!(windows) && a.kill_switch)
                         && around_tunnel(),
                     block_microsoft: self.block_microsoft(),
                     block_microsoft_error: a.shared.microsoft.error(),
