@@ -384,6 +384,13 @@ fn adapter_guid(luid: u64) -> u128 {
     0x6b69_7465_0000_4000_8000_0000_0000_0000 | u128::from(luid >> 24)
 }
 
+/// Another GUID of Kite's for the same LUID, in bits that a LUID does not reach. For when Windows does not
+/// start an adapter with the first one: it was seen to refuse one for minutes, a while after an adapter
+/// that had it was removed.
+fn second_guid(luid: u64) -> u128 {
+    adapter_guid(luid) | 1 << 40
+}
+
 /// Whether an adapter with this GUID was made by Kite, this version or an earlier one.
 fn is_kites(guid: u128) -> bool {
     guid >> 48 == adapter_guid(0) >> 48
@@ -414,12 +421,14 @@ fn last_luid(dir: &Path) -> u64 {
 
 /// Opens the adapter with the GUID for the LUID it gets, `last` being the first guess. A GUID that no
 /// longer fits is tried again before any route or DNS setting, at most [`REOPENS`] times: another
-/// program may take the slot in between.
+/// program may take the slot in between. When Windows refuses, the [`second_guid`] gets one try.
 fn create<T>(
     last: u64,
     mut open: impl FnMut(u128) -> io::Result<(T, u64)>,
 ) -> io::Result<(T, Interface)> {
-    let mut guid = adapter_guid(last);
+    let mut guid_for: fn(u64) -> u128 = adapter_guid;
+    let mut refused = false;
+    let mut guid = guid_for(last);
     let mut reopens = 0;
     let mut looks = 0;
     loop {
@@ -430,9 +439,19 @@ fn create<T>(
                 std::thread::sleep(OLD_LOOK);
                 continue;
             }
+            Err(e) if e.kind() != io::ErrorKind::ResourceBusy && !refused => {
+                eprintln!(
+                    "kite: {} {e}; trying again with another ID",
+                    crate::session::stamp()
+                );
+                refused = true;
+                guid_for = second_guid;
+                guid = guid_for(last);
+                continue;
+            }
             opened => opened?,
         };
-        let wanted = adapter_guid(luid);
+        let wanted = guid_for(luid);
         if guid != wanted && reopens < REOPENS {
             drop(device);
             guid = wanted;
@@ -1103,7 +1122,29 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_reopen_is_an_error() {
+    fn a_refused_guid_is_replaced_by_the_second_one() {
+        assert!(is_kites(second_guid(A)) && is_kites(second_guid(u64::MAX)));
+        // Refused at the first open, and at the reopen for the slot it got. The slot moves in between.
+        for (last, free) in [(A, 0), (0, 1)] {
+            let mut asked = Vec::new();
+            let (device, interface) = create(last, |guid| {
+                asked.push(guid);
+                match asked.len() {
+                    n if n <= free => Ok((guid, A)),
+                    n if n == free + 1 => Err(io::Error::other("refused")),
+                    _ => Ok((guid, B)),
+                }
+            })
+            .unwrap();
+            assert_eq!(asked[free], adapter_guid(A));
+            assert_eq!(asked[free + 1..], [second_guid(last), second_guid(B)]);
+            assert_eq!((device, interface.guid), (second_guid(B), second_guid(B)));
+            assert_eq!(interface.luid, B);
+        }
+    }
+
+    #[test]
+    fn a_guid_that_is_refused_twice_is_an_error() {
         let mut opens = 0;
         let result = create(0, |_| {
             opens += 1;
@@ -1114,7 +1155,7 @@ mod tests {
             }
         });
         assert!(result.is_err());
-        assert_eq!(opens, 2);
+        assert_eq!(opens, 3);
     }
 
     #[test]
