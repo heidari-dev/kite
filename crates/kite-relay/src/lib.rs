@@ -77,10 +77,7 @@ where
                         continue; // Dropping a stream resets it.
                     }
                     let cfg = cfg.clone();
-                    let stream = Client {
-                        inner: stream.compat(),
-                        ended: false,
-                    };
+                    let stream = Muxed::new(stream);
                     sessions.spawn(async move {
                         let _ = socks5::serve(stream, &cfg).await;
                     });
@@ -111,15 +108,25 @@ where
     Ok(())
 }
 
-/// A stream from the computer. Yamux reads a reset like an orderly end; a session would then wait for
-/// a silent target until its idle timeout and hold a stream nobody is at the other end of.
-struct Client {
+/// A stream of the tunnel. Yamux reads a reset, and the end of the whole tunnel, like an orderly end; here
+/// that is an error. Else a session on the phone would wait for a silent target until its idle timeout, and a
+/// program on the computer would take what it got so far for everything.
+pub struct Muxed {
     inner: Compat<yamux::Stream>,
     /// This side sent its end of stream, so the stream may close in order.
     ended: bool,
 }
 
-impl AsyncRead for Client {
+impl Muxed {
+    pub fn new(stream: yamux::Stream) -> Self {
+        Self {
+            inner: stream.compat(),
+            ended: false,
+        }
+    }
+}
+
+impl AsyncRead for Muxed {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -135,7 +142,7 @@ impl AsyncRead for Client {
     }
 }
 
-impl AsyncWrite for Client {
+impl AsyncWrite for Muxed {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

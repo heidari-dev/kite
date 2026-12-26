@@ -15,6 +15,8 @@ What Kite changed:
 - Data that the server sends in the same read as the proxy's reply is kept (upstream's fix in 0.8.8).
 - `run_with` also takes an `OnConnect`, told for every TCP session whether the proxy reached the target. A
   session whose connect failed is then dropped instead of shut down, since its handshake is not finished.
+  It is told again when reading from the proxy fails later, so that Kite can end the application's connection
+  with a reset.
 - The SOCKS5 greeting and the request go out together when there is no password, which saves a trip to the
   proxy for each connection.
 - A pooled udpgw stream is only used again if it is still open and has nothing left to read. Before, a UDP

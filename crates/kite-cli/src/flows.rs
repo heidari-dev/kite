@@ -63,13 +63,19 @@ pub fn connector(flows: mpsc::Sender<Flow>) -> Connector {
     })
 }
 
-/// Has every program's connect answered the way the phone's went. A flow that ends before that, by the
+/// Has every program's connect answered the way the phone's went, and its connection end the way the
+/// target's did. A flow that ends before that, by the
 /// cap, a lost link or a stop, is a refused one.
 pub fn answers(connects: Arc<Connects>) -> OnConnect {
     Arc::new(move |program, target| {
         let mut connect = connects.begin(program, target);
+        let mut up = false;
         Box::new(move |failure| match failure {
-            None => connect.connected(),
+            None => {
+                up = true;
+                connect.connected();
+            }
+            Some(_) if up => connect.broken(),
             Some(io::ErrorKind::TimedOut) => connect.unanswered(),
             Some(_) => connect.refused(),
         })
