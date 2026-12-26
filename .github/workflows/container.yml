@@ -1,11 +1,13 @@
 name: Container
 
 # The image of the command line at ghcr.io/heidari-dev/kite (docs/docker.md). Pull requests build and
-# test it; main publishes the edge tag and a v* tag publishes that version. Nothing else pushes it.
+# test it; main publishes the edge tag, and a release does so for its version once it is published on GitHub,
+# not at its tag: a release can still fail or be tagged again until then. Nothing else pushes it.
 on:
+  release:
+    types: [published]
   push:
     branches: [main]
-    tags: ["v*"]
     paths:
       - "crates/**"
       - "vendor/**"
@@ -55,7 +57,7 @@ jobs:
   # The only job that can write packages, and only after the test passed.
   publish:
     needs: test
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'release')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

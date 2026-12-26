@@ -10,8 +10,9 @@ Share your phone's internet with your computer over USB or WiFi, through the pho
 
 Normal USB tethering is routed by the kernel and skips the phone's VPN. Kite instead opens a real
 socket on the phone for every connection the computer makes, so traffic leaves through whatever the
-phone itself is using: a VPN, or the plain mobile network. The phone can be an Android
-phone or an iPhone, and the computer runs Linux, Windows or macOS.
+phone itself is using: a VPN, or the plain mobile network. The phone is an Android phone and the computer
+runs Linux or Windows; an iPhone app and a macOS package are built too, but not finished, see
+[Status](#status).
 
 ## Kite and native tethering
 
@@ -33,7 +34,7 @@ Both use the phone's data plan. Use plain tethering when you do not need the VPN
 first pairing.
 
 - **Android phone:** the `.apk`, installed as the first step of any Android guide below.
-- **iPhone:** signed by you with SideStore or AltStore, see the [iPhone guide](docs/guides/iphone.md).
+- **iPhone:** not part of 0.1.0. Signed by you with SideStore or AltStore, see the [iPhone guide](docs/guides/iphone.md).
 - **Linux:** a `.deb` or an AppImage: [Android and Linux](docs/guides/android-linux.md). Package
   details: [packaging/linux](packaging/linux/README.md).
 - **Windows:** an MSI: [Android and Windows](docs/guides/android-windows.md), and
@@ -64,11 +65,11 @@ You need a Rust toolchain (see `rust-toolchain.toml`). On one machine, in two te
 
 ```
 cargo run --release -p kite-relay --example relay-dev -- 127.0.0.1:7000 --allow-loopback
-cargo run --release -p kite-cli -- pair --tcp 127.0.0.1:7000
-cargo run --release -p kite-cli -- connect --tcp 127.0.0.1:7000
+cargo run --release -p kite-cli -- pair --foreground --tcp 127.0.0.1:7000
+cargo run --release -p kite-cli -- connect --foreground --tcp 127.0.0.1:7000
 ```
 
-`kite pair` asks for the code that relay-dev prints, the way the phone will show it; it is needed
+`--foreground` does without the service that the packages install. `kite pair` asks for the code that relay-dev prints, the way the phone will show it; it is needed
 once per relay-dev run, since relay-dev forgets its pairings when it stops.
 
 `--allow-loopback` lets the relay reach servers on its own machine; leave it off to behave like a
@@ -82,7 +83,7 @@ On Linux, TUN mode sends everything through the relay. It needs `CAP_NET_ADMIN`,
 
 ```
 sudo setcap cap_net_admin+ep target/release/kite
-target/release/kite connect --tcp RELAY_HOST:7000 --tun
+target/release/kite connect --foreground --tcp RELAY_HOST:7000 --tun
 ```
 
 After a crash, `kite restore` removes leftover routing rules. See [docs/cli.md](docs/cli.md) for

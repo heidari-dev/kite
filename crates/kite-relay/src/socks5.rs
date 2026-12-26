@@ -1,6 +1,6 @@
 //! SOCKS5 (RFC 1928) CONNECT without authentication; the tunnel carrying it is authenticated.
 
-use crate::{udpgw, Config};
+use crate::{names, udpgw, Config};
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -57,6 +57,10 @@ where
     if target == Target::Ip(udpgw::ADDR) {
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return udpgw::serve(client, cfg).await;
+    }
+    if target == Target::Ip(crate::DNS_ADDR) {
+        timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
+        return names::serve(Idle::new(client, cfg.idle_timeout), cfg).await;
     }
     let (rep, outbound) = match timeout_at(deadline, connect(&target, cfg)).await {
         Ok(Ok(s)) => (REP_OK, Ok(s)),
