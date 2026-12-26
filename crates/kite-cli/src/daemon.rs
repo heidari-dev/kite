@@ -113,6 +113,7 @@ pub async fn run_with(
                 daemon.auto_connect().await;
                 daemon.look_again().await;
                 if let Some(request) = daemon.phone_connection_request().await {
+                    log(&request);
                     let _ = daemon.start_unasked(request, true).await;
                 }
             }
@@ -198,22 +199,10 @@ fn changes_trust(req: &Request) -> bool {
     )
 }
 
-/// Requests that change something go to the system log, without keys, codes, addresses or the
-/// caller's identity (CodeQL treats peer credentials as secrets).
-fn log(req: &Request) {
-    // A client in the group cannot fill the disk by asking in a loop: a few lines a second at most.
-    static WINDOW: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
-    {
-        let mut w = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
-        if w.0.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
-            *w = (Some(Instant::now()), 0);
-        }
-        w.1 += 1;
-        if w.1 > 20 {
-            return;
-        }
-    }
-    let what = match req {
+/// What the log says of a request, without keys, codes, addresses or the caller's identity (CodeQL treats
+/// peer credentials as secrets). None for one that changes nothing, such as the window's looks each second.
+fn log_line(req: &Request) -> Option<String> {
+    Some(match req {
         Request::Connect {
             mode, kill_switch, ..
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
@@ -234,8 +223,25 @@ fn log(req: &Request) {
         Request::PairDisplayWait { .. } => "pair_display_wait".into(),
         Request::PairDisplayAnswer { .. } => "pair_display_answer".into(),
         Request::RemovePeer { .. } => "remove_peer".into(),
-        _ => return,
-    };
+        _ => return None,
+    })
+}
+
+/// Requests that change something go to the system log.
+fn log(req: &Request) {
+    let Some(what) = log_line(req) else { return };
+    // A client in the group cannot fill the disk by asking in a loop: a few lines a second at most.
+    static WINDOW: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
+    {
+        let mut w = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+        if w.0.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            *w = (Some(Instant::now()), 0);
+        }
+        w.1 += 1;
+        if w.1 > 20 {
+            return;
+        }
+    }
     eprintln!("kite: {} {what}", crate::session::stamp());
 }
 
@@ -1506,6 +1512,32 @@ async fn session(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+    /// The window asks each second. Those must not use up the lines that a Disconnect needs.
+    #[test]
+    fn only_what_changes_something_is_a_line_of_the_log() {
+        let wifi = kite_ipc::Transport::Wifi {
+            addr: Some("192.168.1.7".into()),
+        };
+        let probe = Request::Probe {
+            transport: wifi.clone(),
+        };
+        for asked in [Request::Status {}, Request::Stats {}, probe] {
+            assert_eq!(log_line(&asked), None);
+        }
+        let connect = Request::Connect {
+            transport: wifi,
+            mode: Mode::Tun,
+            kill_switch: true,
+            listen: None,
+        };
+        let said = "connect Tun kill_switch=true";
+        assert_eq!(log_line(&connect).as_deref(), Some(said));
+        assert_eq!(
+            log_line(&Request::Disconnect {}).as_deref(),
+            Some("disconnect")
+        );
+    }
 
     struct Running {
         socket: PathBuf,

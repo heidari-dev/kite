@@ -1005,7 +1005,7 @@ pub(crate) mod tests {
         let seen = std::mem::take(&mut *noted.lock().unwrap());
         assert!(seen.len() >= 3);
         for (to, sent) in seen {
-            assert!(to.port() == 853 && dot::SERVERS.iter().any(|(ip, _)| to.ip() == *ip));
+            assert!(dot::SERVERS.iter().any(|s| s.at == to));
             // A TLS handshake record.
             assert_eq!(sent[..2], [0x16, 3]);
             assert!(!sent.windows(6).any(|w| w == b"secret"));
