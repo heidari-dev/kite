@@ -30,3 +30,8 @@ root=target/uniffi-bindgen-$uniffi
   cargo install uniffi --version "=$uniffi" --locked --features cli --bin uniffi-bindgen --root "$root"
 "$root/bin/uniffi-bindgen" generate --no-format \
   --library "$host" --language kotlin --out-dir "$main/java"
+# Their licences go into the APK.
+mkdir -p "$main/assets"
+python3 scripts/third-party-licenses.py "$main/assets/third-party.txt" --target aarch64-linux-android \
+  --also "JNA 5.19.1: Apache-2.0 OR LGPL-2.1-or-later (https://github.com/java-native-access/jna)" \
+  --also "Kotlin standard library: Apache-2.0 (https://github.com/JetBrains/kotlin)" kite-ffi kite-gate

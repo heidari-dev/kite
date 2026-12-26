@@ -63,6 +63,8 @@ use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
 pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
+/// Bytes of packets that may wait between Windows and the tunnel, each way: a fifth of a second at 150 Mbit/s.
+const RING: u32 = 4 << 20;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
 const ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 /// The Ethernet adapter's address and its gateway, in TEST-NET-2 (RFC 5737): programs that make up
@@ -474,6 +476,8 @@ fn open_device(guid: u128) -> io::Result<(tun::AsyncDevice, u64)> {
         .mtu(MTU)
         .metric(METRIC)
         .up();
+    // Both directions have a ring this size, taken at once. The library's own choice is Wintun's largest.
+    cfg.ring_capacity(RING);
     // No DNS server yet: it is set after the DNS guard is up.
     cfg.platform_config(|p| {
         p.wintun_file(dll.as_os_str());
