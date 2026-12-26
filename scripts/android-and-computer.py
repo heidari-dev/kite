@@ -415,6 +415,12 @@ try:
     connect_over_wifi()
     killed(connect_over_wifi)
 
+    # The computer forgets the phone, which still knows it: Kite in front is enough to pair again.
+    ask("remove_peer", key=ask("peers")["peers"][0])
+    until("the phone is without a computer", lambda: not shows("Connected"), 15)
+    pair("pair_display_wifi_start", addr=wifi["addr"])
+    connect_over_wifi()
+
     # Share over WiFi off is the user's choice too.
     tap("open_settings")
     until("Settings", lambda: shows("Share over WiFi"))

@@ -210,6 +210,7 @@ impl Relay {
             id,
             fingerprint: kite_relay::pair::fingerprint(&key)?,
             verified,
+            over_usb: self.pairing.request_is_usb(),
         })
     }
 
@@ -294,6 +295,7 @@ pub struct UsbPairingRequest {
     pub id: u64,
     pub fingerprint: String,
     pub verified: bool,
+    pub over_usb: bool,
 }
 
 #[derive(Default)]
@@ -1165,7 +1167,7 @@ mod tests {
         .await
         .expect("no USB pairing request");
 
-        assert!(!request.verified);
+        assert!(!request.verified && request.over_usb);
         assert_eq!(relay.stats().tunnels, 0);
         assert_eq!(relay.answer_usb_pairing(request.id, Some(code)), Some(true));
         assert!(relay.peers().is_empty());
