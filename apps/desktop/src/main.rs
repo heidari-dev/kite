@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Kite for the desktop: a small window and a tray icon. Both are only a view of the daemon, which
-//! owns the tunnel, so closing the window or quitting this program does not drop the connection.
+//! owns the tunnel, so closing the window does not drop the connection. Quit in the tray menu ends it.
 
 // Not `forbid`: the code Slint generates for the UI has the unsafe parts of its item tree. None is
 // written here, and `ui` is the only place it is allowed.
@@ -22,7 +22,7 @@ use present::{Action, Link};
 use settings::{Settings, ThemePick};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -109,6 +109,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const CLOUD_CYCLE_MS: f32 = 64_000.0;
 const CLOUD_STEP_MS: f32 = 128.0;
 const FAR_CLOUD_CYCLE_MS: f32 = 96_000.0;
+/// Longest wait for the connection to end at Quit.
+const QUIT_WAIT: Duration = Duration::from_secs(12);
 /// How long the Done button says Paired before the next page.
 const PAIRED_SHOWN: Duration = Duration::from_millis(1500);
 const CLOUD_REST: f32 = 0.26;
@@ -465,6 +467,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 },
             ));
             rt.block_on(worker::run(socket, rx, seen, publish));
+            // It ends once Quit is done.
+            let _ = slint::quit_event_loop();
         })
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
 
@@ -544,7 +548,7 @@ fn show(
     visible: &AtomicBool,
 ) -> Result<(), slint::PlatformError> {
     visible.store(true, Ordering::Relaxed);
-    let _ = cmds.send(Cmd::Refresh);
+    let _ = cmds.send(Cmd::Opened);
     // Opening a window that is already open only brings it back to the front. One that was closed opens at
     // rest in the state it is in: what changed meanwhile is not replayed, and the loops start from there.
     let was_open = with_state(|s| std::mem::replace(&mut s.open, true));
@@ -734,8 +738,21 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         }
         r();
     });
-    tray.on_quit(|| {
-        let _ = slint::quit_event_loop();
+    let (c, ui_weak, asked) = (cmds.clone(), ui.as_weak(), Cell::new(false));
+    tray.on_quit(move || {
+        // The connection ends first, which can take seconds. A second click does not wait for that, and the
+        // service goes on with it alone.
+        if asked.replace(true) || c.send(Cmd::Quit).is_err() {
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        }
+        Timer::single_shot(QUIT_WAIT, || {
+            let _ = slint::quit_event_loop();
+        });
     });
 
     let r = redraw.clone();

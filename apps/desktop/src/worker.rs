@@ -130,6 +130,8 @@ pub enum Cmd {
     #[cfg(windows)]
     DismissRecovery,
     Disconnect,
+    /// Disconnect, and start nothing until the app is back. The worker ends with it.
+    Quit,
     /// "Connect when the phone is plugged in", which the daemon keeps.
     SetAutoConnect {
         on: bool,
@@ -170,7 +172,10 @@ pub enum Cmd {
     /// Done: the phone says the code was accepted.
     #[cfg(not(windows))]
     PairConfirm,
-    /// The window opened: ask for everything now.
+    /// The user opened the window.
+    Opened,
+    /// Ask for everything now.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Refresh,
 }
 
@@ -185,6 +190,7 @@ impl std::fmt::Debug for Cmd {
             Self::RetryConnect(_) => f.write_str("RetryConnect { .. }"),
             #[cfg(windows)]
             Self::DismissRecovery => f.write_str("DismissRecovery"),
+            Self::Quit => f.write_str("Quit"),
             Self::Disconnect => f.write_str("Disconnect"),
             Self::SetAutoConnect { on } => write!(f, "SetAutoConnect {{ on: {on} }}"),
             Self::SetAllowPhoneConnect { on } => write!(f, "SetAllowPhoneConnect {{ on: {on} }}"),
@@ -200,6 +206,7 @@ impl std::fmt::Debug for Cmd {
             Self::PairCancel => f.write_str("PairCancel"),
             #[cfg(not(windows))]
             Self::PairConfirm => f.write_str("PairConfirm"),
+            Self::Opened => f.write_str("Opened"),
             Self::Refresh => f.write_str("Refresh"),
         }
     }
@@ -520,6 +527,10 @@ pub async fn run(
         };
         tokio::select! {
             cmd = cmds.recv() => match cmd {
+                Some(Cmd::Quit) => {
+                    let _ = call(&w.socket, &Request::Quit {}, COMMAND_WAIT).await;
+                    return;
+                }
                 Some(cmd) => {
                     let answers = (w.view.action_answers, w.view.setting_answers);
                     w.command(cmd).await;
@@ -636,6 +647,8 @@ impl Worker {
             }
             #[cfg(windows)]
             Cmd::DismissRecovery => self.view.recovery = None,
+            // Taken by `run`, which ends.
+            Cmd::Quit => {}
             Cmd::Disconnect => {
                 #[cfg(windows)]
                 {
@@ -789,7 +802,10 @@ impl Worker {
                     Pair::Idle
                 };
             }
-            Cmd::Refresh => {
+            Cmd::Opened | Cmd::Refresh => {
+                if cmd == Cmd::Opened {
+                    let _ = call(&self.socket, &Request::Opened {}, POLL_WAIT).await;
+                }
                 self.slow_at = None;
                 self.view.setting_refused = None;
             }
@@ -1247,6 +1263,21 @@ mod tests {
             w.view.devices_error.as_deref(),
             Some("the adb server is not running")
         );
+    }
+
+    #[tokio::test]
+    async fn quit_reaches_the_service_and_ends_the_loop() {
+        let (path, asked) = idle_daemon("quit");
+        let (cmds, rx) = tokio::sync::mpsc::unbounded_channel();
+        cmds.send(Cmd::Opened).unwrap();
+        cmds.send(Cmd::Quit).unwrap();
+        let ended = run(path, rx, Arc::default(), |_| {});
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .unwrap();
+        let asked = asked.lock().unwrap();
+        assert!(asked.contains(&Request::Opened {}));
+        assert_eq!(asked.last(), Some(&Request::Quit {}));
     }
 
     #[tokio::test]

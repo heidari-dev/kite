@@ -60,6 +60,10 @@ pub enum Mode {
 pub enum Request {
     /// The state of the connection.
     Status {},
+    /// The user quits the desktop app: a `Disconnect`, and nothing starts by itself until `Opened`.
+    Quit {},
+    /// The user opened the desktop app's window. Its start at sign-in, with only the icon, does not count.
+    Opened {},
     /// Phones connected by USB.
     Devices {},
     /// Checks whether Kite is listening on the chosen transport without opening a tunnel.

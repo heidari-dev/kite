@@ -86,6 +86,7 @@ pub async fn run_with(
             ..Auto::default()
         },
         names: store.phone_names(),
+        quit: store.quit(),
         ..Inner::default()
     };
     let data = Arc::<Data>::default();
@@ -207,6 +208,7 @@ fn log_line(req: &Request) -> Option<String> {
             mode, kill_switch, ..
         } => format!("connect {mode:?} kill_switch={kill_switch}"),
         Request::Disconnect {} => "disconnect".into(),
+        Request::Quit {} => "quit".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
         Request::SetBlockMicrosoft { on } => format!("block_microsoft {on}"),
@@ -277,6 +279,8 @@ struct Inner {
     /// The kill switch of an earlier run of the daemon blocks traffic, and nothing was started since.
     standing: bool,
     auto: Auto,
+    /// The user quit the desktop app: nothing starts by itself until they open it again.
+    quit: bool,
     /// The USB serial each stored phone last answered on, for one that tells no name; only keys still stored.
     serials: HashMap<[u8; KEY_LEN], String>,
     /// What the stored phones call themselves, as the store has it.
@@ -431,6 +435,7 @@ impl Daemon {
                 kill_switch,
                 listen,
             } => {
+                self.end_quit();
                 {
                     let mut inner = self.inner();
                     inner.phone_held = false;
@@ -438,7 +443,18 @@ impl Daemon {
                 }
                 self.connect(transport, mode, kill_switch, listen)
             }
-            Request::Disconnect {} => {
+            Request::Opened {} => {
+                self.end_quit();
+                Response::ok()
+            }
+            Request::Disconnect {} | Request::Quit {} => {
+                if req == (Request::Quit {}) {
+                    self.inner().quit = true;
+                    // It holds until the daemon ends all the same.
+                    if let Err(e) = self.store.set_quit(true) {
+                        eprintln!("kite: cannot keep that the app was quit: {e}");
+                    }
+                }
                 {
                     let mut inner = self.inner();
                     inner.auto.held = true;
@@ -678,6 +694,22 @@ impl Daemon {
         }
     }
 
+    /// The user is back after Quit. That is a fresh start: a phone that is plugged in counts as just plugged in.
+    fn end_quit(&self) {
+        let mut inner = self.inner();
+        if !inner.quit {
+            return;
+        }
+        inner.quit = false;
+        inner.auto = Auto {
+            on: inner.auto.on,
+            ..Auto::default()
+        };
+        if let Err(e) = self.store.set_quit(false) {
+            eprintln!("kite: cannot keep that the app was opened: {e}");
+        }
+    }
+
     fn block_microsoft(&self) -> Option<bool> {
         cfg!(windows).then(|| self.store.block_microsoft())
     }
@@ -873,9 +905,9 @@ impl Daemon {
     }
 
     /// Whether a phone may start a connection: not once the data limit is reached, which its Connect
-    /// button then says as it does for the switch.
-    fn takes_phone(&self) -> bool {
-        self.store.allow_phone_connect() && !self.data.full()
+    /// button then says as it does for the switch, nor after Quit.
+    fn takes_phone(&self, inner: &Inner) -> bool {
+        self.store.allow_phone_connect() && !self.data.full() && !inner.quit
     }
 
     /// One look at the USB bus for "connect when the phone is plugged in". Nothing is asked of
@@ -891,7 +923,7 @@ impl Daemon {
             if inner.session.as_ref().is_some_and(left) {
                 inner.auto.held = true;
             }
-            if !inner.auto.on {
+            if !inner.auto.on || inner.quit {
                 return;
             }
             // A tunnel that a Disconnect is taking down still says Connected, and must stay held.
@@ -985,6 +1017,9 @@ impl Daemon {
             }
             if inner.closing || self.data.full() {
                 inner.look = None;
+            }
+            if inner.quit {
+                return;
             }
             let Some(look) = &mut inner.look else { return };
             if Instant::now() < look.next {
@@ -1082,7 +1117,7 @@ impl Daemon {
     async fn phone_connection_request(&self) -> Option<Request> {
         {
             let inner = self.inner();
-            if !self.takes_phone()
+            if !self.takes_phone(&inner)
                 || inner.closing
                 || inner.session.as_ref().is_some_and(|a| !a.idle())
                 || !self.store.phones().is_ok_and(|p| !p.is_empty())
@@ -1199,7 +1234,7 @@ impl Daemon {
             Err(error) => return Response::err(error.to_string()),
         };
         let phones = phones.as_slice();
-        let takes_requests = self.takes_phone();
+        let takes_requests = self.takes_phone(&self.inner());
         let attempt = |authenticated| async move {
             let mut stream =
                 tokio::time::timeout_at(deadline, crate::dial(transport, false, &self.store))
@@ -1727,6 +1762,16 @@ mod tests {
         assert!(daemon.handle(tcp, false).await.ok);
         assert!(!daemon.inner().phone_held);
         daemon.handle(Request::Disconnect {}, false).await;
+
+        // After Quit nothing starts by itself until the window is opened, also not in a daemon that starts again.
+        let takes = || daemon.takes_phone(&daemon.inner());
+        assert!(takes());
+        daemon.handle(Request::Quit {}, false).await;
+        assert!(!takes() && daemon.store.quit() && daemon.inner().auto.held);
+        for _ in 0..2 {
+            assert!(daemon.handle(Request::Opened {}, false).await.ok);
+            assert!(takes() && !daemon.store.quit() && !daemon.inner().auto.held);
+        }
 
         // Turned off: no request is followed.
         daemon.store.set_allow_phone_connect(false).unwrap();
