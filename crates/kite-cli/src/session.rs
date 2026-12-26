@@ -225,6 +225,7 @@ struct Link {
     /// Where the last tunnel reached the relay.
     reached: Mutex<Option<SocketAddr>>,
     tun: bool,
+    kill_switch: bool,
     key: StaticKey,
     /// For the ADB key and the phone's last address.
     store: Store,
@@ -251,7 +252,7 @@ impl Link {
     /// at another address (a new hotspot subnet, a new DHCP lease), so when the old one fails it is
     /// looked up again, and the kill switch is told to let the new address through.
     async fn redial(&self, phones: &Phones) -> io::Result<(Tunnel, Option<SocketAddr>)> {
-        // With the kill switch on, `permit` keeps the way to the phone open; without it there is no block.
+        // With the kill switch on, `permit` keeps the way to the phone open.
         let lost = match self.establish(phones).await {
             Ok(tunnel) => return Ok(tunnel),
             Err(e) => e,
@@ -290,10 +291,10 @@ impl Link {
     }
 
     /// Tells the kill switch which relay address to let through, and whether this program may ask
-    /// the network for the phone.
+    /// the network for the phone. Without the kill switch there is no block, and none is put up.
     async fn permit(&self, relay: Option<SocketAddr>, discovery: bool) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if self.tun {
+        if self.tun && self.kill_switch {
             return crate::tun::allow(relay, discovery).await;
         }
         let _ = (relay, discovery);
@@ -349,6 +350,7 @@ pub async fn start(p: &Params, store: &Store, shared: &Shared) -> io::Result<Sta
         lookup: matches!(p.transport, Transport::Wifi(None)),
         reached: Mutex::new(None),
         tun: p.tun,
+        kill_switch: p.kill_switch,
         key: store.key()?,
         store: store.clone(),
     };
