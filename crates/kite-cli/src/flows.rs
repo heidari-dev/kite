@@ -358,7 +358,8 @@ mod tests {
         assert!(noted
             .iter()
             .any(|(to, sent)| (*to, &sent[..]) == (site, &[7; 48])));
-        assert!(noted.iter().all(|(to, _)| *to == site || to.port() == 853));
+        let resolver = |to| kite_link::dot::SERVERS.iter().any(|s| s.at == to);
+        assert!(noted.iter().all(|(to, _)| *to == site || resolver(*to)));
         assert!(noted.len() > 3);
     }
 
