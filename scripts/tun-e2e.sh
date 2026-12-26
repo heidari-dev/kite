@@ -251,6 +251,40 @@ for size in 3000 9000; do
 done
 check_leaks UDP
 
+echo "== a download that breaks off is not taken for a whole one"
+# No length in the answer, so only the end of the connection says whether that was all: /all ends in order,
+# anything else with a reset once the program has it.
+python3 - "$HOST_IP" <<'PY' &
+import socket, struct, sys
+s = socket.create_server((sys.argv[1], 8010))
+while True:
+    c, _ = s.accept()
+    asked = c.recv(4096)
+    c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 200000)
+    if b"/all" not in asked:
+        c.recv(1)
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+PY
+pids+=($!)
+sleep 0.5
+[ "$(pc curl -sS --max-time 20 "http://$HOST_IP:8010/all" | wc -c)" = 200000 ] || fail "a download that ends in order"
+pc python3 - "$HOST_IP" <<'PY' || fail "a download that broke off looks whole"
+import socket, sys
+s = socket.create_connection((sys.argv[1], 8010), 20)
+s.sendall(b"GET /part HTTP/1.0\r\n\r\n")
+got = 0
+while got < 200000:
+    got += len(s.recv(65536))
+s.sendall(b"!")
+try:
+    end = s.recv(65536)
+except ConnectionResetError:
+    sys.exit(0)
+print("the program got", got, "bytes and then", end)
+sys.exit(1)
+PY
+
 echo "== a connect ends the way the phone's does"
 # connect PORT SECONDS: how it ended, and the milliseconds it took.
 connect() {

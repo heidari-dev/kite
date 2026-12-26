@@ -73,7 +73,8 @@ turns each TCP connection into a SOCKS5 stream to kite's own proxy, sends DNS ov
 other UDP through the relay's gateway. The streams are in memory, with no port and no TCP of their
 own on every OS: some VPN clients close the TCP connections of all other programs when they connect,
 the loopback included, and flows over it would be cut too. When such a client closes a program's own
-connection, its flow ends at once, whatever the target does. This takes a small change to tun2proxy,
+connection, its flow ends at once, whatever the target does. The other way round, a program whose target or
+tunnel broke off gets a reset, not the end of the data. This takes a small change to tun2proxy,
 whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: many
 phones have no IPv6, and every program would try such a target first and lose time. Routing follows wg-quick:
 
