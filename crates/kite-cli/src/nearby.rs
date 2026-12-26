@@ -105,6 +105,9 @@ async fn choose(
     }
 }
 
+/// How [`several`] begins. The rest names the phones and their addresses, which the log does not get.
+pub const SEVERAL: &str = "several of your phones are on this network";
+
 /// For the command line, which cannot ask.
 pub fn several(phones: &[(SocketAddr, Phone)]) -> io::Error {
     let list: Vec<_> = phones
@@ -115,7 +118,7 @@ pub fn several(phones: &[(SocketAddr, Phone)]) -> io::Error {
         })
         .collect();
     io::Error::other(format!(
-        "several of your phones are on this network ({}); pick one with --wifi ADDRESS",
+        "{SEVERAL} ({}); pick one with --wifi ADDRESS",
         list.join(", ")
     ))
 }

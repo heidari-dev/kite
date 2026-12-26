@@ -785,7 +785,11 @@ impl Daemon {
                     tun,
                 );
                 if let Err(e) = &result {
-                    eprintln!("kite: {} ended: {e}", crate::session::stamp());
+                    let mut why = e.to_string();
+                    if why.starts_with(nearby::SEVERAL) {
+                        why.truncate(nearby::SEVERAL.len());
+                    }
+                    eprintln!("kite: {} ended: {why}", crate::session::stamp());
                 }
                 theirs.finish(&result);
             });
