@@ -58,7 +58,7 @@ const USAGE: &str = "usage:
       Tunnel through the relay at HOST:PORT, through the phone on the same WiFi or
       hotspot (its address, port 47810 unless given, or found with mDNS if left
       out; turn on Share over WiFi in the app), or through a phone connected by USB
-      (needs a running adb server), and serve a SOCKS5 proxy on ADDR
+      (with USB debugging on), and serve a SOCKS5 proxy on ADDR
       (a loopback address, default 127.0.0.1:1080).
   kite connect (--tcp HOST:PORT | --wifi [ADDR[:PORT]] | --usb [--serial SERIAL]) --tun [--kill-switch]
       Send all traffic and DNS of this computer through the relay (Linux, needs
@@ -682,7 +682,7 @@ async fn pair(transport: Transport) -> io::Result<()> {
     let name = pair::fingerprint(&key.public()?).ok_or_else(|| io::Error::other("no BLAKE2s"))?;
     println!("This computer is {name}.");
     println!("Allow it on the phone, then type the 6-digit code the phone shows and press Enter:");
-    let phone = attempt.finish(&read_code().await?).await?;
+    let phone = attempt.finish(&read_code().await?).await?.key;
     store.add_phone(phone)?;
     println!("paired with phone {}", store::hex(&phone));
     Ok(())

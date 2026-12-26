@@ -305,6 +305,9 @@ pub struct Status {
     /// How often it was looked for since the link was lost; 0 while `looking` is false.
     #[serde(default)]
     pub looks: u32,
+    /// What the phone of the connection calls itself.
+    #[serde(default)]
+    pub phone: Option<String>,
     /// A `PairStart` is waiting for its code.
     pub pairing: bool,
     /// The daemon connects by itself when the phone is plugged in.
@@ -398,7 +401,8 @@ pub struct PairedPhone {
     pub key: String,
     /// The key as both screens show it, such as `8C1D 4E70 B2A9 5F36`.
     pub fingerprint: String,
-    /// The USB serial the phone last answered on, while the daemon runs.
+    /// What the phone calls itself. For one that does not say, the USB serial it last answered on, while the
+    /// daemon runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -661,6 +665,7 @@ mod tests {
                 block_microsoft_error: Some("the filtering engine is not running".into()),
                 looking: false,
                 looks: 0,
+                phone: None,
                 listen: None,
                 data: None,
             }),

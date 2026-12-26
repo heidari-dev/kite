@@ -1,6 +1,6 @@
 # Security policy
 
-Kite is in early development and has no supported releases yet.
+The latest release gets security fixes. Until 0.1.0 is out, that is the `main` branch.
 
 ## Reporting a vulnerability
 

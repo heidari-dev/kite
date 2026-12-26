@@ -73,6 +73,8 @@ pub struct Shared {
     blocks: AtomicBool,
     /// The phones this session may use.
     phones: Phones,
+    /// The one it uses.
+    phone: Mutex<Option<[u8; KEY_LEN]>>,
 }
 
 struct Live {
@@ -108,6 +110,7 @@ impl Default for Shared {
             lost: AtomicBool::new(false),
             blocks: AtomicBool::new(false),
             phones: Phones::default(),
+            phone: Mutex::default(),
         }
     }
 }
@@ -160,6 +163,11 @@ impl Shared {
     pub fn unpair(&self, key: &[u8; KEY_LEN]) {
         self.phones.list().retain(|k| k != key);
         self.phones.removals.send_replace(());
+    }
+
+    /// The phone of the connection, or of the last one.
+    pub fn phone(&self) -> Option<[u8; KEY_LEN]> {
+        *self.phone.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn set_phone_left(&self) {
@@ -473,11 +481,12 @@ async fn keep_until(
     tokio::pin!(shutdown);
     let mut tunnel = first;
     loop {
-        shared.set(State::Connected, None);
         // Ok means shutdown; the tunnel itself ends in an error.
         let Some(phone) = tunnel.peer_key() else {
             return Err(io::Error::other("tunnel without a phone key"));
         };
+        *shared.phone.lock().unwrap_or_else(PoisonError::into_inner) = Some(phone);
+        shared.set(State::Connected, None);
         let run = proxy::run(
             tunnel,
             source,
