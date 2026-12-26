@@ -268,8 +268,11 @@ What it changes on the system, and nothing else:
   routing domain and the default-route flag, through `resolvectl`. While a VPN started on top carries
   the default route and has DNS servers of its own, `kite0` loses the domain and the flag, so names
   go to that VPN. Kite blocks resolved on the physical network throughout the handoff. This needs
-  kernel nftables support and a dedicated account for resolved. Without root, resolved asks polkit; see [architecture.md](architecture.md) for a
-  rule. Otherwise `/etc/resolv.conf` is not touched.
+  a dedicated account for resolved. Without root, resolved asks polkit; see [architecture.md](architecture.md) for a
+  rule. Otherwise `/etc/resolv.conf` is not touched, and Kite blocks port 53 on the physical network for
+  every program. With `dns=dnsmasq` in NetworkManager's settings the tunnel does not start: that dnsmasq
+  asks only through the network card. Take the line out and restart NetworkManager, or use Proxy mode.
+- Either way the tunnel needs nf_tables in the kernel, and Linux 5.12 or newer. Proxy mode does not.
 
 DNS queries go to the relay as DNS over TCP, other UDP through the relay's UDP gateway. AAAA answers
 are dropped, so clients use IPv4.
@@ -301,8 +304,10 @@ What it changes on the system, and nothing else:
   interface metric of 3 they win over every network card, and lose to a VPN started on top that sets
   a lower one (see [A second VPN](architecture.md#a-second-vpn-on-the-computer)). The local network and
   the other adapters' own subnets keep working, and the network card's default route is not
-  touched. If a network card's default route still wins, for IPv4 or IPv6, Full mode does not
-  start.
+  touched. If a network card's default route still wins, for IPv4 or IPv6, or the card has a
+  route for half of all addresses, Full mode does not start. If that comes up later, the connection
+  stays, and `kite status` and the log say that a network card carries traffic. Routes of a second
+  VPN's virtual adapter do not count.
 - A host route for the relay's address when the system reaches it through the default route (a
   `--tcp` address on the Internet), with the next hop it had, so the connection to the phone does
   not enter its own tunnel. A phone on the same WiFi or on its hotspot needs none. USB needs none:

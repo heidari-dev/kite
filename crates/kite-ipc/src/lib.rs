@@ -349,6 +349,9 @@ pub struct Status {
     /// Encrypted DNS is on and no server answers, and why; names do not resolve then.
     #[serde(default)]
     pub dns_error: Option<String>,
+    /// All traffic should go through the tunnel, and a network card carries some of it.
+    #[serde(default)]
+    pub around_tunnel: bool,
     /// Windows, its updates and Microsoft's programs stay offline while connected. None where the
     /// daemon cannot do that: not on Windows, or older than it.
     #[serde(default)]
@@ -696,6 +699,7 @@ mod tests {
                 kill_switch_setting: None,
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
+                around_tunnel: false,
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),
                 phone: None,

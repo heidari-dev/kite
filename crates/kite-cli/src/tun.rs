@@ -32,6 +32,7 @@ const PROBE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
 const FOLLOW: Duration = Duration::from_secs(2);
 const FOLLOW_BACK: Duration = Duration::from_millis(250);
 const RESOLVECTL: &str = "/usr/bin/resolvectl";
+const BUSCTL: &str = "/usr/bin/busctl";
 
 /// Lets the kill switch pass a lookup of the phone and a dial to `relay`. Nothing to do here: the
 /// sockets carry the firewall mark that keeps them out of the tunnel and its blackhole.
@@ -68,12 +69,19 @@ where
     let link = u32::try_from(link).map_err(io::Error::other)?;
     let device = Arc::new(Mutex::new(device));
     // Hold the netfilter socket until route cleanup has finished, including on startup errors.
-    let guard = if resolved_in_use().await? {
-        Some(dns_guard::install(resolver_uid().await?, kill_switch).await?)
+    let resolver = if resolved_in_use().await? {
+        Some(resolver_uid().await?)
+    } else if manager_runs_dnsmasq().await? {
+        return Err(io::Error::other(
+            "NetworkManager's dnsmasq looks names up through the network card, not through the phone; \
+             take dns=dnsmasq out of NetworkManager's settings and restart it, or use Proxy mode",
+        ));
     } else {
-        dns_guard::restore().await?;
         None
     };
+    let _guard = dns_guard::install(resolver, kill_switch)
+        .await
+        .map_err(|e| io::Error::other(format!("guarding DNS: {e}")))?;
     // The block of a tunnel that was lost: it holds while this starts, and stays if that fails.
     let standing = kill_switch && blocked().await.unwrap_or(true);
     let mut stopped = true;
@@ -84,7 +92,7 @@ where
                 // With the kill switch nothing is taken away first: whatever is there blocks, and stays.
                 if !kill_switch { route::restore().await?; }
                 route::setup(link, kill_switch).await?;
-                if guard.is_some() { resolved(NAME, true).await?; }
+                if resolver.is_some() { resolved(NAME, true).await?; }
                 io::Result::Ok(())
             } => r?,
             () = &mut shutdown => return Ok(()),
@@ -92,7 +100,7 @@ where
         stopped = false;
         serve(
             Pin::new(device.clone().lock_owned().await),
-            guard.as_ref().map(|_| link),
+            resolver.map(|_| link),
             flows,
             serve_link,
             shutdown,
@@ -214,14 +222,41 @@ where
 
 /// Whether this host resolves through systemd-resolved.
 async fn resolved_in_use() -> io::Result<bool> {
-    let resolv_conf = match tokio::fs::read_to_string("/etc/resolv.conf").await {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        r => r?,
-    };
+    let resolv_conf = resolv_conf().await?;
     let nsswitch = tokio::fs::read_to_string("/etc/nsswitch.conf")
         .await
         .unwrap_or_default();
     Ok(uses_resolved(&resolv_conf, &nsswitch))
+}
+
+async fn resolv_conf() -> io::Result<String> {
+    match tokio::fs::read_to_string("/etc/resolv.conf").await {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        r => r,
+    }
+}
+
+/// Whether names go to a dnsmasq that NetworkManager runs. It ties each query to the network card, so with the
+/// guard up no name would resolve. One that the user runs asks through the routes, and is no obstacle.
+async fn manager_runs_dnsmasq() -> io::Result<bool> {
+    if !names_servers(&resolv_conf().await?, &["127.0.0.1"]) {
+        return Ok(false);
+    }
+    let mode = run_tool(
+        BUSCTL,
+        &[
+            "--system",
+            "--auto-start=no",
+            "get-property",
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager/DnsManager",
+            "org.freedesktop.NetworkManager.DnsManager",
+            "Mode",
+        ],
+    )
+    .await;
+    // No answer: there is no NetworkManager.
+    Ok(mode.is_ok_and(|out| out.stdout.trim_ascii() == b"s \"dnsmasq\""))
 }
 
 /// systemd-resolved sends each query out of the link that supplied the server (IP_UNICAST_IF), which
@@ -266,7 +301,7 @@ async fn resolver_uid() -> io::Result<u32> {
         ));
     }
     let out = run_tool(
-        "/usr/bin/busctl",
+        BUSCTL,
         &[
             "--system",
             "call",
@@ -388,11 +423,7 @@ fn after_link(text: &str) -> impl Iterator<Item = &str> {
 /// Whether name lookups go through systemd-resolved: its stub is the nameserver, or nss-resolve
 /// is in the hosts line. Both describe this network namespace, unlike resolved's socket in /run.
 fn uses_resolved(resolv_conf: &str, nsswitch: &str) -> bool {
-    let stub = resolv_conf.lines().any(|line| {
-        let mut words = line.split_whitespace();
-        words.next() == Some("nameserver")
-            && matches!(words.next(), Some("127.0.0.53" | "127.0.0.54"))
-    });
+    let stub = names_servers(resolv_conf, &["127.0.0.53", "127.0.0.54"]);
     let nss = nsswitch.lines().any(|line| {
         let mut words = line.split_whitespace();
         words.next() == Some("hosts:") && words.any(|w| w == "resolve")
@@ -400,9 +431,17 @@ fn uses_resolved(resolv_conf: &str, nsswitch: &str) -> bool {
     stub || nss
 }
 
+/// Whether one of `servers` is a nameserver there.
+fn names_servers(resolv_conf: &str, servers: &[&str]) -> bool {
+    resolv_conf.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("nameserver") && words.next().is_some_and(|s| servers.contains(&s))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{after_link, uses_resolved};
+    use super::{after_link, names_servers, uses_resolved};
 
     #[tokio::test(flavor = "current_thread")]
     async fn aborting_the_worker_does_not_immediately_release_its_device() {
@@ -447,5 +486,11 @@ mod tests {
             "# hosts: resolve\n"
         ));
         assert!(!uses_resolved("", ""));
+        assert!(names_servers(
+            "search lan\nnameserver 127.0.0.1\n",
+            &["127.0.0.1"]
+        ));
+        assert!(!names_servers(stub, &["127.0.0.1"]));
+        assert!(!names_servers("#nameserver 127.0.0.1\n", &["127.0.0.1"]));
     }
 }

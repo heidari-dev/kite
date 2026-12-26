@@ -9,6 +9,10 @@
 //! - refused, or the flow is dropped for any reason: the program gets a reset;
 //! - no answer: it gets nothing, and times out by its own clock.
 //!
+//! The stack also ends every connection in order, whatever became of it. When the target's data was cut off
+//! ([`Connect::broken`]), its FIN goes out as a reset, so that the program does not take what it has for
+//! everything.
+//!
 //! The entry is made when the program's SYN comes in, since the stack may answer before anyone else has
 //! seen the flow. The stack repeats its SYN-ACK and ignores a repeated SYN, so one connect stays one
 //! flow however long it takes.
@@ -47,6 +51,8 @@ enum Answer {
     /// With the stack's SYN-ACK, once there is one.
     Waiting(Option<Vec<u8>>),
     Open,
+    /// Was open and broke off: the stack's end of it is a reset.
+    Broken,
     /// Reset or given up.
     Gone,
 }
@@ -56,8 +62,8 @@ impl Entry {
         let age = now.saturating_duration_since(self.since);
         match self.answer {
             // Its flow settles it.
-            Answer::Waiting(_) if self.owner.is_some() => false,
-            Answer::Waiting(_) | Answer::Gone => age > SHORT,
+            Answer::Waiting(_) | Answer::Broken if self.owner.is_some() => false,
+            Answer::Waiting(_) | Answer::Broken | Answer::Gone => age > SHORT,
             Answer::Open => false,
         }
     }
@@ -108,7 +114,7 @@ impl Connects {
                 Answer::Waiting(_) if old.owner.is_none() => return false,
                 // The program gave the old one up. The old SYN-ACK makes it say so to the stack.
                 Answer::Waiting(held) => state.out.extend(held.take()),
-                Answer::Open => {}
+                Answer::Open | Answer::Broken => {}
             }
         } else if state.entries.len() >= MAX {
             return false;
@@ -126,6 +132,9 @@ impl Connects {
 
     /// Takes note of a packet from the stack. False if the program must not see it (yet).
     pub fn answered(&self, packet: &[u8]) -> bool {
+        if flags(packet).is_some_and(|f| f & (FIN | SYN) == FIN) {
+            return self.ended(packet);
+        }
         let Some(syn) = Syn::of(packet).filter(|s| s.answer) else {
             return true;
         };
@@ -144,9 +153,40 @@ impl Connects {
                 *held = Some(packet.to_vec());
                 false
             }
-            Answer::Open => true,
+            Answer::Open | Answer::Broken => true,
             Answer::Gone => false,
         }
+    }
+
+    /// The stack ends a connection. False if a reset goes out in the place of its packet.
+    fn ended(&self, packet: &[u8]) -> bool {
+        let Ok(parsed) = SlicedPacket::from_ip(packet) else {
+            return true;
+        };
+        let (Some((target, program)), Some(TransportSlice::Tcp(tcp))) =
+            (ends(&parsed), &parsed.transport)
+        else {
+            return true;
+        };
+        // ipstack (1.1.1) sends its end only once the program has all data, and never puts data in that packet.
+        // Data is not to be lost if that changes.
+        if !tcp.payload().is_empty() || tcp.rst() {
+            return true;
+        }
+        let key = Key { program, target };
+        let mut state = self.state();
+        let state = &mut *state;
+        let broken = |e: &Entry| matches!(e.answer, Answer::Broken);
+        if !state.entries.get(&key).is_some_and(broken) {
+            return true;
+        }
+        state.out.extend(reset(
+            key,
+            tcp.sequence_number(),
+            tcp.acknowledgment_number(),
+        ));
+        state.wake();
+        false
     }
 
     /// The next packet for the program. The task that asks is woken when there is another.
@@ -228,6 +268,7 @@ enum Verdict {
     Connected,
     Refused,
     Silent,
+    Broken,
     Over,
 }
 
@@ -243,6 +284,11 @@ impl Connect {
     /// The target said nothing, and neither does the computer.
     pub fn unanswered(&mut self) {
         self.settle(Verdict::Silent);
+    }
+
+    /// The target's data was cut off after [`connected`](Self::connected).
+    pub fn broken(&mut self) {
+        self.settle(Verdict::Broken);
     }
 
     fn settle(&self, verdict: Verdict) {
@@ -261,8 +307,8 @@ impl Connect {
                 state.out.extend(held.take());
                 entry.answer = Answer::Open;
             }
-            (Answer::Waiting(_), Verdict::Refused | Verdict::Over) => {
-                state.out.extend(reset(self.key, entry.ack));
+            (Answer::Waiting(_), Verdict::Refused | Verdict::Broken | Verdict::Over) => {
+                state.out.extend(reset(self.key, 0, entry.ack));
                 entry.answer = Answer::Gone;
                 entry.since = Instant::now();
             }
@@ -273,7 +319,13 @@ impl Connect {
             (Answer::Open, Verdict::Over) => {
                 state.entries.remove(&self.key);
             }
-            (Answer::Open | Answer::Gone, _) => {}
+            (Answer::Open, Verdict::Broken) => entry.answer = Answer::Broken,
+            // The stack's end may still come, and come again.
+            (Answer::Broken, Verdict::Over) => {
+                entry.owner = None;
+                entry.since = Instant::now();
+            }
+            (Answer::Open | Answer::Broken | Answer::Gone, _) => {}
         }
         state.wake();
     }
@@ -297,7 +349,7 @@ struct Syn {
 
 impl Syn {
     fn of(packet: &[u8]) -> Option<Self> {
-        if !may_be_syn(packet) {
+        if flags(packet).is_none_or(|f| f & SYN == 0) {
             return None;
         }
         let parsed = SlicedPacket::from_ip(packet).ok()?;
@@ -307,17 +359,7 @@ impl Syn {
         if !tcp.syn() || tcp.rst() {
             return None;
         }
-        let (from, to) = match parsed.net.as_ref()? {
-            etherparse::NetSlice::Ipv4(ip) => (
-                IpAddr::from(ip.header().source_addr()),
-                IpAddr::from(ip.header().destination_addr()),
-            ),
-            etherparse::NetSlice::Ipv6(ip) => (
-                IpAddr::from(ip.header().source_addr()),
-                IpAddr::from(ip.header().destination_addr()),
-            ),
-            etherparse::NetSlice::Arp(_) => return None,
-        };
+        let (from, to) = ends(&parsed)?;
         let ack = if tcp.ack() {
             tcp.acknowledgment_number()
         } else {
@@ -325,8 +367,8 @@ impl Syn {
             tcp.sequence_number().wrapping_add(1)
         };
         Some(Self {
-            from: SocketAddr::new(from, tcp.source_port()),
-            to: SocketAddr::new(to, tcp.destination_port()),
+            from,
+            to,
             answer: tcp.ack(),
             fin: tcp.fin(),
             ack,
@@ -334,23 +376,49 @@ impl Syn {
     }
 }
 
+/// Where a TCP packet comes from and goes to.
+fn ends(parsed: &SlicedPacket<'_>) -> Option<(SocketAddr, SocketAddr)> {
+    let Some(TransportSlice::Tcp(tcp)) = &parsed.transport else {
+        return None;
+    };
+    let (from, to) = match parsed.net.as_ref()? {
+        etherparse::NetSlice::Ipv4(ip) => (
+            IpAddr::from(ip.header().source_addr()),
+            IpAddr::from(ip.header().destination_addr()),
+        ),
+        etherparse::NetSlice::Ipv6(ip) => (
+            IpAddr::from(ip.header().source_addr()),
+            IpAddr::from(ip.header().destination_addr()),
+        ),
+        etherparse::NetSlice::Arp(_) => return None,
+    };
+    Some((
+        SocketAddr::new(from, tcp.source_port()),
+        SocketAddr::new(to, tcp.destination_port()),
+    ))
+}
+
+const FIN: u8 = 1;
+const SYN: u8 = 2;
+
 /// A look at the flags, so that all other packets cost next to nothing. IPv6 with extension headers is
-/// left to the parser.
-fn may_be_syn(packet: &[u8]) -> bool {
+/// left to the parser: it has all of them. None for what is not TCP.
+fn flags(packet: &[u8]) -> Option<u8> {
     let tcp = match packet.first() {
         Some(first) if first >> 4 == 4 && packet.get(9) == Some(&6) => usize::from(first & 0xf) * 4,
         Some(first) if first >> 4 == 6 => match packet.get(6) {
             Some(6) => 40,
-            Some(17) => return false,
-            _ => return true,
+            Some(17) => return None,
+            _ => return Some(SYN),
         },
-        _ => return false,
+        _ => return None,
     };
-    packet.get(tcp + 13).is_some_and(|flags| flags & 2 != 0)
+    packet.get(tcp + 13).copied()
 }
 
-/// The reset that makes a connect fail at once: it acknowledges the SYN, or it would be ignored.
-fn reset(key: Key, ack: u32) -> Option<Vec<u8>> {
+/// The reset that makes a connect fail at once, or ends a connection at `seq`: it acknowledges what the
+/// program sent, or it would be ignored.
+fn reset(key: Key, seq: u32, ack: u32) -> Option<Vec<u8>> {
     let builder = match (key.target.ip(), key.program.ip()) {
         (IpAddr::V4(from), IpAddr::V4(to)) => PacketBuilder::ipv4(from.octets(), to.octets(), 64),
         (IpAddr::V6(from), IpAddr::V6(to)) => PacketBuilder::ipv6(from.octets(), to.octets(), 64),
@@ -358,7 +426,7 @@ fn reset(key: Key, ack: u32) -> Option<Vec<u8>> {
     };
     let mut packet = Vec::new();
     builder
-        .tcp(key.target.port(), key.program.port(), 0, 0)
+        .tcp(key.target.port(), key.program.port(), seq, 0)
         .rst()
         .ack(ack)
         .write(&mut packet, &[])
@@ -533,6 +601,44 @@ mod tests {
             let late = begin(&c, V4);
             drop(late);
             assert!(c.answered(&syn_ack(V4, 900)));
+        }
+    }
+
+    #[test]
+    fn a_connection_that_broke_off_ends_with_a_reset() {
+        for flow in [V4, V6] {
+            let c = Arc::new(Connects::default());
+            let fin = |data: &[u8]| {
+                let mut h = TcpHeader::new(0, 0, 777, 1000);
+                (h.fin, h.ack, h.acknowledgment_number) = (true, true, 101);
+                segment(addr(flow.1), addr(flow.0), h, data)
+            };
+            assert!(c.answered(&fin(b"")), "a connection nobody follows");
+            assert!(c.sent(&syn(flow, 100), Instant::now()));
+            let mut connect = begin(&c, flow);
+            connect.connected();
+            assert!(c.answered(&fin(b"")), "an orderly end");
+            connect.broken();
+            assert!(c.answered(&fin(b"rest")), "data is not dropped");
+            // The stack sends its end again until the program answers, which it does not.
+            for over in [false, true] {
+                if over {
+                    drop(connect);
+                    connect = begin(&c, flow);
+                }
+                assert!(!c.answered(&fin(b"")));
+                let packet = next(&c).unwrap();
+                assert_reset(&packet, flow, 100);
+                let p = SlicedPacket::from_ip(&packet).unwrap();
+                let Some(TransportSlice::Tcp(t)) = &p.transport else {
+                    panic!("not TCP")
+                };
+                assert_eq!(t.sequence_number(), 777);
+            }
+            // A new connection between these ports is not concerned.
+            assert!(c.sent(&syn(flow, 900), Instant::now()));
+            begin(&c, flow).connected();
+            assert!(c.answered(&fin(b"")));
         }
     }
 

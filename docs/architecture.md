@@ -73,7 +73,8 @@ turns each TCP connection into a SOCKS5 stream to kite's own proxy, sends DNS ov
 other UDP through the relay's gateway. The streams are in memory, with no port and no TCP of their
 own on every OS: some VPN clients close the TCP connections of all other programs when they connect,
 the loopback included, and flows over it would be cut too. When such a client closes a program's own
-connection, its flow ends at once, whatever the target does. This takes a small change to tun2proxy,
+connection, its flow ends at once, whatever the target does. The other way round, a program whose target or
+tunnel broke off gets a reset, not the end of the data. This takes a small change to tun2proxy,
 whose copy is in `vendor/tun2proxy` (see `KITE.md` there). It drops AAAA answers: many
 phones have no IPv6, and every program would try such a target first and lose time. Routing follows wg-quick:
 
@@ -259,11 +260,16 @@ whether Kite runs or not.
   link carries the default route and takes every name itself (DNS servers and `~.`, as wg-quick
   sets them), Kite takes `~.` and the default route flag off `kite0`, so names go to that VPN only.
   Kite rechecks the DNS settings even when the VPN keeps the same interface and route.
-- Before changing routes or resolver settings, Kite installs an nftables guard for the user
-  that owns systemd-resolved's bus name. The guard drops its packets on physical links for
-  IPv4 and IPv6, including DNS over TLS and custom ports. Loopback, TUN/TAP, WireGuard, XFRM
+- Before changing routes or resolver settings, Kite installs an nftables guard. With systemd-resolved it
+  is for the user that owns resolved's bus name, and drops that user's packets on physical links for
+  IPv4 and IPv6, including DNS over TLS and custom ports. Without resolved it drops what any program
+  sends to port 53 there: a routing rule does not move a socket that is bound to a link. A DNS server
+  given as a link-local IPv6 address is therefore not asked while Kite is connected. Loopback, TUN/TAP, WireGuard, XFRM
   and VTI links continue through the other firewall chains. A lookup can time out during a
   handoff. A VPN using another link type also loses DNS while Kite is active.
+- Kite does not start the tunnel when the guard cannot go up (it needs nf_tables in the kernel, and
+  without the kill switch Linux 5.12 or newer: a table that goes when Kite does), nor when names go to a dnsmasq that NetworkManager runs (`dns=dnsmasq`), which binds each query to the
+  network card. NetworkManager itself is asked for that, over D-Bus.
 - The guard needs the service's existing `CAP_NET_ADMIN`. Without the kill switch the kernel
   releases it with Kite's netlink socket. With the kill switch a crash leaves the guard and
   blackhole route in place until the next TUN session or `kite restore`.

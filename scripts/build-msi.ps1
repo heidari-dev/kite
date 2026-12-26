@@ -55,6 +55,10 @@ foreach ($f in 'adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll') {
 $work = Join-Path ([IO.Path]::GetTempPath()) ("kite-msi-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
+    $notices = Join-Path $work 'third-party.txt'
+    Push-Location $root
+    try { python scripts\third-party-licenses.py $notices --target x86_64-pc-windows-msvc kite-cli kite-desktop } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'the licence texts could not be collected' }
     $zip = Join-Path $work 'wix.zip'
     Invoke-WebRequest -Uri $wixUrl -OutFile $zip -UseBasicParsing
     $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -65,7 +69,7 @@ try {
     $obj = Join-Path $work 'obj'
     New-Item -ItemType Directory -Path $obj | Out-Null
     & "$wix\candle.exe" -nologo -arch x64 -ext "$wix\WixUtilExtension.dll" `
-        "-dProductVersion=$productVersion" "-dBin=$bin" "-dWintun=$wintun" "-dAdb=$adb" "-dRoot=$root" `
+        "-dProductVersion=$productVersion" "-dBin=$bin" "-dWintun=$wintun" "-dAdb=$adb" "-dRoot=$root" "-dNotices=$notices" `
         -out "$obj\" "$root\packaging\windows\kite.wxs"
     if ($LASTEXITCODE -ne 0) { throw "candle failed with $LASTEXITCODE" }
 
