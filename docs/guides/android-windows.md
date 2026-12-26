@@ -62,7 +62,8 @@ Windows asks for administrator permission.
 Over WiFi instead of a cable: put both devices on the same WiFi (or the phone's hotspot), choose WiFi
 under Transport in the Kite window's Settings (the gear), and pick **WiFi** on the phone, in its first
 steps or after **Add another computer** in its Settings. Until you pick it, for two minutes at a time,
-the phone refuses new computers on WiFi, and the window says so instead of offering to pair.
+the phone refuses new computers on WiFi, and the window says what to do. A computer that this phone was
+paired with before only needs Kite open on the phone.
 If the phone has a VPN on, its app usually has to allow the local network (often called
 **Allow LAN**); without that, use the cable.
 

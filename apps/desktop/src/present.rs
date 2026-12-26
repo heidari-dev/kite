@@ -446,14 +446,14 @@ pub fn pair_ready(view: &View, link: Link) -> bool {
     view.can_pair() && link.ready() && view.paired == 0
 }
 
-/// Over WiFi a phone takes a new computer only while its user has picked WiFi there; asking it before
-/// that is refused.
-pub fn phone_must_open(wifi: bool, found: Option<Discovery>) -> bool {
+/// Whether the phone, found over WiFi, does not say that it waits for a computer. Its user has to open Kite
+/// then. One that knows this computer asks for the code at once; a new one refuses, and the refusal says what
+/// to do there. It cannot be told before: the probe does not say who asks.
+pub fn ask_to_open_kite(wifi: bool, found: Option<Discovery>) -> bool {
     wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
 }
 
-pub const OPEN_ON_PHONE: &str =
-    "On the phone, pick WiFi: in Kite's first steps, or in Settings under Add another computer.";
+pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone.";
 
 /// A paired phone's name in Settings: its USB serial when the daemon knows it.
 pub fn phone_name(serial: Option<&str>) -> &str {
@@ -821,11 +821,11 @@ mod tests {
                 pair_requested,
             })
         };
-        assert!(phone_must_open(true, found(false, false)));
-        assert!(!phone_must_open(true, found(false, true)));
-        assert!(!phone_must_open(true, found(true, false)) && !phone_must_open(true, None));
+        assert!(ask_to_open_kite(true, found(false, false)));
+        assert!(!ask_to_open_kite(true, found(false, true)));
+        assert!(!ask_to_open_kite(true, found(true, false)) && !ask_to_open_kite(true, None));
         // A cable needs nothing opened.
-        assert!(!phone_must_open(false, found(false, false)));
+        assert!(!ask_to_open_kite(false, found(false, false)));
         assert!(!pair_ready(&v, wifi_link(true, false)));
         assert!(pair_ready(&v, wifi_link(true, true)));
     }
