@@ -3,7 +3,7 @@
 # architecture. Build the binaries on the oldest system you want to support: they need its glibc or newer.
 #
 # Usage: scripts/package-linux.sh VERSION OUT_DIR
-# Needs: dpkg-deb, mksquashfs (squashfs-tools), curl, and target/release/{kite,kite-desktop}.
+# Needs: dpkg-deb, mksquashfs (squashfs-tools), curl, python3, cargo, and target/release/{kite,kite-desktop}.
 set -euo pipefail
 umask 022
 
@@ -25,6 +25,7 @@ runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
+(cd "$root" && python3 scripts/third-party-licenses.py "$work/third-party.txt" --target x86_64-unknown-linux-gnu kite-cli kite-desktop)
 
 # --- .deb -------------------------------------------------------------------------------------
 d=$work/deb
@@ -39,6 +40,7 @@ install -D -m 0644 "$pkg/kite.desktop" "$d/usr/share/applications/kite.desktop"
 install -D -m 0644 "$pkg/kite-autostart.desktop" "$d/etc/xdg/autostart/kite-desktop.desktop"
 install -D -m 0644 "$root/assets/brand/app-icon.svg" "$d/usr/share/icons/hicolor/scalable/apps/kite.svg"
 install -D -m 0644 "$pkg/copyright" "$d/usr/share/doc/kite/copyright"
+install -D -m 0644 "$work/third-party.txt" "$d/usr/share/doc/kite/third-party.txt"
 for s in postinst prerm postrm; do install -D -m 0755 "$pkg/deb/$s" "$d/DEBIAN/$s"; done
 
 (cd "$d" && find . -type f ! -path './DEBIAN/*' -printf '%P\0' | LC_ALL=C sort -z | xargs -0 md5sum) >"$d/DEBIAN/md5sums"
@@ -70,6 +72,8 @@ install -m 0755 "$pkg/appimage/AppRun" "$a/AppRun"
 install -m 0644 "$pkg/kite.desktop" "$a/kite.desktop"
 install -m 0644 "$root/assets/brand/app-icon.svg" "$a/kite.svg"
 ln -s kite.svg "$a/.DirIcon"
+install -D -m 0644 "$root/LICENSE" "$a/usr/share/doc/kite/LICENSE"
+install -D -m 0644 "$work/third-party.txt" "$a/usr/share/doc/kite/third-party.txt"
 
 curl --proto '=https' --tlsv1.2 -fsSL -o "$work/runtime" "$runtime_url"
 echo "$runtime_sha256  $work/runtime" | sha256sum -c --quiet -

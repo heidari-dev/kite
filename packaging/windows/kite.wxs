@@ -94,6 +94,7 @@
 
       <Component Id="Licenses" Guid="*" Win64="yes">
         <File Id="License" Name="LICENSE.txt" Source="$(var.Root)\LICENSE" KeyPath="yes" />
+        <File Id="ThirdParty" Name="third-party.txt" Source="$(var.Notices)" />
       </Component>
 
       <Component Id="Desktop" Guid="*" Win64="yes">

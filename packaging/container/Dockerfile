@@ -17,13 +17,15 @@ RUN case "$TARGETARCH" in \
         *) echo "no Rust target for $TARGETARCH" >&2; exit 1 ;; \
     esac \
     && rustup target add "$target" \
-    && apt-get update && apt-get install -y "gcc-$gcc" \
+    && apt-get update && apt-get install -y "gcc-$gcc" python3 \
     && export "CC_$(echo "$target" | tr - _)=$(echo "$gcc" | sed s/x86-64/x86_64/)-gcc" \
     && mkdir /stub && printf '!<arch>\n' >/stub/libdl.a \
     && cargo build --locked --release -p kite-cli --target "$target" \
         --config "target.$target.linker='rust-lld'" \
         --config "target.$target.rustflags=['-L', '/stub']" \
     && install -D -m 0755 "target/$target/release/kite" /out/usr/local/bin/kite \
+    && install -D -m 0644 LICENSE /out/usr/share/doc/kite/LICENSE \
+    && python3 scripts/third-party-licenses.py /out/usr/share/doc/kite/third-party.txt --target "$target" kite-cli \
     && install -d /out/data && install -d -m 0700 /out/run/user/65532
 
 FROM scratch
