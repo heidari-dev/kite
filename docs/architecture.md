@@ -267,6 +267,9 @@ whether Kite runs or not.
   given as a link-local IPv6 address is therefore not asked while Kite is connected. Loopback, TUN/TAP, WireGuard, XFRM
   and VTI links continue through the other firewall chains. A lookup can time out during a
   handoff. A VPN using another link type also loses DNS while Kite is active.
+- OpenVPN's halves in the main table win over Kite's rules, which is how it works on top of Kite. A network
+  card with a route wider than /8 would win the same way, so Kite does not start then. While connected it looks
+  every 2 s, and `kite status` and the log say when a network card carries traffic.
 - Kite does not start the tunnel when the guard cannot go up (it needs nf_tables in the kernel, and
   without the kill switch Linux 5.12 or newer: a table that goes when Kite does), nor when names go to a dnsmasq that NetworkManager runs (`dns=dnsmasq`), which binds each query to the
   network card. NetworkManager itself is asked for that, over D-Bus.

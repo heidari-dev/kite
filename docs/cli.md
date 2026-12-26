@@ -260,7 +260,8 @@ What it changes on the system, and nothing else:
   ```
 
   The socket to the relay carries firewall mark 5300, so it never enters its own tunnel. Specific
-  routes, such as your LAN, still win over the tunnel, and so do the rules of a VPN started on top
+  routes, such as your LAN, still win over the tunnel (but Full mode does not start when a network card
+  has one for half of all addresses, and `kite status` says so when that comes up later), and so do the rules of a VPN started on top
   (see [A second VPN](architecture.md#a-second-vpn-on-the-computer)). Versions up to 0.1.0-rc.2
   used priorities 5300 to 5303; `kite restore` removes those too.
 - If this host resolves through systemd-resolved (its stub in `/etc/resolv.conf`, or `resolve` in the
