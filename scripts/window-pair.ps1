@@ -51,7 +51,10 @@ function Open-Window([string]$WifiAddress) {
     @{ mode = 'proxy'; kill_switch = $false; wifi = $true; wifi_addr = $WifiAddress; theme = 'light' } |
         ConvertTo-Json -Compress | Set-Content -Encoding ascii $settings
     $process = Start-Process (Join-Path $app 'kite-desktop.exe') -PassThru
-    $mine = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    # By its name too: the program has a helper window without a name, which can come first and stays empty.
+    $mine = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Kite'))
     foreach ($i in 1..60) {
         $script:ui = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', $mine)
         if ($script:ui) { return $process }
