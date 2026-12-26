@@ -1016,6 +1016,7 @@ mod tests {
             dns_error: None,
             block_microsoft: None,
             block_microsoft_error: None,
+            phone: None,
             listen: None,
             data: None,
         }
@@ -1567,6 +1568,7 @@ mod recovery_tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                phone: None,
                 listen: None,
                 data: None,
             }),

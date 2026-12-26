@@ -455,9 +455,9 @@ pub fn ask_to_open_kite(wifi: bool, found: Option<Discovery>) -> bool {
 
 pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone.";
 
-/// A paired phone's name in Settings: its USB serial when the daemon knows it.
-pub fn phone_name(serial: Option<&str>) -> &str {
-    serial.filter(|s| !s.trim().is_empty()).unwrap_or("Phone")
+/// A paired phone's name in Settings, or its USB serial, when the daemon knows one of them.
+pub fn phone_name(name: Option<&str>) -> &str {
+    name.filter(|s| !s.trim().is_empty()).unwrap_or("Phone")
 }
 
 pub fn uptime(seconds: u64) -> String {
@@ -471,8 +471,12 @@ pub fn uptime(seconds: u64) -> String {
     }
 }
 
-/// The phone a running link goes to: the serial for USB, else the address the daemon dialled.
+/// The phone a running link goes to: its name. For one that tells none the serial for USB, else the address
+/// the daemon dialled.
 pub fn link_name(v: &View, serial: Option<&str>) -> String {
+    if let Some(name) = v.status.as_ref().and_then(|s| s.phone.clone()) {
+        return name;
+    }
     match v.status.as_ref().and_then(|s| s.transport.as_deref()) {
         Some("usb") => serial.unwrap_or("Phone").into(),
         // The daemon says "wifi" when no address was typed.
@@ -541,6 +545,7 @@ mod tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                phone: None,
                 listen: None,
                 data: None,
             }),
@@ -955,6 +960,8 @@ mod tests {
         assert_eq!(uptime(3 * 3600 + 5 * 60 + 9), "3:05:09");
         v.status.as_mut().unwrap().transport = Some("192.168.1.7:6000".into());
         assert_eq!(link_name(&v, Some("R58M")), "192.168.1.7:6000");
+        v.status.as_mut().unwrap().phone = Some("Galaxy S22".into());
+        assert_eq!(link_name(&v, Some("R58M")), "Galaxy S22");
     }
 
     #[test]
