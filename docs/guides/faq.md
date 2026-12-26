@@ -33,8 +33,10 @@ which apps use the VPN, make sure Kite is one of them.
 Yes. Start it after Kite. Its connection to its server then goes through the phone, and websites see
 the second VPN's address.
 
-- WireGuard, OpenVPN and most VPN apps work as they are. So do programs that set the system proxy, such
-  as v2rayN without its TUN mode.
+- WireGuard and most VPN apps work as they are, and so do programs that set the system proxy, such as
+  v2rayN without its TUN mode.
+- On Linux, a VPN from the desktop's network menu other than WireGuard (OpenConnect, OpenVPN, L2TP, SSTP) is
+  bypassed. Use its own client.
 - On Windows, dial-up VPNs (IKEv2, SSTP, L2TP) need Kite's kill switch off.
 - If the computer also has WiFi or a cable with Internet of its own, a program built on sing-box in TUN
   mode (v2rayN, for one) may leave through that and around the phone. Disconnect the other network, or
@@ -161,7 +163,7 @@ screen and keeps the screen on while sharing. See the [iPhone guide](iphone.md).
 
 ## How do I remove a computer or a phone?
 
-On the phone, remove the computer under Paired computers. On the computer, `kite peers` lists the
+On the phone, remove the computer in Settings, under Computers. On the computer, `kite peers` lists the
 paired phones and `kite peers remove KEY` forgets one. Remove the pairing on both sides.
 Removing a computer in the app also ends the tunnel it has open.
 

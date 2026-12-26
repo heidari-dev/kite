@@ -1,8 +1,8 @@
 # kite command line
 
-`kite` connects this computer to a Kite relay and shares the phone's connection with it. Today the
-relay is the `relay-dev` example (see the README) and the phone app does not exist yet, so only
-`relay-dev` can be reached; `--tcp` reaches it over the network and `--usb` is ready for the phone app.
+`kite` connects this computer to the Kite app on a phone and shares the phone's connection with it.
+`--usb` reaches the phone over the cable and `--wifi` over the network. `--tcp` is for a relay at any other
+address, such as the `relay-dev` example (see the README).
 
 ```
 kite daemon [--state-dir DIR]
@@ -136,8 +136,8 @@ resolves names) so DNS goes through the phone too:
 curl --proxy socks5h://127.0.0.1:1080 https://ifconfig.me
 ```
 
-Every connection to the proxy becomes one stream to the relay. At most 224 run at once (the relay
-closes the tunnel past 256); further connections wait. A client that sends nothing for 10 s is dropped.
+Every connection to the proxy becomes one stream to the relay. At most 992 run at once, or 224 with an
+older app on the phone; further connections wait. A client that sends nothing for 10 s is dropped.
 
 Stop kite with Ctrl+C or SIGTERM. It closes local connections, closes the tunnel and exits with 0.
 If the relay closes the tunnel or it fails, kite prints the error and exits with 1.
@@ -400,10 +400,10 @@ app, or as last time if it never was. Until there has been
 a connection, it does nothing. It is off until you turn it on, and the daemon keeps the choice across
 restarts. Without an argument the command shows the setting. The desktop app has the same switch.
 
-The daemon looks every 5 seconds, and only while the setting is on and no tunnel is up or
+The daemon looks every 2 seconds, and only while the setting is on and no tunnel is up or
 reconnecting. If the remembered phone is plugged in (or, when it is not, exactly one phone is), it
 tries to connect. If that fails, for example because the phone app is not sharing yet, it tries
-again, a little less often after each failure (every 5 s at first, at most every 20 s), so you can
+again, a little less often after each failure (a few seconds at first, at most 20), so you can
 start sharing on the phone after plugging in. If the phone has not answered after six tries, about a
 minute and a half, Kite stops trying until the phone is unplugged and plugged in again, as after
 Disconnect. With several phones and none of them the remembered one, it does nothing. Pairing is
@@ -523,7 +523,7 @@ data used: 3.2 GB of 5 GB
 state: connected
 relay: 192.168.1.50:7000
 mode: SOCKS5 proxy
-streams: 3 of 224
+streams: 3 of 992
 reconnects: 0
 uptime: 42s
 ```
