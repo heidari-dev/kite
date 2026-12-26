@@ -85,7 +85,8 @@ names the secret when one is missing or the keystore, password or alias does not
    fails, nothing was published: fix the cause, delete the tag (`git push origin :refs/tags/v0.1.0`,
    `git tag -d v0.1.0`) and tag again.
 4. Open the draft under Releases, read the notes (they list the `feat`, `fix` and `perf` commits since
-   the last tag), install the APK and a package once, and press Publish.
+   the last tag), install the APK and a package once, and press Publish. The container image of the version,
+   and `latest`, follow from there.
 
 ## The Windows installer
 
