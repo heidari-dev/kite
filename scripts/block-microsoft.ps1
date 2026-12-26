@@ -116,9 +116,15 @@ try {
     $null = $big.Handle
     Start-Sleep -Seconds 4
     if ($big.HasExited) { Fail "the download ended by itself ($($big.ExitCode))" }
-    $took = Measure-Command { Kite @('block-microsoft', 'on') | Out-Null }
-    if (-not $big.WaitForExit(5000)) { Fail 'an open connection was not cut' }
-    Write-Host "turning it on took $([int]$took.TotalMilliseconds) ms and cut an open download"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Kite @('block-microsoft', 'on') | Out-Null
+    $on = $clock.ElapsedMilliseconds
+    # curl notices late: with a limit it reads 100 KB at once and then sleeps for as long as that should have
+    # taken, which is 5 s. Windows knows at once.
+    Wait-For 'the open connection to be cut' { -not (Get-NetTCPConnection -OwningProcess $big.Id -State Established -ErrorAction SilentlyContinue) } 10
+    $cut = $clock.ElapsedMilliseconds
+    if (-not $big.WaitForExit(20000)) { Fail 'the download goes on without its connection' }
+    Write-Host "turning it on took $on ms, an open download was cut after $cut ms and curl ended after $($clock.ElapsedMilliseconds) ms"
     Check 'turned on while connected' $true
     if (-not ((Kite @('status')) -contains 'block Microsoft connections: on')) { Fail 'status does not say on' }
 
