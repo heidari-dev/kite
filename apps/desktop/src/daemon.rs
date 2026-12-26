@@ -217,6 +217,7 @@ pub(crate) mod tests {
                 allow_phone_connect: true,
                 encrypted_dns: false,
                 dns_error: None,
+                around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
                 looking: false,

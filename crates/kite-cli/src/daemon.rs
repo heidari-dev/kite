@@ -225,6 +225,14 @@ fn log_line(req: &Request) -> Option<String> {
     })
 }
 
+/// Whether a network card carries traffic that the tunnel should. Only looked at on Windows.
+fn around_tunnel() -> bool {
+    #[cfg(windows)]
+    return crate::tun::around();
+    #[cfg(not(windows))]
+    false
+}
+
 /// Requests that change something go to the system log.
 fn log(req: &Request) {
     let Some(what) = log_line(req) else { return };
@@ -588,6 +596,7 @@ impl Daemon {
                 allow_phone_connect: self.store.allow_phone_connect(),
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
+                around_tunnel: false,
                 block_microsoft: self.block_microsoft(),
                 block_microsoft_error: None,
                 listen: None,
@@ -621,6 +630,10 @@ impl Daemon {
                     allow_phone_connect: self.store.allow_phone_connect(),
                     encrypted_dns: self.store.encrypted_dns(),
                     dns_error: a.shared.dns.error(),
+                    around_tunnel: a.mode == Mode::Tun
+                        && s.state != State::Idle
+                        && !a.kill_switch
+                        && around_tunnel(),
                     block_microsoft: self.block_microsoft(),
                     block_microsoft_error: a.shared.microsoft.error(),
                     listen: (a.mode == Mode::Proxy).then_some(a.listen),

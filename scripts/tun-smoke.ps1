@@ -395,6 +395,16 @@ try {
 
     Pair 'relay'
 
+    # A network card with a route for half of all addresses would take that half from the tunnel.
+    $way = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+    New-NetRoute -DestinationPrefix 0.0.0.0/1 -InterfaceIndex $way.ifIndex -NextHop $way.NextHop -PolicyStore ActiveStore | Out-Null
+    try {
+        $said = "$(& $Kite connect --tcp $relay --tun --socket $pipe 2>&1)"
+        if ($LASTEXITCODE -eq 0 -or $said -notmatch 'large part of all IPv4') { Fail "kite started beside a card that has half of all addresses: $said" }
+    } finally { Remove-NetRoute -DestinationPrefix 0.0.0.0/1 -InterfaceIndex $way.ifIndex -Confirm:$false }
+    Wait-For 'the adapter to go' { -not (Adapter) -and (Defaults).Count -eq 0 } 30
+    $around = 'a network card carries traffic'
+
     # A clean disconnect takes everything away.
     $fresh = -not (Test-Path (Join-Path $env:ProgramData 'Kite\adapter.luid'))
     $since = Get-Date
@@ -434,6 +444,10 @@ try {
             Fail "a VPN would leave through $($uplink.InterfaceAlias) via $($uplink.NextHop), not through the tunnel"
         }
         Wait-For 'kite0 to leave DNS to the second VPN' { (Dns-Of kite0).Count -eq 0 } 15
+        # As OpenVPN takes everything: both halves, on a virtual adapter.
+        foreach ($half in '0.0.0.0/1', '128.0.0.0/1') { New-NetRoute -DestinationPrefix $half -InterfaceAlias vpn2 -PolicyStore ActiveStore | Out-Null }
+        Start-Sleep -Seconds 1
+        if ((& $Kite status --socket $pipe) -match $around) { Fail 'kite takes a second VPN for a network card' }
         Start-Sleep -Seconds 6
         Write-Rss 'second VPN up'
         Stop-Process -Id $vpn.Id -Force
@@ -448,7 +462,9 @@ try {
 
     # Without the kill switch nothing stops a connection that does not use the tunnel's routes; this
     # is what the next part must see blocked. DNS out of the network card stays blocked by the guard.
+    if ((& $Kite status --socket $pipe) -match $around) { Fail 'status says that a network card carries traffic while the tunnel does' }
     Drop-TunnelRoutes
+    Wait-For 'status to say that the network card carries the traffic' { (& $Kite status --socket $pipe) -match $around } 5
     if (-not (Reach)) { Fail 'without the kill switch, tunnel routes gone: a connection to 1.1.1.1 does not get out' }
     if (Reach-Dns) { Fail 'the DNS guard let a query to 8.8.8.8 out of the network card' }
     Kite @('disconnect')

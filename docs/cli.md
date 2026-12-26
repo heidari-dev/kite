@@ -300,8 +300,10 @@ What it changes on the system, and nothing else:
   interface metric of 3 they win over every network card, and lose to a VPN started on top that sets
   a lower one (see [A second VPN](architecture.md#a-second-vpn-on-the-computer)). The local network and
   the other adapters' own subnets keep working, and the network card's default route is not
-  touched. If a network card's default route still wins, for IPv4 or IPv6, Full mode does not
-  start.
+  touched. If a network card's default route still wins, for IPv4 or IPv6, or the card has a
+  route for half of all addresses, Full mode does not start. If that comes up later, the connection
+  stays, and `kite status` and the log say that a network card carries traffic. Routes of a second
+  VPN's virtual adapter do not count.
 - A host route for the relay's address when the system reaches it through the default route (a
   `--tcp` address on the Internet), with the next hop it had, so the connection to the phone does
   not enter its own tunnel. A phone on the same WiFi or on its hotspot needs none. USB needs none:

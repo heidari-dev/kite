@@ -54,6 +54,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -96,12 +97,19 @@ const RULE: &str = "kite";
 const STATE: &str = "tunnel.state";
 /// The state versions up to 0.1.0-rc.2 wrote; it also means their DNS rule may still be there.
 const LEGACY_STATE: &str = "tun.state";
-/// Addresses whose route tells which adapter carries the default route now (documentation ranges,
-/// never sent anywhere).
-const PROBES: [IpAddr; 2] = [
+/// Addresses whose route tells which adapter carries the traffic now, one in each half of the address
+/// space, since a route for a half wins over the default route. Nothing is sent to them. The first is the
+/// one that stands for the default route.
+const PROBES: [IpAddr; 4] = [
     IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
+    IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
     IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 1)),
 ];
+/// A route with a shorter prefix than this is no local network: private ones are /8 at most.
+const WIDE: u8 = 8;
+/// A network card carries traffic that the tunnel should, see [`around`].
+static AROUND: AtomicBool = AtomicBool::new(false);
 /// How often the adapter's DNS server follows a second VPN coming and going. Most looks only ask for
 /// the best route, which takes microseconds.
 const FOLLOW: Duration = Duration::from_millis(250);
@@ -686,28 +694,49 @@ async fn setup(
     if let Err(e) = route::tune_tunnel_interface(luid, GATEWAY) {
         eprintln!("kite: NUD tuning on {NAME} skipped: {e}");
     }
-    for probe in PROBES {
-        let best = match route::best_to(probe) {
-            Ok(best) => best,
-            // No IPv6 route at all: there is no IPv6 to leak.
-            Err(_) if probe.is_ipv6() => continue,
-            Err(e) => return Err(at("checking the tunnel's route")(e)),
-        };
-        if best.luid != luid && is_card(best.luid)? {
-            return Err(io::Error::other(format!(
-                "a network card's default route for {} has a better metric than the tunnel's, so \
+    if let Some((probe, prefix)) = card_beside(luid).map_err(at("checking the tunnel's route"))? {
+        let version = if probe.is_ipv4() { "IPv4" } else { "IPv6" };
+        return Err(io::Error::other(if prefix == 0 {
+            format!(
+                "a network card's default route for {version} has a better metric than the tunnel's, so \
                  traffic would not enter the tunnel; set that card's interface metric to automatic \
-                 or above {METRIC}",
-                if probe.is_ipv4() { "IPv4" } else { "IPv6" }
-            )));
-        }
+                 or above {METRIC}"
+            )
+        } else {
+            format!(
+                "a network card has a route for a large part of all {version} addresses, which wins over the \
+                 tunnel's, so traffic would not enter the tunnel; take that route away or use another network"
+            )
+        }));
     }
     route::set_dns(guid, &DNS.to_string()).map_err(at("setting kite0's DNS server"))
 }
 
-/// Whether the interface is a network card; one that went away is not.
-fn is_card(luid: u64) -> io::Result<bool> {
-    Ok(route::if_type(luid)?.is_some_and(|t| route::CARDS.contains(&t)))
+/// The first of [`PROBES`] that a network card carries instead of the tunnel, and its route's prefix.
+fn card_beside(tunnel: u64) -> io::Result<Option<(IpAddr, u8)>> {
+    for probe in PROBES {
+        let best = match route::best_to(probe) {
+            Ok(best) => best,
+            // No IPv6 route at all: there is no IPv6 to carry.
+            Err(_) if probe.is_ipv6() => continue,
+            Err(e) => return Err(e),
+        };
+        if best.luid != tunnel && takes_traffic(best.prefix, route::if_type(best.luid)?) {
+            return Ok(Some((probe, best.prefix)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a route of this prefix takes the tunnel's traffic to the network. On a virtual adapter it is a
+/// second VPN's, whose own way out is the tunnel, and an adapter that went away has no type.
+fn takes_traffic(prefix: u8, kind: Option<u32>) -> bool {
+    prefix < WIDE && kind.is_some_and(|t| route::CARDS.contains(&t))
+}
+
+/// Whether a network card carries traffic now that the tunnel should. The kill switch blocks it there.
+pub fn around() -> bool {
+    AROUND.load(Ordering::Relaxed)
 }
 
 /// Who carries the default route, as far as DNS is concerned.
@@ -749,14 +778,24 @@ impl Carrier {
 /// While the tunnel runs: the adapter offers no DNS server while a second VPN that has DNS servers
 /// of its own carries the default route, so that names go to that VPN's servers, not around it; a
 /// dial-up VPN's DNS passes the DNS guard while it carries the default route. A failure to look
-/// leaves the settings as they are, and is said once.
+/// leaves the settings as they are, and is said once. It also keeps [`around`] up to date.
 async fn follow_dns(Interface { luid, guid }: Interface) {
     let mut now = Carrier::Tunnel;
     // The adapter last seen to have DNS servers, and when.
     let mut served: Option<(u64, tokio::time::Instant)> = None;
     let mut said = false;
+    AROUND.store(false, Ordering::Relaxed);
     loop {
         tokio::time::sleep(FOLLOW).await;
+        if let Ok(beside) = card_beside(luid) {
+            let was = AROUND.swap(beside.is_some(), Ordering::Relaxed);
+            if let (Some((probe, _)), false) = (beside, was) {
+                eprintln!(
+                    "kite: a network card carries {} traffic instead of the tunnel",
+                    if probe.is_ipv4() { "IPv4" } else { "IPv6" }
+                );
+            }
+        }
         let next = route::best_to(PROBES[0]).and_then(|best| {
             let kind = route::if_type(best.luid)?;
             if best.luid == luid || kind.is_none_or(|t| route::CARDS.contains(&t)) {
@@ -951,6 +990,20 @@ async fn powershell(script: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn only_a_wide_route_of_a_network_card_takes_the_traffic() {
+        for card in route::CARDS {
+            assert!(takes_traffic(0, Some(card)));
+            assert!(takes_traffic(1, Some(card)));
+            assert!(!takes_traffic(8, Some(card)), "10.0.0.0/8 is a LAN");
+            assert!(!takes_traffic(24, Some(card)));
+        }
+        // OpenVPN's halves on a virtual adapter, a dial-up VPN, an adapter that is gone.
+        for other in [Some(53), Some(route::DIAL_UP), None] {
+            assert!(!takes_traffic(1, other));
+        }
+    }
 
     /// An adapter that has `left` packets and keeps what is written.
     struct Fake {
