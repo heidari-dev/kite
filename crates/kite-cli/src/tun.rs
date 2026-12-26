@@ -8,6 +8,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -31,6 +32,8 @@ const PROBE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
 /// How often kite0 checks for a second VPN and takes DNS back after the VPN goes.
 const FOLLOW: Duration = Duration::from_secs(2);
 const FOLLOW_BACK: Duration = Duration::from_millis(250);
+/// A network card carries traffic that the tunnel should, see [`around`].
+static AROUND: AtomicBool = AtomicBool::new(false);
 const RESOLVECTL: &str = "/usr/bin/resolvectl";
 const BUSCTL: &str = "/usr/bin/busctl";
 
@@ -92,6 +95,13 @@ where
                 // With the kill switch nothing is taken away first: whatever is there blocks, and stays.
                 if !kill_switch { route::restore().await?; }
                 route::setup(link, kill_switch).await?;
+                if route::card_beside(&route::handle()?, link).await?.is_some() {
+                    return Err(io::Error::other(
+                        "a network card has a route for a large part of all addresses, which wins over the \
+                         tunnel's, so traffic would not enter the tunnel; take that route away or use another \
+                         network",
+                    ));
+                }
                 if resolver.is_some() { resolved(NAME, true).await?; }
                 io::Result::Ok(())
             } => r?,
@@ -100,7 +110,8 @@ where
         stopped = false;
         serve(
             Pin::new(device.clone().lock_owned().await),
-            resolver.map(|_| link),
+            link,
+            resolver.is_some(),
             flows,
             serve_link,
             shutdown,
@@ -157,7 +168,8 @@ async fn restore_settings() -> io::Result<()> {
 
 async fn serve<F, Fut>(
     device: Pin<OwnedMutexGuard<tun::AsyncDevice>>,
-    dns_link: Option<u32>,
+    link: u32,
+    follows_dns: bool,
     flows: Connector,
     serve_link: F,
     shutdown: impl Future<Output = ()>,
@@ -180,7 +192,7 @@ where
     let connects = std::sync::Arc::<kite_link::connects::Connects>::default();
 
     let token = CancellationToken::new();
-    let (proxied, tunneled, (), ()) = tokio::join!(
+    let (proxied, tunneled, (), (), ()) = tokio::join!(
         async {
             let r = serve_link(token.clone()).await;
             token.cancel();
@@ -209,11 +221,17 @@ where
             }
         },
         async {
-            if let Some(link) = dns_link {
+            if follows_dns {
                 tokio::select! {
                     () = follow_dns(link) => {}
                     () = token.cancelled() => {}
                 }
+            }
+        },
+        async {
+            tokio::select! {
+                () = watch_routes(link) => {}
+                () = token.cancelled() => {}
             }
         },
     );
@@ -334,6 +352,28 @@ async fn run_tool(program: &str, args: &[&str]) -> io::Result<std::process::Outp
     tokio::time::timeout(Duration::from_secs(5), run)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{program} did not answer")))?
+}
+
+/// Whether a network card carries traffic now that the tunnel should. The kill switch does not stop it: it only
+/// closes the tunnel's own way.
+pub fn around() -> bool {
+    AROUND.load(Ordering::Relaxed)
+}
+
+/// Keeps [`around`] up to date while the tunnel runs.
+async fn watch_routes(link: u32) {
+    AROUND.store(false, Ordering::Relaxed);
+    let Ok(h) = route::handle() else { return };
+    loop {
+        tokio::time::sleep(FOLLOW).await;
+        // A failure to look says nothing.
+        let Ok(beside) = route::card_beside(&h, link).await else {
+            continue;
+        };
+        if !AROUND.swap(beside.is_some(), Ordering::Relaxed) && beside.is_some() {
+            eprintln!("kite: a network card carries traffic instead of the tunnel");
+        }
+    }
 }
 
 /// While the tunnel runs on a host that resolves through systemd-resolved: while another link (a

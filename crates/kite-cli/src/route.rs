@@ -24,14 +24,17 @@
 //! stays blocked until `restore` (or the next run without the kill switch) deletes it.
 
 use futures_util::TryStreamExt;
-use netlink_packet_route::route::{RouteAttribute, RouteMessage, RouteProtocol, RouteType};
+use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkInfo};
+use netlink_packet_route::route::{
+    RouteAttribute, RouteFlags, RouteMessage, RouteProtocol, RouteType,
+};
 use netlink_packet_route::rule::{
     RuleAction, RuleAttribute, RuleFlags, RuleMessage, RulePortRange,
 };
 use netlink_packet_route::{AddressFamily, IpProtocol};
 use rtnetlink::{Handle, RouteMessageBuilder};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Routing table of the tunnel, also the firewall mark of the relay transport socket.
 pub const TABLE: u32 = 5300;
@@ -46,8 +49,17 @@ const LEGACY_PREF: u32 = 5300;
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const MAIN: u32 = 254;
 const FAMILIES: [AddressFamily; 2] = [AddressFamily::Inet, AddressFamily::Inet6];
+/// Addresses whose route tells which link carries the traffic, one in each half of the IPv4 addresses and one
+/// for IPv6, whose public addresses are all in one half. Nothing is sent to them.
+const PROBES: [IpAddr; 3] = [
+    IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1)),
+    IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+];
+/// A route with a shorter prefix than this is no local network: private ones are /8 at most.
+const WIDE: u8 = 8;
 
-fn handle() -> io::Result<Handle> {
+pub fn handle() -> io::Result<Handle> {
     let (conn, handle, _) = rtnetlink::new_connection()?;
     tokio::spawn(conn);
     Ok(handle)
@@ -204,6 +216,61 @@ pub async fn device_to(dest: Ipv4Addr) -> io::Result<Option<u32>> {
     }
 }
 
+/// The first of [`PROBES`] that a network card carries instead of the `tunnel`, by a route that is too wide for
+/// a local network. The main table's rule lets such a route win, as OpenVPN needs it to, whose two halves are
+/// on a tunnel of its own.
+pub async fn card_beside(h: &Handle, tunnel: u32) -> io::Result<Option<IpAddr>> {
+    for probe in PROBES {
+        let mut msg = match probe {
+            IpAddr::V4(ip) => RouteMessageBuilder::<Ipv4Addr>::new()
+                .destination_prefix(ip, 32)
+                .build(),
+            IpAddr::V6(ip) => RouteMessageBuilder::<Ipv6Addr>::new()
+                .destination_prefix(ip, 128)
+                .build(),
+        };
+        // The route itself is wanted, with its prefix.
+        msg.header.flags = RouteFlags::FibMatch;
+        // An error is no route there, or one that blocks.
+        let Ok(Some(route)) = h.route().get(msg).execute().try_next().await else {
+            continue;
+        };
+        let link = route.attributes.iter().find_map(|a| match a {
+            RouteAttribute::Oif(index) if *index != tunnel => Some(*index),
+            _ => None,
+        });
+        if let Some(link) = link {
+            if route.header.destination_prefix_length < WIDE && is_card(h, link).await? {
+                return Ok(Some(probe));
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn is_card(h: &Handle, link: u32) -> io::Result<bool> {
+    let link = h.link().get().match_index(link).execute().try_next().await;
+    Ok(link.map_err(nl)?.is_some_and(|link| {
+        let kind = link.attributes.iter().find_map(|a| match a {
+            LinkAttribute::LinkInfo(info) => info.iter().find_map(|i| match i {
+                LinkInfo::Kind(kind) => Some(kind),
+                _ => None,
+            }),
+            _ => None,
+        });
+        counts_as_card(kind)
+    }))
+}
+
+/// Hardware has no kind. The others here lead to it; what is left are tunnels and the like.
+fn counts_as_card(kind: Option<&InfoKind>) -> bool {
+    use InfoKind::{Bond, Bridge, IpVlan, MacVlan, Team, Veth, Vlan, Wwan};
+    matches!(
+        kind,
+        None | Some(Bond | Bridge | IpVlan | MacVlan | Team | Veth | Vlan | Wwan)
+    )
+}
+
 fn rules(family: AddressFamily, pref: u32) -> [RuleMessage; 4] {
     let rule = |pref: u32, table: u32, matches: &[RuleAttribute]| {
         let mut rule = RuleMessage::default();
@@ -245,6 +312,16 @@ mod tests {
             AddressFamily::Inet6,
             &io::Error::from_raw_os_error(1)
         ));
+    }
+
+    #[test]
+    fn a_second_vpn_is_no_network_card() {
+        assert!(counts_as_card(None));
+        assert!(counts_as_card(Some(&InfoKind::Bridge)));
+        let ppp = InfoKind::Other("ppp".into());
+        for vpn in [&InfoKind::Tun, &InfoKind::Wireguard, &InfoKind::Xfrm, &ppp] {
+            assert!(!counts_as_card(Some(vpn)));
+        }
     }
 
     #[test]

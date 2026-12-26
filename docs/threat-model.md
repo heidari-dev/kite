@@ -256,6 +256,10 @@ holds for it on a rooted phone while a VPN blocks the app.
   runs. TUN mode opens no port.
 - On macOS, whether a Network Extension VPN started on top takes the primary service from Kite's (both override it) is up to configd; if Kite keeps it, the VPN's own routes still win but its DNS may not. Kite's kill switch blocks a VPN's own `utun` device, so use the VPN's kill switch instead. A VPN that adds `::/1` and `8000::/1` for IPv6 finds Kite's there and may fail. If configd does not make Kite's service primary, Kite falls back to `0.0.0.0/1` and `128.0.0.0/1`, which take traffic around a VPN that adds a single default route. After a crash of Kite its service stays in configd, so the computer has no working default route until launchd starts the daemon again (which removes it) or `kite restore`. The kill switch blocks IP protocols by list: others than TCP, UDP, ICMP and the listed tunnel protocols, and ICMPv6 other than echo and node information, are not blocked.
 - On Linux a VPN started before Kite has its routing rules after Kite's, so Kite takes its traffic: start it after Kite. sing-box finds its outbound interface in the main table and binds to the network card unless `default_interface` is `kite0`. Without systemd-resolved a VPN's DNS server in `/etc/resolv.conf` that the main table routes (OpenVPN's) is caught by Kite's DNS rule and fails.
+- On Linux the kill switch closes the tunnel's own way and nothing else. Networks that a network card has a route
+  of its own to, such as your LAN, stay reachable, and that traffic does not go through the phone. Kite does not
+  start beside a card with a route for half of all addresses, and tells of one that comes up later without
+  stopping it. Many smaller routes are not noticed. On Windows the kill switch blocks the network cards.
 - With systemd-resolved, LAN-only search domains, multicast lookups on the LAN and DNS on
   unsupported tunnel types can time out while TUN mode blocks the resolver on those links.
 - In TUN mode, DNS over TCP to a resolver on the computer's LAN enters the tunnel and fails there,

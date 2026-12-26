@@ -483,6 +483,80 @@ wait "$kite_pid" || fail "kite exited with an error on SIGTERM with encrypted DN
 kite_pid=
 rm "$encrypted"
 
+echo "== routes for half of all addresses each"
+end_kite() {
+  kill "$kite_pid"
+  wait "$kite_pid" || fail "kite exited with an error on SIGTERM"
+  kite_pid=
+}
+beside='network card carries traffic'
+# On a tunnel device they are a second VPN's. It is set up as OpenVPN does it: a host route to the server by
+# the way the server is reached now, and both halves over the VPN's own device, which only notes what it gets.
+pc python3 - "$BIN/vpn.log" <<'PY' &
+import fcntl, os, socket, struct, sys
+tun = os.open("/dev/net/tun", os.O_RDWR)
+fcntl.ioctl(tun, 0x400454CA, struct.pack("16sH22x", b"vpntest", 0x1001))  # TUNSETIFF, IFF_TUN | IFF_NO_PI
+with open(sys.argv[1], "w", buffering=1) as log:
+    while True:
+        packet = os.read(tun, 65535)
+        if packet[0] >> 4 == 4:
+            print(socket.inet_ntoa(packet[16:20]), file=log)
+PY
+vpn_pid=$!
+pids+=("$vpn_pid")
+for _ in $(seq 25); do pc ip link show vpntest > /dev/null 2>&1 && break; sleep 0.2; done
+pc ip addr add 10.77.0.2/24 dev vpntest
+pc ip link set vpntest up
+# vpn_carries WHEN: everything enters the VPN, and only its own packets to the server enter kite0.
+vpn_carries() {
+  : > "$BIN/vpn.log"
+  pc curl -sS --max-time 3 -o /dev/null https://1.1.1.1/ 2>/dev/null && fail "an answer without the VPN ($1)"
+  grep -q '^1\.1\.1\.1$' "$BIN/vpn.log" || fail "the traffic does not enter the VPN ($1)"
+  udp_echo || fail "the VPN does not reach its server through the tunnel ($1)"
+  sleep 3
+  if grep -q "$beside" "$BIN/kite.log"; then fail "a VPN was taken for a network card ($1)"; fi
+  check_leaks "$1"
+}
+start_kite
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+grep -q "via 198.18.0.2 dev kite0" <<<"$(pc ip route get "$HOST_IP")" || fail "a VPN would not reach its server through the tunnel"
+pc ip route add "$HOST_IP" via 198.18.0.2 dev kite0
+pc ip route add 0.0.0.0/1 via 10.77.0.1
+pc ip route add 128.0.0.0/1 via 10.77.0.1
+vpn_carries "a VPN on top"
+end_kite
+start_kite
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+pc ip route add "$HOST_IP" via 198.18.0.2 dev kite0
+vpn_carries "a VPN that was there first"
+end_kite
+# By its argument: what runs in the background here is a shell around it.
+pkill -f "$BIN/vpn.log"
+wait "$vpn_pid" 2>/dev/null || true
+if pc ip link show vpntest > /dev/null 2>&1; then fail "the test's VPN is still there"; fi
+
+# On a network card such a route takes traffic from the tunnel.
+pc ip route add 0.0.0.0/1 via 10.200.0.1
+for switch in "" --kill-switch; do
+  if "${as_nobody[@]}" -c "XDG_CONFIG_HOME=$CONF exec $BIN/kite connect --foreground --tcp $RELAY --tun $switch" > "$BIN/kite.log" 2>&1; then
+    fail "kite started beside a network card that has half of all addresses"
+  fi
+  grep -q "large part of all addresses" "$BIN/kite.log" || fail "kite does not say why it did not start"
+  if grep -q "lookup 5300" <<<"$(pc ip rule; pc ip -6 rule)"; then fail "rules left after a refused start"; fi
+  if grep -q kite <<<"$(pc nft list tables)"; then fail "a table left after a refused start"; fi
+done
+pc ip route del 0.0.0.0/1 via 10.200.0.1
+start_kite
+pc ip route add 0.0.0.0/1 via 10.200.0.1
+sleep 3
+grep -q "$beside" "$BIN/kite.log" || fail "kite does not tell of a network card that has half of all addresses"
+pc ip route del 0.0.0.0/1 via 10.200.0.1
+end_kite
+
 echo "== kill switch: the link drops mid-download"
 phone iptables -Z INPUT
 card_lookups
