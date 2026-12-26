@@ -199,12 +199,12 @@ impl Relay {
         self.pairing.pairing_code()
     }
 
-    /// Allows new USB code requests while the Android sharing screen is in front.
     /// What the phone is called, for the lists of paired computers. Nobody else is told.
     pub fn set_name(&self, name: String) {
         self.pairing.set_name(&name);
     }
 
+    /// Allows new USB code requests while the Android sharing screen is in front.
     pub fn set_usb_pairing_foreground(&self, foreground: bool) {
         self.pairing.set_usb_foreground(foreground);
     }

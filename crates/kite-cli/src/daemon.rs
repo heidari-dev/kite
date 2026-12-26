@@ -1061,6 +1061,10 @@ impl Daemon {
         if inner.names.get(&phone.key) == Some(&name) {
             return;
         }
+        // It may have been removed while it answered.
+        if !self.store.phones().is_ok_and(|p| p.contains(&phone.key)) {
+            return;
+        }
         inner.names.insert(phone.key, name);
         self.save_names(&inner);
     }
@@ -2105,6 +2109,8 @@ mod tests {
         }
         let key = hex(&stored[2]);
         assert!(daemon.handle(Request::RemovePeer { key }, false).await.ok);
+        assert!(daemon.store.phone_names().is_empty());
+        daemon.learn_name(phone("Galaxy A17"));
         assert!(daemon.store.phone_names().is_empty());
         // Adding a phone still needs one.
         let r = daemon
