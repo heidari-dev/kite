@@ -47,6 +47,7 @@
       <ComponentRef Id="AdbWinUsbApi" />
       <ComponentRef Id="AdbNotice" />
       <ComponentRef Id="Licenses" />
+      <ComponentRef Id="ThirdParty" />
       <ComponentRef Id="Desktop" />
       <ComponentRef Id="StartMenu" />
     </Feature>
@@ -94,7 +95,9 @@
 
       <Component Id="Licenses" Guid="*" Win64="yes">
         <File Id="License" Name="LICENSE.txt" Source="$(var.Root)\LICENSE" KeyPath="yes" />
-        <File Id="ThirdParty" Name="third-party.txt" Source="$(var.Notices)" />
+      </Component>
+      <Component Id="ThirdParty" Guid="*" Win64="yes">
+        <File Id="ThirdPartyTxt" Name="third-party.txt" Source="$(var.Notices)" KeyPath="yes" />
       </Component>
 
       <Component Id="Desktop" Guid="*" Win64="yes">
