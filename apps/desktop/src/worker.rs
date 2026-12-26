@@ -491,6 +491,8 @@ pub async fn run(
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
         show(&w.view);
+        #[cfg(windows)]
+        kite_win::prefs::restore_icon();
         let wait = if visible.load(Ordering::Relaxed) {
             POLL_OPEN
         } else {
