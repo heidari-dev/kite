@@ -142,9 +142,10 @@ pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Accepts connections on `listener` until the task is dropped or aborted, and runs `serve` for
-/// each one that gets a ticket; the others are closed at once. The sessions belong to this task,
-/// so ending it ends them: they must not outlive the network they came in on.
+/// Accepts connections on `listener` and runs `serve` for each one that gets a ticket; the others are
+/// closed at once. Ends when the task is dropped or aborted, or the system closed the listener, as Android
+/// does when the address is taken away, for a moment too: the caller has to listen again. The sessions
+/// belong to this task, so ending it ends them: they must not outlive the network they came in on.
 pub async fn accept_loop<F, Fut>(listener: TcpListener, admission: Admission, serve: F)
 where
     F: Fn(TcpStream, Ticket) -> Fut,
@@ -162,6 +163,7 @@ where
                         sessions.spawn(serve(stream, ticket));
                     }
                 }
+                Err(e) if no_longer_listens(&e) => return,
                 // Out of file descriptors, for one; do not spin.
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             },
@@ -169,10 +171,35 @@ where
     }
 }
 
+/// EINVAL, which accept gives for a socket that does not listen and for nothing that passes.
+fn no_longer_listens(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidInput
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_listener_that_the_system_closed_ends_the_loop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let handle = std::os::fd::AsFd::as_fd(&listener)
+            .try_clone_to_owned()
+            .unwrap();
+        let task = tokio::spawn(accept_loop(listener, Admission::default(), |_, _| async {}));
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        // Takes the socket out of the listening state, as Android does.
+        socket2::SockRef::from(&handle)
+            .shutdown(std::net::Shutdown::Both)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("still waiting for computers")
+            .unwrap();
+    }
 
     fn ip(n: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 168, 43, n))
