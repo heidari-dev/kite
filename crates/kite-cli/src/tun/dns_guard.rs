@@ -23,9 +23,16 @@ fn matches(rule: Rule, key: MetaKey, bytes: Vec<u8>) -> Rule {
     })
 }
 
+/// Stops name lookups on every link but the loopback and tunnels: everything the user `resolver` sends, which
+/// is systemd-resolved, or without one what any program sends to port 53. Routing rules cannot redirect a
+/// socket that is bound to a link.
+///
 /// Keep the socket open for the lifetime of the TUN. Without the kill switch the kernel
 /// removes an owned table when that socket closes, even on SIGKILL.
-pub(super) async fn install(uid: u32, kill_switch: bool) -> io::Result<Connection<Nftables>> {
+pub(super) async fn install(
+    resolver: Option<u32>,
+    kill_switch: bool,
+) -> io::Result<Connection<Nftables>> {
     let conn = Connection::<Nftables>::new().map_err(io::Error::other)?;
     let (table, flags) = if kill_switch {
         (LOCKED, 0)
@@ -39,13 +46,11 @@ pub(super) async fn install(uid: u32, kill_switch: bool) -> io::Result<Connectio
     let dns = Chain::new(table, DNS)
         .map_err(io::Error::other)?
         .family(Family::Inet);
-    let resolver = matches(
-        Rule::new(table, "out").family(Family::Inet),
-        MetaKey::SkUid,
-        uid.to_ne_bytes().into(),
-    )
-    .try_jump(DNS)
-    .map_err(io::Error::other)?;
+    let sent = || Rule::new(table, "out").family(Family::Inet);
+    let lookups = match resolver {
+        Some(uid) => vec![matches(sent(), MetaKey::SkUid, uid.to_ne_bytes().into())],
+        None => vec![sent().match_udp_dport(53), sent().match_tcp_dport(53)],
+    };
     let rule = || Rule::new(table, DNS).family(Family::Inet);
     let mut batch = stale_removal(&conn)
         .await
@@ -53,16 +58,18 @@ pub(super) async fn install(uid: u32, kill_switch: bool) -> io::Result<Connectio
         .unwrap_or_else(|| conn.transaction())
         .add_table_with_comment(table, Family::Inet, flags, Some(OWNER))
         .add_chain(output)
-        .add_chain(dns)
-        .add_rule(resolver)
-        .add_rule(
-            matches(
-                rule(),
-                MetaKey::OifType,
-                ARPHRD_LOOPBACK.to_ne_bytes().into(),
-            )
-            .then(Verdict::Return),
-        );
+        .add_chain(dns);
+    for rule in lookups {
+        batch = batch.add_rule(rule.try_jump(DNS).map_err(io::Error::other)?);
+    }
+    batch = batch.add_rule(
+        matches(
+            rule(),
+            MetaKey::OifType,
+            ARPHRD_LOOPBACK.to_ne_bytes().into(),
+        )
+        .then(Verdict::Return),
+    );
     // A physical link can also advertise ~. or win a route lookup. Only trust tunnel
     // kinds supplied by the kernel. Return continues evaluation by other firewalls.
     for kind in [c"tun", c"wireguard", c"xfrm", c"vti", c"vti6"] {
