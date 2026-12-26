@@ -297,6 +297,20 @@ impl Store {
         }
     }
 
+    /// The kill switch the user chose, once they did. A file that cannot be trusted or read counts as on, the
+    /// stricter way.
+    pub fn kill_switch(&self) -> Option<bool> {
+        match open_private(&self.dir.join("kill-switch")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            _ => Some(self.short_file("kill-switch").as_deref() != Some("off\n")),
+        }
+    }
+
+    pub fn set_kill_switch(&self, on: bool) -> io::Result<()> {
+        let text: &[u8] = if on { b"on\n" } else { b"off\n" };
+        write_private(&self.dir.join("kill-switch"), text)
+    }
+
     pub fn last_connection(&self) -> Option<kite_ipc::Request> {
         let file = match open_private(&self.dir.join("last-connection")) {
             Ok(file) => file,
@@ -494,6 +508,20 @@ mod tests {
         assert_eq!(store.remove_phone("ABAB").unwrap(), a);
         assert_eq!(store.phones().unwrap(), vec![b]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_kill_switch_is_unknown_until_it_is_chosen() {
+        let (store, root) = temp_store();
+        assert_eq!(store.kill_switch(), None);
+        for on in [true, false] {
+            store.set_kill_switch(on).unwrap();
+            assert_eq!(store.kill_switch(), Some(on));
+        }
+        // What cannot be read is the stricter one.
+        write_private(&store.dir.join("kill-switch"), b"of").unwrap();
+        assert_eq!(store.kill_switch(), Some(true));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

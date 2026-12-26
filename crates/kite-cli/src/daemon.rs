@@ -222,6 +222,7 @@ fn log(req: &Request) {
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
         Request::SetBlockMicrosoft { on } => format!("block_microsoft {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
+        Request::SetKillSwitch { on } => format!("kill_switch {on}"),
         Request::ResetData {} => "reset_data".into(),
         Request::SetDataLimit { bytes } => format!("data_limit {bytes:?}"),
         Request::SetSpeedLimit { mbps } => format!("speed_limit {mbps:?}"),
@@ -503,6 +504,13 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            Request::SetKillSwitch { on } => {
+                let _inner = self.inner();
+                match self.store.set_kill_switch(on) {
+                    Ok(()) => Response::ok(),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
             Request::ResetData {} => {
                 self.data.reset();
                 match self.store.save_data_used(0, self.data.since()) {
@@ -599,6 +607,7 @@ impl Daemon {
                 pairing,
                 auto_connect: inner.auto.on,
                 allow_phone_connect: self.store.allow_phone_connect(),
+                kill_switch_setting: self.store.kill_switch(),
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
                 block_microsoft: self.block_microsoft(),
@@ -623,7 +632,8 @@ impl Daemon {
                     mode: Some(a.mode),
                     kill_switch: match s.state {
                         State::Idle => a.shared.blocks(),
-                        _ => a.kill_switch,
+                        // A connection in proxy mode leaves an earlier block as it is.
+                        _ => a.kill_switch || inner.standing,
                     },
                     error,
                     phone: a.shared.phone().and_then(|k| inner.names.get(&k).cloned()),
@@ -632,6 +642,7 @@ impl Daemon {
                     pairing,
                     auto_connect: inner.auto.on,
                     allow_phone_connect: self.store.allow_phone_connect(),
+                    kill_switch_setting: self.store.kill_switch(),
                     encrypted_dns: self.store.encrypted_dns(),
                     dns_error: a.shared.dns.error(),
                     block_microsoft: self.block_microsoft(),
@@ -696,21 +707,26 @@ impl Daemon {
         self.start_connection(transport, mode, kill_switch, listen, false, kill_switch)
     }
 
-    /// Starts a connection that nobody at this computer asked for right now. While a lost tunnel's block
-    /// is up it takes the kill switch on, because only the user lifts that; what is remembered for the
-    /// next time stays as it was.
+    /// The kill switch of a connection that nobody at this computer asks for right now: as the user set it, or
+    /// as `last` time if they never did.
+    fn chosen_kill_switch(&self, mode: Mode, last: bool) -> bool {
+        mode == Mode::Tun && self.store.kill_switch().unwrap_or(last)
+    }
+
+    /// Starts such a connection. While a lost tunnel's block is up it takes the kill switch on, because only
+    /// the user lifts that; what is remembered for the next time stays as it was.
     async fn start_unasked(&self, request: Request, from_phone: bool) -> Response {
         let Request::Connect {
             transport,
             mode,
-            kill_switch: last,
+            kill_switch,
             listen,
         } = request
         else {
             return Response::err("not a connection");
         };
-        let armed = last || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
-        self.start_connection(transport, mode, armed, listen, from_phone, last)
+        let armed = kill_switch || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
+        self.start_connection(transport, mode, armed, listen, from_phone, kill_switch)
     }
 
     fn start_connection(
@@ -739,6 +755,9 @@ impl Daemon {
             if let Some(thread) = old.thread.take() {
                 let _ = thread.join();
             }
+            // The block outlives the session that put it up.
+            let blocks = old.shared.blocks();
+            inner.standing |= blocks;
         }
         let remember = Request::Connect {
             transport: transport.clone(),
@@ -771,16 +790,19 @@ impl Daemon {
                         let ended =
                             session(params, store, theirs.clone(), stopped, probe_slot, remember)
                                 .await;
-                        match ended {
-                            Err(e)
-                                if e.to_string().contains("stays blocked")
-                                    || crate::tun::blocked().await.unwrap_or(false) =>
-                            {
-                                theirs.set_blocks();
-                                Err(still_blocked(e))
-                            }
-                            ended => ended,
+                        let said = |e: &io::Error| e.to_string().contains("stays blocked");
+                        if !ended.as_ref().is_err_and(said)
+                            && !crate::tun::blocked().await.unwrap_or(false)
+                        {
+                            return ended;
                         }
+                        // Also after a connection in proxy mode that ended well: the block is of an
+                        // earlier one.
+                        theirs.set_blocks();
+                        Err(match ended {
+                            Ok(()) => io::Error::other(STILL_BLOCKED),
+                            Err(e) => still_blocked(e),
+                        })
                     },
                     tun,
                 );
@@ -795,7 +817,7 @@ impl Daemon {
             });
         match thread {
             Ok(thread) => {
-                inner.standing = false;
+                inner.standing &= !tun;
                 inner.session = Some(Active {
                     shared,
                     request,
@@ -918,7 +940,7 @@ impl Daemon {
                 serial: Some(serial),
             },
             mode: last.mode,
-            kill_switch: last.kill_switch,
+            kill_switch: self.chosen_kill_switch(last.mode, last.kill_switch),
             listen: None,
         };
         if req.check().is_err() {
@@ -972,7 +994,17 @@ impl Daemon {
         }
         // Disconnect may have come meanwhile.
         let request = self.inner().look.as_ref().map(|l| l.request.clone());
-        let Some(request) = request else { return };
+        let Some(mut request) = request else { return };
+        if let Request::Connect {
+            mode, kill_switch, ..
+        } = &mut request
+        {
+            *kill_switch = self.chosen_kill_switch(*mode, *kill_switch);
+        }
+        // With the kill switch the phone's address has to be known, not a name.
+        if request.check().is_err() {
+            return;
+        }
         self.start_unasked(request, false).await;
         if self.inner().look.is_none() {
             self.disconnect().await;
@@ -1077,6 +1109,7 @@ impl Daemon {
             }) => (mode, kill_switch, listen),
             _ => (Mode::Tun, false, None),
         };
+        let kill_switch = self.chosen_kill_switch(mode, kill_switch);
         let last = Last {
             mode,
             kill_switch,
@@ -1453,10 +1486,13 @@ async fn session(
         eprintln!("kite: cannot remember connection settings: {e}");
     }
     // The next plug-in repeats this connection.
-    if let Transport::Usb(serial) = &p.transport {
+    if let (Transport::Usb(serial), Request::Connect { kill_switch, .. }) =
+        (&p.transport, &remember)
+    {
         let last = Last {
             mode: if p.tun { Mode::Tun } else { Mode::Proxy },
-            kill_switch: p.kill_switch,
+            // Not `p`'s: a block that was up turned that on.
+            kill_switch: *kill_switch,
             serial: serial.clone(),
         };
         if let Err(e) = store.save_last_usb(&last) {
@@ -1571,6 +1607,26 @@ mod tests {
             listen: Some("127.0.0.1:1081".parse().unwrap()),
         };
         assert_eq!(daemon.phone_connect_target(&plugged), Some(usb.clone()));
+        // The kill switch is what the user chose since, and until then as last time.
+        for last in [false, true] {
+            let tun = |kill_switch| Request::Connect {
+                transport: kite_ipc::Transport::Usb {
+                    serial: Some("PHONE".into()),
+                },
+                mode: Mode::Tun,
+                kill_switch,
+                listen: None,
+            };
+            daemon.store.save_connection(&tun(last)).unwrap();
+            assert_eq!(daemon.phone_connect_target(&plugged), Some(tun(last)));
+            let set = Request::SetKillSwitch { on: !last };
+            assert!(daemon.handle(set, false).await.ok);
+            assert_eq!(daemon.phone_connect_target(&plugged), Some(tun(!last)));
+            let status = daemon.status().status.unwrap();
+            assert_eq!(status.kill_switch_setting, Some(!last));
+            std::fs::remove_file(running.dir.join("state").join("kill-switch")).unwrap();
+        }
+        daemon.store.save_connection(&wifi).unwrap();
 
         // A Disconnect with nothing to end leaves the phone's next tap alone.
         // Lifting a leftover firewall block may fail here without admin rights; that is not tested.

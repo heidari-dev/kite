@@ -124,6 +124,11 @@ pub enum Request {
     SetAllowPhoneConnect {
         on: bool,
     },
+    /// The kill switch of connections that nobody at this computer asks for at that moment: from the phone,
+    /// when it is plugged in, and after a lost WiFi link. `Connect` says its own.
+    SetKillSwitch {
+        on: bool,
+    },
     /// Turns encrypted DNS on or off, for the running tunnel too. `Tun` only: in proxy mode the phone
     /// looks names up.
     SetEncryptedDns {
@@ -331,6 +336,9 @@ pub struct Status {
     /// A paired phone plugged in by USB may ask the daemon to connect.
     #[serde(default)]
     pub allow_phone_connect: bool,
+    /// What `SetKillSwitch` said last; None before the first. Then such a connection takes the last one's.
+    #[serde(default)]
+    pub kill_switch_setting: Option<bool>,
     /// Names asked through the tunnel go out encrypted.
     #[serde(default)]
     pub encrypted_dns: bool,
@@ -681,6 +689,7 @@ mod tests {
                 pairing: false,
                 auto_connect: true,
                 allow_phone_connect: true,
+                kill_switch_setting: None,
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
                 block_microsoft: Some(true),

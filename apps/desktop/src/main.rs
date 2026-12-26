@@ -392,7 +392,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // The worker thread talks to the daemon; the UI thread only draws what it publishes.
     let (ui_weak, tray_weak) = (ui.as_weak(), tray.as_weak());
     let (discovery_ui, discovery_tray) = (ui.as_weak(), tray.as_weak());
-    let seen = visible.clone();
+    let (seen, told) = (visible.clone(), cmds.clone());
     std::thread::Builder::new()
         .name("kite-worker".into())
         .spawn(move || {
@@ -402,6 +402,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 .expect("the tokio runtime starts");
             let publish = move |view: View| {
                 let (ui, tray) = (ui_weak.clone(), tray_weak.clone());
+                let told = told.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let pair_answered = with_state(|s| {
                         let answered =
@@ -425,6 +426,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             notify::show(&text);
                         }
                         s.view = view;
+                        follow_kill_switch(s, &told);
                         show_kite(s, previous, stopping);
                         answered
                     });
@@ -774,13 +776,12 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
-    let r = redraw.clone();
+    let (c, r) = (cmds.clone(), redraw.clone());
     ui.on_set_kill_switch(move |on| {
         with_state(|s| {
             // A running tunnel keeps the kill switch it started with.
             if s.view.state().is_none_or(|st| st == Tunnel::Idle) {
-                s.settings.kill_switch = on;
-                remember(s);
+                set_kill_switch(s, &c, on);
             }
         });
         r();
@@ -1024,6 +1025,36 @@ fn probe_result(s: &State) -> Option<&ProbeResult> {
 
 fn phone_view(s: &State) -> View {
     present::for_phone(&s.view, discovery(s))
+}
+
+/// For the connections of this window, and in the service for those that start without it.
+fn set_kill_switch(s: &mut State, cmds: &UnboundedSender<Cmd>, on: bool) {
+    s.settings.kill_switch = on;
+    remember(s);
+    if cmds.send(Cmd::SetKillSwitch { on }).is_ok() {
+        s.settings_sent = s.settings_sent.wrapping_add(1);
+    }
+}
+
+/// The service keeps the kill switch, so another window or an earlier one may have changed it. One that was
+/// never told gets what this window has had until now.
+fn follow_kill_switch(s: &mut State, cmds: &UnboundedSender<Cmd>) {
+    let Some(status) = s.view.status.as_ref() else {
+        return;
+    };
+    if s.view.setting_answers != s.settings_sent {
+        return;
+    }
+    match status.kill_switch_setting {
+        None if s.view.setting_refused.is_none() => {
+            set_kill_switch(s, cmds, s.settings.kill_switch)
+        }
+        Some(on) if on != s.settings.kill_switch => {
+            s.settings.kill_switch = on;
+            remember(s);
+        }
+        _ => {}
+    }
 }
 
 fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {

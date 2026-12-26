@@ -53,8 +53,8 @@ Windows consent. With Android, enter the code shown in the main Kite window on t
 `%APPDATA%\kite\desktop.json`.
 
 While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is
-plugged in by USB with USB debugging allowed. It uses the mode and kill switch of the last
-successful connection (Full mode with the kill switch off if there was none), always over USB.
+plugged in by USB with USB debugging allowed. It uses the mode of the last successful connection
+(Full mode if there was none) and the kill switch as it is in Settings, always over USB.
 Nothing is sent over WiFi for this, and nothing is dialled unless such a phone is plugged in. A
 tap on the phone also works after you clicked Disconnect on the computer. Turn off
 **Let the phone start the connection** in Settings to start connections only from the computer; the
