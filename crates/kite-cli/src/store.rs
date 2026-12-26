@@ -4,6 +4,7 @@
 
 use crate::auto::Last;
 use kite_relay::noise::{StaticKey, KEY_LEN};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
@@ -109,6 +110,28 @@ impl Store {
             phones.push(key);
         }
         self.save(&phones)
+    }
+
+    /// What the paired phones call themselves. Only for showing; a file that cannot be read holds none.
+    pub fn phone_names(&self) -> HashMap<[u8; KEY_LEN], String> {
+        let mut text = String::new();
+        let read = open_private(&self.dir.join("phone-names"))
+            .and_then(|f| f.take(MAX_PHONES_FILE).read_to_string(&mut text));
+        if read.is_err() {
+            return HashMap::new();
+        }
+        text.lines()
+            .filter_map(|l| {
+                let (key, name) = l.split_once(' ')?;
+                Some((decode(key)?, kite_relay::pair::clean_name(name)?))
+            })
+            .collect()
+    }
+
+    pub fn save_phone_names(&self, names: &HashMap<[u8; KEY_LEN], String>) -> io::Result<()> {
+        let line = |(key, name): (&[u8; KEY_LEN], &String)| format!("{} {name}\n", hex(&key[..]));
+        let text: String = names.iter().map(line).collect();
+        write_private(&self.dir.join("phone-names"), text.as_bytes())
     }
 
     /// Removes the one phone whose hex key starts with `prefix`.

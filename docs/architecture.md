@@ -88,7 +88,8 @@ pref 32763  not fwmark 5300 -> table 5300         everything else except the rel
 The rules come last, right before the main table's (32766), so a VPN started on top puts its own
 before them (see [A second VPN](#a-second-vpn-on-the-computer)). Table 5300 holds only default
 routes through `kite0`, the IPv4 one through 198.18.0.2, and the socket to the relay carries
-firewall mark 5300 so it never enters the tunnel it carries. `/etc/resolv.conf` is left alone. With
+firewall mark 5300 so it never enters the tunnel it carries. Rules and routes are marked `proto kernel`,
+which systemd-networkd leaves alone when it starts again. `/etc/resolv.conf` is left alone. With
 systemd-resolved, which sends each query out of the link its server belongs to, `kite0` gets its own
 DNS server and the `~.` routing domain.
 
@@ -110,6 +111,16 @@ resolved (`set-dns-servers`, `set-domains`, `set-default-route`) and nothing els
 the same to the older polkit of Ubuntu 22.04. polkit cannot
 name the link, so the rule covers any link, and the daemon only touches its own. Without it TUN mode
 stops with an error instead of running with DNS that could leak.
+
+### Lookups without encryption
+
+Programs that name no server of their own ask `kite0`'s, 1.1.1.1. `kite-link::dot` answers those over one
+connection that all programs share, and tries 8.8.8.8, the phone itself and 9.9.9.9 in this order when a
+server does not answer: some networks let nothing through to public resolvers. What answered is kept
+for as long as the tunnel is up. The phone answers on `192.0.2.1:53`, a reserved address like the UDP
+gateway's, with what its own resolver says (`kite-relay::names`). It knows addresses only, and says that
+there is none of any other kind. Phones from before it fail to reach the address, and the next server is
+asked. A lookup that a program sends to another server goes there, and so does what is not DNS.
 
 ### Encrypted DNS
 
@@ -390,7 +401,7 @@ costs no connection and frees the GUI's memory.
   start, and the same two-minute lifetime as on the phone. On Windows a headless helper, started
   through UAC, sends these for the window, which passes it the Done click over a private pipe.
 - While idle the daemon follows a Connect tapped on a paired Android phone, if
-  `set_allow_phone_connect` is on (the default). Every 5 s, only while a phone is paired and no
+  `set_allow_phone_connect` is on (the default). Every 2 s, only while a phone is paired and no
   tunnel is up, it lists the USB devices; only when adb lists a phone as ready does it dial it and
   ask, with its own key, whether that phone wants to connect. Never over WiFi or mDNS. A
   `disconnect` before the tunnel is up also ends the request that started it; a new tap on the phone

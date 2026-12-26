@@ -85,7 +85,8 @@ names the secret when one is missing or the keystore, password or alias does not
    fails, nothing was published: fix the cause, delete the tag (`git push origin :refs/tags/v0.1.0`,
    `git tag -d v0.1.0`) and tag again.
 4. Open the draft under Releases, read the notes (they list the `feat`, `fix` and `perf` commits since
-   the last tag), install the APK and a package once, and press Publish.
+   the last tag), install the APK and a package once, and press Publish. The container image of the version,
+   and `latest`, follow from there.
 
 ## The Windows installer
 
@@ -127,6 +128,7 @@ script (`scripts/test-pkg-macos.sh`).
 | `Kite-VERSION-x86_64.AppImage` | Desktop app and command, without the daemon |
 | `kite-VERSION-x86_64-linux.tar.gz` | The `kite` command alone, for any x86-64 Linux with a glibc as new as Ubuntu 22.04's |
 | `Kite-VERSION.pkg` | macOS 12 or newer, Apple silicon and Intel: command, desktop app, daemon, menu bar icon (unsigned, see [macos.md](macos.md)) |
+| `kite-VERSION-x86_64.msi` | Windows 10 and 11: command, service, desktop app (not signed yet, see [windows.md](windows.md)) |
 | `kite-VERSION.apk` | The phone app, signed with the release key |
 | `kite-cli.cdx.json`, `kite-desktop.cdx.json`, `kite-ffi.cdx.json` | CycloneDX SBOMs of the Rust programs |
 | `SHA256SUMS` | SHA-256 of every file above |

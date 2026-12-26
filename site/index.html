@@ -80,10 +80,10 @@
     <h2>What sets Kite apart</h2>
     <ul class="cards three">
       <li class="card"><h3>It follows the VPN</h3><p>Normal tethering is routed by the phone's system, and on most phones it skips the VPN. Kite opens a real connection on the phone for each one the computer makes, and looks up names there too.</p></li>
-      <li class="card"><h3>Needs no root or jailbreak</h3><p>On Android it is an app, plus USB debugging if you want the cable. On iPhone you sign the app with your own Apple ID.</p></li>
+      <li class="card"><h3>Needs no root</h3><p>On Android it is an app, plus USB debugging if you want the cable.</p></li>
       <li class="card"><h3>USB without an adb server</h3><p>Kite speaks ADB over USB itself, so no adb server has to run and the Windows installer does not ask for Android's platform-tools.</p></li>
-      <li class="card"><h3>iPhone over USB too</h3><p>An iPhone shares over the cable through usbmuxd, or over WiFi and its Personal Hotspot.</p></li>
-      <li class="card"><h3>A kill switch, if you want it</h3><p>Turn it on and nothing leaves the computer while the phone is disconnected. It works on Linux, Windows and macOS, and stays off until you choose.</p></li>
+      <li class="card"><h3>iPhone and macOS come later</h3><p>Both are built and tested only on GitHub's machines so far. They are not part of 0.1.0.</p></li>
+      <li class="card"><h3>A kill switch, if you want it</h3><p>Turn it on and nothing leaves the computer while the phone is disconnected. It works on Linux and Windows, and stays off until you choose.</p></li>
       <li class="card"><h3>Encrypted and paired</h3><p>The link uses Noise. Each side trusts only the one it paired with, using a 6-digit code you type once.</p></li>
       <li class="card"><h3>Nothing is sent to us</h3><p>Kite has no account, analytics or update check, and no server of ours sits in the path.</p></li>
       <li class="card"><h3>Native, no WebView</h3><p>Kotlin on Android, SwiftUI on iPhone, and Slint with its software renderer on the desktop. No WebView and no Electron.</p></li>
@@ -98,7 +98,7 @@
       <h2>Three steps the first time, one after that</h2>
       <ol class="steps">
         <li><h3>Install</h3><p>Put the Kite app on the phone and Kite on the computer.</p></li>
-        <li><h3>Pair once</h3><p>The phone shows a 6-digit code. You type it on the computer.</p></li>
+        <li><h3>Pair once</h3><p>The computer shows a 6-digit code. You type it on the phone.</p></li>
         <li><h3>Connect</h3><p>Press Connect. The computer's traffic and DNS go through the phone.</p></li>
       </ol>
       <p class="after">To check it, open <code>https://ifconfig.me</code> before and after. It shows the address the phone's VPN or mobile network gives it. <a class="link" href="https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md">Step by step in the guides</a></p>

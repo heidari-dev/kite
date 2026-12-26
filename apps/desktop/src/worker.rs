@@ -491,6 +491,8 @@ pub async fn run(
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
         show(&w.view);
+        #[cfg(windows)]
+        kite_win::prefs::restore_icon();
         let wait = if visible.load(Ordering::Relaxed) {
             POLL_OPEN
         } else {
@@ -921,7 +923,7 @@ impl Worker {
         match call(&self.socket, &Request::Devices {}, POLL_WAIT).await {
             Ok(r) => {
                 let mut devices = r.devices.unwrap_or_default();
-                // Windows sees a phone a moment before adb lists it; only one that stays so has no driver.
+                // Windows sees a phone a moment before its driver is there; only one that stays so has none.
                 if !devices.iter().any(|d| d.state == "no-driver") {
                     self.no_driver_at = None;
                 } else if self.no_driver_at.get_or_insert_with(Instant::now).elapsed() < SLOW {
@@ -1016,6 +1018,7 @@ mod tests {
             dns_error: None,
             block_microsoft: None,
             block_microsoft_error: None,
+            phone: None,
             listen: None,
             data: None,
         }
@@ -1567,6 +1570,7 @@ mod recovery_tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                phone: None,
                 listen: None,
                 data: None,
             }),

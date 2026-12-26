@@ -198,6 +198,8 @@ done
 grep -q "not from all fwmark" <<<"$(pc ip rule)" || fail "kite restore removed live rules"
 echo "kite idle RSS: $(rss "$kite_pid")"
 # The rules come right before the main table's, and the default route has a gateway on kite0's /30.
+# A network service that starts again leaves what is marked as the kernel's.
+[ "$(pc ip -d rule | grep -c 'lookup 5300.*proto kernel')" = 3 ] || { pc ip -d rule >&2; fail "kite's rules are not marked as the kernel's"; }
 grep -q "^32763:.*not from all fwmark 0x14b4 lookup 5300" <<<"$(pc ip rule)" || { pc ip rule >&2; fail "kite's rules are not at 32760 to 32763"; }
 grep -q "^default via 198.18.0.2 dev kite0" <<<"$(pc ip route show table 5300)" || { pc ip route show table 5300 >&2; fail "no default route through 198.18.0.2"; }
 
@@ -372,6 +374,22 @@ pc ip rule add pref 5303 not fwmark 5300 lookup 5300
 if grep -q "lookup 5300" <<<"$(pc ip rule)"; then fail "rules left after kite restore"; fi
 if grep -q "^530[0-3]:" <<<"$(pc ip rule)"; then fail "rules of an earlier version left after kite restore"; fi
 foreign_rule || fail "kite restore removed another program's rule"
+
+echo "== the first resolver is closed"
+start_kite
+# The packets of the direct checks above are not leaks.
+pc iptables -Z OUTPUT
+pc ip6tables -Z OUTPUT
+phone iptables -Z
+phone iptables -t raw -A PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+for _ in 1 2 3; do
+  pc dig +short +time=10 +tries=1 example.com A | grep -q . || fail "no other resolver was asked"
+done
+check_leaks "the first resolver is closed"
+phone iptables -t raw -D PREROUTING -s 1.1.1.1 -p tcp --sport 53 -j DROP
+kill -TERM "$kite_pid"
+wait "$kite_pid" || fail "kite exited with an error on SIGTERM without the first resolver"
+kite_pid=
 
 echo "== encrypted DNS"
 encrypted=$CONF/kite/encrypted-dns

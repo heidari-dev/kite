@@ -59,7 +59,8 @@ pub fn gateways() -> Vec<Ipv4Addr> {
 
 #[cfg(target_os = "linux")]
 fn default_gateways() -> Vec<Ipv4Addr> {
-    parse_routes(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
+    // Not `/proc/net`: the service does not see that (`ProcSubset=pid` in its unit).
+    parse_routes(&std::fs::read_to_string("/proc/self/net/route").unwrap_or_default())
 }
 
 /// The gateways of the default routes in `/proc/net/route`: the second, third and eighth columns
