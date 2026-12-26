@@ -1482,6 +1482,7 @@ mod tests {
     fn only_what_changes_something_is_a_line_of_the_log() {
         let wifi = kite_ipc::Transport::Wifi {
             addr: Some("192.168.1.7".into()),
+            phone: None,
         };
         let probe = Request::Probe {
             transport: wifi.clone(),
