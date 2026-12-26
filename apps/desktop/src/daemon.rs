@@ -219,6 +219,8 @@ pub(crate) mod tests {
                 dns_error: None,
                 block_microsoft: None,
                 block_microsoft_error: None,
+                looking: false,
+                looks: 0,
                 phone: None,
                 listen: None,
                 data: None,

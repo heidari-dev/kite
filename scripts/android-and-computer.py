@@ -256,9 +256,10 @@ def killed(connect):
     if not is_state("connected")():
         # Android took longer than the computer waits for a lost link.
         until("the link is back or given up", lambda: status()["state"] in ("connected", "idle"), 15)
-        if is_state("idle")():
+        # Over WiFi the computer looks for the phone by itself then.
+        if is_state("idle")() and not status()["looking"]:
             connect()
-    until("connected after the app came back", is_state("connected"), 15)
+    until("connected after the app came back", is_state("connected"), 45)
     until("the phone says Connected", lambda: shows("Connected"), 10)
 
 
