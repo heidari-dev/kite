@@ -1053,6 +1053,10 @@ export component AppWindow inherits Window {
     property <string> limit-error;
     /// "Change limit" opened Settings, for its field.
     property <bool> to-limit;
+    /// A list has the focus and would take the wheel for a new choice. It loses the focus instead when
+    /// `wheel-turned` changes, and the page scrolls.
+    in-out property <bool> wheel-changes;
+    in-out property <int> wheel-turned;
     property <bool> pairing: root.pair-elevating || root.pair-pending || root.pair-step != 0;
     property <bool> pair-card: root.pairing || root.pair-command != "";
     property <bool> can-act: root.blocker == "" && (root.pairing
@@ -1068,7 +1072,7 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
-    changed settings-page => { self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; }
+    changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; }
     changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
@@ -1494,6 +1498,10 @@ export component AppWindow inherits Window {
                         current-index: root.phone-index;
                         enabled: !root.locked;
                         selected => { root.select-phone(self.current-index); }
+                        property <bool> focused: self.has-focus;
+                        changed focused => { root.wheel-changes = self.focused; }
+                        property <int> turned: root.wheel-turned;
+                        changed turned => { self.clear-focus(); }
                         accessible-label: "USB phone";
                     }
                     if !root.wifi && root.phones.length == 0: Note { text: root.phones-note; }
@@ -1702,6 +1710,10 @@ export component AppWindow inherits Window {
                                     property <int> kept: root.speed-limit;
                                     changed kept => { self.current-index = self.kept; }
                                     selected => { root.set-speed-limit(self.current-index); }
+                                    property <bool> focused: self.has-focus;
+                                    changed focused => { root.wheel-changes = self.focused; }
+                                    property <int> turned: root.wheel-turned;
+                                    changed turned => { self.clear-focus(); }
                                     accessible-label: "Speed limit";
                                     accessible-description: "Makes the data last longer";
                                 }
