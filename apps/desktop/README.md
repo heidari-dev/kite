@@ -2,8 +2,11 @@
 
 A small window and a tray icon for the Kite daemon, written with [Slint](https://slint.dev) (GPL-3.0
 option, software renderer: no GPU, no web view). The app only shows and controls what the daemon
-does, over `/run/kite/kite.sock` and the `kite-ipc` types, so closing the window or quitting the app
-does not drop the connection.
+does, over `/run/kite/kite.sock` and the `kite-ipc` types, so closing the window does
+not drop the connection.
+
+**Quit** in the tray menu disconnects. After it nothing starts by itself, neither when the phone is plugged in
+nor with the phone's Connect button, until you open the window or connect again. That holds across a restart.
 
 ```
 cargo run -p kite-desktop            # open the window
@@ -49,7 +52,7 @@ you with `net localgroup kite YOUR_NAME /add`; sign in again afterwards). Pairin
 administrator. Open Kite on the phone, then click **Pair a phone** on the computer and approve
 Windows consent. With Android, enter the code shown in the main Kite window on the phone, then click
 **Done** once the phone says Code accepted. For WiFi, pick WiFi on the phone first
-(Settings, **Add another computer**); until then the window does not offer to pair. If a connection is active, click Disconnect before pairing. The settings file is
+(Settings, **Add another computer**); one that knew this computer before only needs Kite open. If a connection is active, click Disconnect before pairing. The settings file is
 `%APPDATA%\kite\desktop.json`.
 
 While idle, the daemon connects when you tap Connect in Kite on a paired Android phone that is

@@ -297,6 +297,22 @@ impl Store {
         }
     }
 
+    /// Whether the user quit the desktop app and has not opened it since: the file `quit` is there.
+    pub fn quit(&self) -> bool {
+        open_private(&self.dir.join("quit")).is_ok()
+    }
+
+    pub fn set_quit(&self, on: bool) -> io::Result<()> {
+        let path = self.dir.join("quit");
+        if on {
+            return write_private(&path, b"on\n");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// The kill switch the user chose, once they did. A file that cannot be trusted or read counts as on, the
     /// stricter way.
     pub fn kill_switch(&self) -> Option<bool> {
