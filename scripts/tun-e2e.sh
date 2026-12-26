@@ -198,6 +198,8 @@ done
 grep -q "not from all fwmark" <<<"$(pc ip rule)" || fail "kite restore removed live rules"
 echo "kite idle RSS: $(rss "$kite_pid")"
 # The rules come right before the main table's, and the default route has a gateway on kite0's /30.
+# A network service that starts again leaves what is marked as the kernel's.
+[ "$(pc ip -d rule | grep -c 'lookup 5300.*proto kernel')" = 3 ] || { pc ip -d rule >&2; fail "kite's rules are not marked as the kernel's"; }
 grep -q "^32763:.*not from all fwmark 0x14b4 lookup 5300" <<<"$(pc ip rule)" || { pc ip rule >&2; fail "kite's rules are not at 32760 to 32763"; }
 grep -q "^default via 198.18.0.2 dev kite0" <<<"$(pc ip route show table 5300)" || { pc ip route show table 5300 >&2; fail "no default route through 198.18.0.2"; }
 

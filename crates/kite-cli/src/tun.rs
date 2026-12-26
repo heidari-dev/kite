@@ -81,8 +81,9 @@ where
     let result = async {
         tokio::select! {
             r = async {
-                if !standing { route::restore().await?; }
-                route::setup(link, kill_switch, standing).await?;
+                // With the kill switch nothing is taken away first: whatever is there blocks, and stays.
+                if !kill_switch { route::restore().await?; }
+                route::setup(link, kill_switch).await?;
                 if guard.is_some() { resolved(NAME, true).await?; }
                 io::Result::Ok(())
             } => r?,

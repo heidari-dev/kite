@@ -87,7 +87,8 @@ pref 32763  not fwmark 5300 -> table 5300         everything else except the rel
 The rules come last, right before the main table's (32766), so a VPN started on top puts its own
 before them (see [A second VPN](#a-second-vpn-on-the-computer)). Table 5300 holds only default
 routes through `kite0`, the IPv4 one through 198.18.0.2, and the socket to the relay carries
-firewall mark 5300 so it never enters the tunnel it carries. `/etc/resolv.conf` is left alone. With
+firewall mark 5300 so it never enters the tunnel it carries. Rules and routes are marked `proto kernel`,
+which systemd-networkd leaves alone when it starts again. `/etc/resolv.conf` is left alone. With
 systemd-resolved, which sends each query out of the link its server belongs to, `kite0` gets its own
 DNS server and the `~.` routing domain.
 
