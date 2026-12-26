@@ -822,7 +822,7 @@ async fn read_name<T: AsyncRead + Unpin>(s: &mut Session<T>) -> Option<String> {
 
 /// A name that is safe to show: on one line, in its own direction, and not too long. None if nothing is left.
 pub fn clean_name(name: &str) -> Option<String> {
-    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
     let mut clean = String::new();
     for c in name
         .trim()
@@ -1620,7 +1620,7 @@ mod tests {
     #[test]
     fn names_are_made_safe_to_show() {
         assert_eq!(clean_name(" Galaxy S22 ").as_deref(), Some("Galaxy S22"));
-        for nothing in ["", " \t\n", "\u{200f}\u{202e}"] {
+        for nothing in ["", " \t\n", "\u{200f}\u{202e}", "\u{61c}\u{ad}\u{e0041}"] {
             assert_eq!(clean_name(nothing), None);
         }
         // Cut between characters, not in one.
