@@ -51,6 +51,8 @@ struct State {
     action_pending: Option<Action>,
     /// The window asks which phone is meant.
     choosing: Option<Choosing>,
+    /// The address of the new phone that was picked there, while its pairing starts.
+    new_phone: Option<String>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<SharedString>>,
     paired_phones: Rc<VecModel<PairedPhone>>,
@@ -350,6 +352,7 @@ fn main() -> Result<(), slint::PlatformError> {
         paired_phones: paired_phones.clone(),
         choices: choices.clone(),
         choosing: None,
+        new_phone: None,
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
@@ -915,8 +918,17 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     let (c, handle) = (cmds.clone(), ui.as_weak());
     #[cfg(not(windows))]
     ui.on_pair_start(move || {
-        if let Some(ui) = handle.upgrade() {
-            start_pairing(&ui, &c, None);
+        let Some(ui) = handle.upgrade().filter(|ui| !ui.get_pair_pending()) else {
+            return;
+        };
+        if let Some(transport) = with_state(|s| {
+            (s.view.can_pair() && s.action_pending.is_none() && link(s, false).ready())
+                .then(|| pairing_target(s))
+                .flatten()
+        }) {
+            ui.set_pair_by_cable(present::by_cable(&transport));
+            with_state(|s| s.pairing_with = Some(transport.clone()));
+            ui.set_pair_pending(c.send(Cmd::PairStart { transport }).is_ok());
         }
     });
     #[cfg(not(windows))]
@@ -1273,34 +1285,27 @@ fn use_chosen(ui: &AppWindow, cmds: &UnboundedSender<Cmd>, row: i32) {
                 s.action_pending = Some(Action::Connect);
             }
         }),
-        Some(Chosen::Pair(addr)) => start_pairing(ui, cmds, Some(addr)),
+        // The same as the button for it, which is another one on Windows.
+        Some(Chosen::Pair(addr)) => {
+            with_state(|s| s.new_phone = Some(addr));
+            ui.invoke_pair_start();
+            with_state(|s| s.new_phone = None);
+        }
         None => {}
     }
 }
 
-/// Pairs the phone at `addr`, or the one that the window is about. That is on WiFi the new phone, when one is
-/// there beside the paired ones.
-fn start_pairing(ui: &AppWindow, cmds: &UnboundedSender<Cmd>, new: Option<String>) {
-    if ui.get_pair_pending() {
-        return;
-    }
-    let target = with_state(|s| {
-        if !s.view.can_pair() || s.action_pending.is_some() || !link(s, false).ready() {
-            return None;
+/// Where a pairing goes: on WiFi to the new phone that was picked, or to the one that is there beside the paired
+/// ones.
+fn pairing_target(s: &State) -> Option<Transport> {
+    let mut target = transport(s, false)?;
+    if let Transport::Wifi { addr, .. } = &mut target {
+        if addr.is_none() {
+            let there = || discovery(s)?.new_phone.clone();
+            *addr = s.new_phone.clone().or_else(there);
         }
-        let mut target = transport(s, false)?;
-        if let Transport::Wifi { addr, .. } = &mut target {
-            if addr.is_none() {
-                *addr = new.or_else(|| discovery(s)?.new_phone.clone());
-            }
-        }
-        s.pairing_with = Some(target.clone());
-        Some(target)
-    });
-    if let Some(transport) = target {
-        ui.set_pair_by_cable(present::by_cable(&transport));
-        ui.set_pair_pending(cmds.send(Cmd::PairStart { transport }).is_ok());
     }
+    Some(target)
 }
 
 fn render(ui: &AppWindow, tray: &Tray) {

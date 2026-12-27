@@ -190,7 +190,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
                 }
                 return None;
             }
-            crate::transport(state, false).map(|transport| {
+            crate::pairing_target(state).map(|transport| {
                 let connect = Request::Connect {
                     transport: transport.clone(),
                     mode: state.settings.mode,
