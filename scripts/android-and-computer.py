@@ -358,7 +358,7 @@ try:
     time.sleep(3)  # the daemon's own last look at the phone is over
     # As the open window does every few seconds.
     ask("probe", transport={"type": "usb", "serial": serial})
-    until("no Connect that would do nothing", lambda: shows("Ready to connect") and shows("Click Connect on"), 10)
+    until("no Connect that would do nothing", lambda: shows("Ready to connect") and shows("Open Kite on your computer"), 10)
     if offers_connect():
         fail("the phone still offers Connect")
     shot("connects-there")
