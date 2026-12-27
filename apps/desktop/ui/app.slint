@@ -253,72 +253,187 @@ component Btn inherits Rectangle {
     }
 }
 
-/// The paired phones on this WiFi. The filled row follows the mouse and the arrow keys.
+/// A row of the choice below. The filled rectangle behind the rows shows which one is on.
+component ChoiceRow inherits Rectangle {
+    in property <int> index;
+    in property <int> count;
+    in property <string> label;
+    in-out property <int> at;
+    out property <bool> on: root.at == root.index;
+    callback picked();
+    callback canceled();
+    callback revealed(length, length);
+
+    border-radius: 8px;
+    border-width: self.on ? 0px : 1px;
+    border-color: Theme.line;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.label;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.on;
+    accessible-action-default => { root.picked(); }
+    changed on => { if self.on { fs.focus(); } }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        changed has-hover => { if self.has-hover { root.at = root.index; } }
+        clicked => { root.picked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        init => { if root.index == 0 { self.focus(); } }
+        changed has-focus => {
+            if self.has-focus {
+                root.at = root.index;
+                root.revealed(root.absolute-position.y, root.height);
+            }
+        }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.picked();
+            } else if event.text == Key.Escape {
+                root.canceled();
+            } else if event.text == Key.DownArrow {
+                root.at = min(root.at + 1, root.count - 1);
+            } else if event.text == Key.UpArrow {
+                root.at = max(root.at - 1, 0);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+    @children
+}
+
+/// The kite of a phone that is not paired yet: only an outline, which fills when its row is on. It hops twice
+/// when it comes up, with the timing of docs/design/motion.md, and then rests.
+component NewKite inherits Rectangle {
+    in property <bool> on;
+    property <int> beat;
+    property <bool> up: !root.on && (root.beat == 1 || root.beat == 3);
+    property <float> lift: root.up ? 9 : 0;
+    property <angle> turn: root.on ? 0deg : root.up ? -6deg : 18deg;
+    property <float> filled: root.on ? 1 : 0;
+    animate lift, turn {
+        duration: Theme.reduced-motion ? 0ms : root.up ? 500ms : root.on ? 350ms : 700ms;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    animate filled { duration: Theme.reduced-motion ? 0ms : 160ms; }
+
+    // A point of assets/brand/kite.svg, turned about the kite's lower corner and lifted.
+    pure function px(x: float, y: float) -> float {
+        return 38 + (x - 38) * Math.cos(root.turn) - (y - 41) * Math.sin(root.turn);
+    }
+    pure function py(x: float, y: float) -> float {
+        return 41 + (x - 38) * Math.sin(root.turn) + (y - 41) * Math.cos(root.turn) - root.lift;
+    }
+
+    // Room for the turned and the lifted kite: a path is cut off at its edges.
+    width: 32px * Theme.text-scale;
+    height: 44px * Theme.text-scale;
+    accessible-role: AccessibleRole.none;
+
+    Timer {
+        interval: root.beat == 0 || root.beat == 2 ? 700ms : 500ms;
+        running: root.beat < 4 && !Theme.reduced-motion;
+        triggered => { root.beat += 1; }
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 16;
+        viewbox-y: -10;
+        viewbox-width: 48;
+        viewbox-height: 66;
+        fill: Theme.on-primary;
+        opacity: root.filled;
+        MoveTo { x: root.px(38, 1); y: root.py(38, 1); }
+        LineTo { x: root.px(21, 17); y: root.py(21, 17); }
+        LineTo { x: root.px(38, 41); y: root.py(38, 41); }
+        Close {}
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 16;
+        viewbox-y: -10;
+        viewbox-width: 48;
+        viewbox-height: 66;
+        fill: Theme.on-primary;
+        opacity: 0.7 * root.filled;
+        MoveTo { x: root.px(38, 1); y: root.py(38, 1); }
+        LineTo { x: root.px(55, 17); y: root.py(55, 17); }
+        LineTo { x: root.px(38, 41); y: root.py(38, 41); }
+        Close {}
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 16;
+        viewbox-y: -10;
+        viewbox-width: 48;
+        viewbox-height: 66;
+        stroke: root.on ? Theme.on-primary : Theme.primary;
+        stroke-width: 2px * Theme.text-scale;
+        stroke-line-cap: round;
+        MoveTo { x: root.px(38, 1); y: root.py(38, 1); }
+        LineTo { x: root.px(21, 17); y: root.py(21, 17); }
+        LineTo { x: root.px(38, 41); y: root.py(38, 41); }
+        LineTo { x: root.px(55, 17); y: root.py(55, 17); }
+        LineTo { x: root.px(38, 1); y: root.py(38, 1); }
+        MoveTo { x: root.px(38, 41); y: root.py(38, 41); }
+        CubicTo {
+            control-1-x: root.px(42, 44);
+            control-1-y: root.py(42, 44);
+            control-2-x: root.px(36, 47);
+            control-2-y: root.py(36, 47);
+            x: root.px(41, 52);
+            y: root.py(41, 52);
+        }
+    }
+}
+
+/// Which phone Connect means, the last used first. A new phone comes last and a little apart: it is no phone of
+/// the user's yet, and picking it pairs it. The filled row follows the mouse and the arrow keys.
 component PhoneChoice inherits Rectangle {
     in property <[string]> phones;
+    in property <bool> new-phone;
     callback picked(int);
     callback canceled();
     callback revealed(length, length);
     property <int> at: 0;
+    property <int> rows: root.phones.length + (root.new-phone ? 1 : 0);
     property <length> row-height: max(44px, 32px * Theme.text-scale);
     property <length> step: root.row-height + 8px;
+    property <length> new-y: root.phones.length * root.step + 8px;
+    property <length> new-height: 60px * Theme.text-scale;
 
-    min-height: root.phones.length * root.step - 8px;
+    min-height: root.new-phone ? root.new-y + root.new-height : root.phones.length * root.step - 8px;
     accessible-role: AccessibleRole.list;
     accessible-label: "Which phone?";
-    accessible-item-count: root.phones.length;
+    accessible-item-count: root.rows;
 
     Rectangle {
-        y: root.at * root.step;
-        height: root.row-height;
+        property <bool> on-new: root.at == root.phones.length;
+        y: self.on-new ? root.new-y : root.at * root.step;
+        height: self.on-new ? root.new-height : root.row-height;
         border-radius: 8px;
         background: Theme.primary;
-        animate y { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        animate y, height { duration: Theme.reduced-motion ? 0ms : 120ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
     }
-    for phone[i] in root.phones: Rectangle {
-        property <bool> on: root.at == i;
+    for phone[i] in root.phones: ChoiceRow {
+        index: i;
+        count: root.rows;
+        label: phone;
+        at <=> root.at;
         y: i * root.step;
         height: root.row-height;
-        border-radius: 8px;
-        border-width: self.on ? 0px : 1px;
-        border-color: Theme.line;
-        accessible-role: AccessibleRole.list-item;
-        accessible-label: phone;
-        accessible-item-index: i;
-        accessible-item-selectable: true;
-        accessible-item-selected: self.on;
-        accessible-action-default => { root.picked(i); }
-        changed on => { if self.on { fs.focus(); } }
+        picked => { root.picked(i); }
+        canceled => { root.canceled(); }
+        revealed(y, h) => { root.revealed(y, h); }
 
-        TouchArea {
-            mouse-cursor: MouseCursor.pointer;
-            changed has-hover => { if self.has-hover { root.at = i; } }
-            clicked => { root.picked(i); }
-        }
-        fs := FocusScope {
-            focus-on-click: false;
-            init => { if i == 0 { self.focus(); } }
-            changed has-focus => {
-                if self.has-focus {
-                    root.at = i;
-                    root.revealed(parent.absolute-position.y, parent.height);
-                }
-            }
-            key-pressed(event) => {
-                if event.text == " " || event.text == Key.Return {
-                    root.picked(i);
-                } else if event.text == Key.Escape {
-                    root.canceled();
-                } else if event.text == Key.DownArrow {
-                    root.at = min(root.at + 1, root.phones.length - 1);
-                } else if event.text == Key.UpArrow {
-                    root.at = max(root.at - 1, 0);
-                } else {
-                    return reject;
-                }
-                return accept;
-            }
-        }
         Text {
             x: 12px;
             width: parent.width - 24px;
@@ -330,6 +445,45 @@ component PhoneChoice inherits Rectangle {
             color: parent.on ? Theme.on-primary : Theme.text;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.new-phone: ChoiceRow {
+        index: root.phones.length;
+        count: root.rows;
+        label: "Pair a new phone. One is ready to pair on this WiFi";
+        at <=> root.at;
+        y: root.new-y;
+        height: root.new-height;
+        picked => { root.picked(root.phones.length); }
+        canceled => { root.canceled(); }
+        revealed(y, h) => { root.revealed(y, h); }
+
+        kite := NewKite {
+            x: 16px;
+            // The room for the hop is above.
+            y: (parent.height - self.height) / 2 - 2px;
+            on: parent.on;
+        }
+        Text {
+            x: kite.x + kite.width + 10px;
+            y: parent.height / 2 - self.height;
+            width: parent.width - self.x - 12px;
+            text: "Pair a new phone";
+            accessible-role: AccessibleRole.none;
+            font-size: 15px * Theme.text-scale;
+            font-weight: 700;
+            color: parent.on ? Theme.on-primary : Theme.text;
+            overflow: elide;
+        }
+        Text {
+            x: kite.x + kite.width + 10px;
+            y: parent.height / 2 + 1px;
+            width: parent.width - self.x - 12px;
+            text: "One is ready to pair on this WiFi";
+            accessible-role: AccessibleRole.none;
+            font-size: 13px * Theme.text-scale;
+            color: parent.on ? Theme.on-primary : Theme.muted;
             overflow: elide;
         }
     }
@@ -1041,6 +1195,8 @@ export component AppWindow inherits Window {
     /// The paired phones on this WiFi, while the window asks which one to connect to.
     in property <[string]> choices;
     in property <bool> choosing;
+    /// A new phone is a choice too.
+    in property <bool> new-phone;
     in property <string> phones-note;
     in property <[PairedPhone]> paired-phones;
     in property <string> settings-note;
@@ -1495,6 +1651,7 @@ export component AppWindow inherits Window {
             }
             if !root.settings-page && root.blocker == "" && root.choosing: PhoneChoice {
                 phones: root.choices;
+                new-phone: root.new-phone;
                 picked(i) => { root.choose-phone(i); }
                 canceled => { root.choose-cancel(); }
                 revealed(y, h) => { root.reveal(y, h); }

@@ -1,7 +1,7 @@
 //! Which phone on this network is meant, when its address was not given.
 
 use crate::store::{hex, Store};
-use kite_relay::noise::KEY_LEN;
+use kite_relay::noise::{StaticKey, KEY_LEN};
 use kite_relay::pair::{self, Phone, PhoneAvailability};
 use std::io;
 use std::net::SocketAddr;
@@ -42,16 +42,61 @@ pub async fn candidates(mark: Option<u32>, store: &Store) -> io::Result<Vec<Sock
 
 /// The phone to use: the paired one, or `want`, or the only one there.
 pub async fn look(store: &Store, want: Option<[u8; KEY_LEN]>) -> io::Result<Nearby> {
-    choose(candidates(None, store).await?, store, want).await
+    Ok(choose(candidates(None, store).await?, store, want)
+        .await?
+        .phone)
+}
+
+/// Like [`look`], for the window, which can also ask about a new phone.
+pub async fn around(store: &Store) -> io::Result<Around> {
+    choose(candidates(None, store).await?, store, None).await
+}
+
+/// The phone to use, and beside a paired one the only new phone whose user is about to pair it.
+pub struct Around {
+    pub phone: Nearby,
+    pub new: Option<SocketAddr>,
+}
+
+enum Answer {
+    Paired(Phone),
+    AboutToPair,
+}
+
+/// What the phone at `at` says to this computer. One that does not know it, and with `only_paired` nothing
+/// else, is not asked further.
+async fn ask(
+    at: SocketAddr,
+    key: &StaticKey,
+    known: &[[u8; KEY_LEN]],
+    only_paired: bool,
+) -> io::Result<Option<Answer>> {
+    if !known.is_empty() {
+        let stream = tokio::net::TcpStream::connect(at).await?;
+        if let Ok((_, phone)) = pair::probe_with_key(stream, key, known, true).await {
+            return Ok(Some(Answer::Paired(phone)));
+        }
+    }
+    if only_paired {
+        return Ok(None);
+    }
+    let says = pair::probe(tokio::net::TcpStream::connect(at).await?).await?;
+    Ok((says == PhoneAvailability::PairRequested).then_some(Answer::AboutToPair))
 }
 
 async fn choose(
     found: Vec<SocketAddr>,
     store: &Store,
     want: Option<[u8; KEY_LEN]>,
-) -> io::Result<Nearby> {
-    if let ([one], None) = (&found[..], want) {
-        return Ok(Nearby::One(*one));
+) -> io::Result<Around> {
+    let one = |at| {
+        Ok(Around {
+            phone: Nearby::One(at),
+            new: None,
+        })
+    };
+    if let ([at], None) = (&found[..], want) {
+        return one(*at);
     }
     let mut known = store.phones()?;
     known.retain(|k| want.is_none_or(|phone| phone == *k));
@@ -59,28 +104,38 @@ async fn choose(
     for at in found.iter().copied() {
         let (key, known) = (store.key()?, known.clone());
         asking.spawn(async move {
-            let ask = async {
-                if known.is_empty() {
-                    return Err(io::ErrorKind::NotFound.into());
-                }
-                let stream = tokio::net::TcpStream::connect(at).await?;
-                pair::probe_with_key(stream, &key, &known, true).await
-            };
-            let phone = tokio::time::timeout(ASK, ask).await.ok()?.ok()?.1;
-            Some((at, phone))
+            let answer = ask(at, &key, &known, want.is_some());
+            let answer = tokio::time::timeout(ASK, answer).await.ok()?.ok()??;
+            Some((at, answer))
         });
     }
-    let mut paired = Vec::new();
+    let (mut paired, mut waiting) = (Vec::new(), Vec::new());
     while let Some(answer) = asking.join_next().await {
-        paired.extend(answer.map_err(io::Error::other)?);
+        match answer.map_err(io::Error::other)? {
+            Some((at, Answer::Paired(phone))) => paired.push((at, phone)),
+            Some((at, Answer::AboutToPair)) => waiting.push(at),
+            None => {}
+        }
     }
+    let new = match waiting[..] {
+        [at] => Some(at),
+        _ => None,
+    };
     match paired[..] {
-        [(at, _)] => return Ok(Nearby::One(at)),
+        [(at, _)] => {
+            return Ok(Around {
+                phone: Nearby::One(at),
+                new,
+            })
+        }
         [] => {}
         _ => {
             let last = store.last_phone();
             paired.sort_by_cached_key(|(_, p)| (Some(p.key) != last, p.name.clone(), p.key));
-            return Ok(Nearby::Several(paired));
+            return Ok(Around {
+                phone: Nearby::Several(paired),
+                new,
+            });
         }
     }
     if want.is_some() {
@@ -90,16 +145,9 @@ async fn choose(
         ));
     }
     // None is paired. The one whose user is about to pair it is meant.
-    let mut waiting = Vec::new();
-    for at in &found {
-        let ask = async { pair::probe(tokio::net::TcpStream::connect(at).await?).await };
-        if let Ok(Ok(PhoneAvailability::PairRequested)) = tokio::time::timeout(ASK, ask).await {
-            waiting.push(*at);
-        }
-    }
-    match (&waiting[..], &found[..]) {
-        ([one], _) | ([], [one]) => Ok(Nearby::One(*one)),
-        _ => Err(io::Error::other(
+    match new {
+        Some(at) => one(at),
+        None => Err(io::Error::other(
             "several new phones are on this network: turn Share over WiFi off on all but the one to pair",
         )),
     }
@@ -126,7 +174,6 @@ pub fn several(phones: &[(SocketAddr, Phone)]) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kite_relay::noise::StaticKey;
     use std::sync::Arc;
 
     /// A phone that knows the computer with this store, or not.
@@ -158,8 +205,8 @@ mod tests {
         (at, public)
     }
 
-    fn one(nearby: io::Result<Nearby>) -> SocketAddr {
-        match nearby.unwrap() {
+    fn one(around: io::Result<Around>) -> SocketAddr {
+        match around.unwrap().phone {
             Nearby::One(at) => at,
             Nearby::Several(_) => panic!("several"),
         }
@@ -187,14 +234,25 @@ mod tests {
             if let Some(last) = last {
                 store.save_last_phone(&last).unwrap();
             }
-            let Nearby::Several(found) = choose(vec![s, new, a], &store, None).await.unwrap()
-            else {
+            let around = choose(vec![s, new, a], &store, None).await.unwrap();
+            assert_eq!(around.new, None, "its user is not about to pair it");
+            let Nearby::Several(found) = around.phone else {
                 panic!("one");
             };
             assert_eq!(found.iter().map(|(at, _)| *at).collect::<Vec<_>>(), order);
             assert!(several(&found)
                 .to_string()
                 .contains("Galaxy S22 at 127.0.0.1:"));
+        }
+        // Beside paired phones a new one is offered, if its user is about to pair it, and only one is.
+        let (waiting_2, _) = phone(&store, false, "Waiting too", true).await;
+        for (found, offered) in [
+            (vec![a, new, waiting], Some(waiting)),
+            (vec![a, s, waiting], Some(waiting)),
+            (vec![a, new], None),
+            (vec![a, waiting, waiting_2], None),
+        ] {
+            assert_eq!(choose(found, &store, None).await.unwrap().new, offered);
         }
         // The one that was picked, also when it is the only one there.
         assert_eq!(one(choose(vec![s, new, a], &store, Some(a_key)).await), a);

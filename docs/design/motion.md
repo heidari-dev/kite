@@ -151,6 +151,19 @@ Choreography, in short: the pose leads, the string follows once the kite is most
 the badge arrives last, and loops start only after the pose has landed so they never fight it. Exits
 are simultaneous and shorter than entrances. Nothing is staggered for its own sake.
 
+**New phone** (the choice of a phone, desktop only)
+
+A phone that is not paired yet has a small kite of its own beside its row, only an outline. When the choice
+comes up it hops twice and rests; when its row is on it stands upright and fills. The big kite does not move.
+
+| Part | Delay | Duration | Motion | Curve |
+| --- | --- | --- | --- | --- |
+| First hop | 700 | 500 up, 700 down | lift by 9 units, turn from 18° to -6° | `out` |
+| Second hop | 1900 | 500 up, 700 down | the same | `out` |
+| Row on | 0 | 350, fill 160 | turn to 0°, fill | `out` |
+
+With reduced motion it does not hop, and the row changes at once.
+
 ## Loops
 
 Every loop is a sine on `rotate`, starting at its zero crossing, so it joins the pose with no jump.

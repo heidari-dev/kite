@@ -535,8 +535,10 @@ pub fn choices(phones: &[kite_ipc::PairedPhone]) -> Vec<String> {
         .collect()
 }
 
+/// Nothing for one, which is then beside a new phone: the rows say it all.
 pub fn choice_detail(phones: usize) -> String {
     let count = match phones {
+        1 => return String::new(),
         2 => "Two",
         3 => "Three",
         4 => "Four",
@@ -1026,6 +1028,7 @@ mod tests {
             ]
         );
         assert_eq!(choice_detail(2), "Two of your phones are on this WiFi.");
+        assert_eq!(choice_detail(1), "");
         let (plain, _) = explain(
             "several of your phones are on this network (Galaxy S22 at 192.168.1.7:47810, LG G5 at \
              192.168.1.8:47810); pick one with --wifi ADDRESS",
