@@ -1189,9 +1189,9 @@ mod tests {
 
     /// With a real adapter and the smallest ring that Wintun has, which is full all the time.
     #[tokio::test]
-    #[ignore = "needs an administrator and wintun.dll beside the test; CI runs it"]
+    #[ignore = "needs an administrator and the path of wintun.dll in WINTUN_DLL; CI runs it"]
     async fn wintuns_full_ring_does_not_end_the_tunnel() {
-        let dll = dll().unwrap();
+        let dll = std::env::var_os("WINTUN_DLL").unwrap();
         let mut cfg = tun::Configuration::default();
         cfg.tun_name("kite-ring")
             .address(ADDR)
@@ -1200,7 +1200,7 @@ mod tests {
             .up();
         cfg.ring_capacity(128 << 10);
         cfg.platform_config(|p| {
-            p.wintun_file(dll.as_os_str());
+            p.wintun_file(&dll);
         });
         let mut both = Adapters {
             kite0: tun::create_as_async(&cfg).unwrap(),
