@@ -12,7 +12,8 @@
 //!
 //! The sublayer is its own and holds only blocks, so whatever else decides about a connection can only be
 //! made stricter. It belongs to a dynamic session: Windows removes all of it when the session is closed or
-//! this process ends, however it ends. Connections that are open when the filters go up are cut.
+//! this process ends, however it ends. Connections that are open when the filters go up are cut with their next
+//! packet, which for one that rests can be seconds later.
 
 use super::{check, wide, Engine, Layer};
 use crate::Descriptor;
