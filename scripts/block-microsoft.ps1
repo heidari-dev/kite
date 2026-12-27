@@ -116,9 +116,13 @@ try {
     $null = $big.Handle
     Start-Sleep -Seconds 4
     if ($big.HasExited) { Fail "the download ended by itself ($($big.ExitCode))" }
-    $took = Measure-Command { Kite @('block-microsoft', 'on') | Out-Null }
-    if (-not $big.WaitForExit(5000)) { Fail 'an open connection was not cut' }
-    Write-Host "turning it on took $([int]$took.TotalMilliseconds) ms and cut an open download"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Kite @('block-microsoft', 'on') | Out-Null
+    $on = $clock.ElapsedMilliseconds
+    # Windows decides again with the connection's next packet, and one that rests has none for a while. In 78 tries
+    # on runners it took 0.2 to 8.4 s, mostly under 3 s.
+    if (-not $big.WaitForExit(30000)) { Fail 'an open connection was not cut' }
+    Write-Host "turning it on took $on ms, and an open download was cut after $($clock.ElapsedMilliseconds) ms"
     Check 'turned on while connected' $true
     if (-not ((Kite @('status')) -contains 'block Microsoft connections: on')) { Fail 'status does not say on' }
 
