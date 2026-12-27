@@ -168,6 +168,7 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
                 log(&req);
                 let privileged = changes_trust(&req);
                 let admin = privileged && admin();
+                let quit = req == (Request::Quit {});
                 // Waits up to the code's lifetime; closing the connection cancels the pairing.
                 if matches!(req, Request::PairDisplayWait { .. }) {
                     tokio::select! {
@@ -176,9 +177,16 @@ async fn client(stream: os::Stream, mut admin: os::Admin, daemon: &Daemon) {
                         response = daemon.handle(req, admin) => response,
                     }
                 } else {
-                    timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
+                    let response = timeout(REQUEST_TIMEOUT, daemon.handle(req, admin))
                         .await
-                        .unwrap_or_else(|_| Response::err("timed out"))
+                        .unwrap_or_else(|_| Response::err("timed out"));
+                    // Quit leaves the phone to other programs, however the disconnect went, unless the app was
+                    // opened again meanwhile. Not after Disconnect: the next look for a phone's request would
+                    // start adb again at once.
+                    if quit && daemon.inner().quit {
+                        kite_link::adb::stop_started().await;
+                    }
+                    response
                 }
             }
             Err(e) => Response::err(e),
@@ -478,13 +486,7 @@ impl Daemon {
                         .as_ref()
                         .is_some_and(|a| a.shared.snapshot().state == State::Connecting);
                 }
-                let response = self.disconnect().await;
-                // Quit leaves the phone to other programs, unless the app was opened again meanwhile. After
-                // Disconnect the next look for a phone's request would start adb again at once.
-                if self.inner().quit {
-                    kite_link::adb::stop_started().await;
-                }
-                response
+                self.disconnect().await
             }
             Request::SetAutoConnect { on } => match self.store.set_auto_connect(on) {
                 Ok(()) => {
