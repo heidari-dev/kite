@@ -16,7 +16,9 @@ $RelayDev = (Resolve-Path $RelayDev).Path
 $app = Join-Path $env:ProgramFiles 'Kite'
 $settings = Join-Path $env:APPDATA 'kite\desktop.json'
 # This computer's own address on its network: Auto takes a phone on a private address only, not loopback.
-$address = "$((Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress):47810"
+# Not Get-NetIPConfiguration: it fails now and then when an adapter has just come or gone.
+$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+$address = "$((Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress):47810"
 $script:ui = $null
 
 function Elements {
