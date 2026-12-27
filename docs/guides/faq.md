@@ -47,6 +47,13 @@ the second VPN's address.
 
 [The details](../architecture.md#a-second-vpn-on-the-computer).
 
+## Can another program use the phone over USB while Kite runs?
+
+Not always. Only one program can hold the phone's USB debugging, and Kite may use it while it is not
+connected, to see whether you tapped Connect on the phone. Before you use another USB tethering program,
+quit Kite from its tray icon; Disconnect is not enough. Kite leaves the phone alone until you open its
+window again.
+
 ## Does it need root on the phone?
 
 No. On Android you install an app and turn on USB debugging if you want the cable. On an iPhone you

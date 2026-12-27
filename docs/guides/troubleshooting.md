@@ -180,8 +180,8 @@ the phone's ADB interface (not the file transfer or camera one) with
 whatever runs `adb`.
 
 **Another tethering program says that `adb.exe` is in the way.** For a phone with a driver of its own
-Kite runs adb, also while it is not connected. Quit Kite from its tray icon: that ends Kite's adb. If an
-`adb.exe` is still there, another program started it.
+Kite runs adb, also while it is not connected. Quit Kite from its tray icon, which ends Kite's adb;
+Disconnect does not. If an `adb.exe` is still there, another program started it.
 
 **The window says the service is not running.** Open Services, find Kite and start it.
 
