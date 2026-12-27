@@ -23,7 +23,7 @@ use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_INSUFFICIENT_BUFFER, HANDLE};
@@ -123,6 +123,56 @@ async fn a_closed_local_port_is_refused_at_once() {
 
     let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     connect_local(open.local_addr().unwrap()).await.unwrap();
+}
+
+/// Ends `child` when the returned job is closed, which Windows does when this process ends in whatever way.
+pub fn end_with_this_process(child: &std::process::Child) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    // SAFETY: no attributes and no name; without attributes no child inherits the handle.
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a handle that was just created, checked, and that nothing else closes.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: both handles are open for the whole of both calls, and `limits` is the struct that this class
+    // of information takes, passed with its exact size.
+    let done = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast::<c_void>(),
+            std::mem::size_of_val(&limits) as u32,
+        ) != 0
+            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+    };
+    if done {
+        Ok(job)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_child_ends_with_its_job() {
+    let mut child = std::process::Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let job = end_with_this_process(&child).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    drop(job);
+    child.wait().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }
 
 /// A UTF-16 string with the terminating zero the system calls expect.

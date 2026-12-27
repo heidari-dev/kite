@@ -89,6 +89,7 @@ pub async fn run_with(
         quit: store.quit(),
         ..Inner::default()
     };
+    kite_link::adb::hold(inner.quit);
     let data = Arc::<Data>::default();
     if let Some((used, since)) = store.data_used() {
         data.restore(used, since);
@@ -142,6 +143,7 @@ pub async fn run_with(
         }
     }
     daemon.inner().closing = true;
+    kite_link::adb::hold(true);
     poll.abort();
     daemon.disconnect().await;
     daemon.keep_data_used(true);
@@ -449,7 +451,11 @@ impl Daemon {
             }
             Request::Disconnect {} | Request::Quit {} => {
                 if req == (Request::Quit {}) {
-                    self.inner().quit = true;
+                    {
+                        let mut inner = self.inner();
+                        inner.quit = true;
+                        kite_link::adb::hold(true);
+                    }
                     // It holds until the daemon ends all the same.
                     if let Err(e) = self.store.set_quit(true) {
                         eprintln!("kite: cannot keep that the app was quit: {e}");
@@ -472,7 +478,13 @@ impl Daemon {
                         .as_ref()
                         .is_some_and(|a| a.shared.snapshot().state == State::Connecting);
                 }
-                self.disconnect().await
+                let response = self.disconnect().await;
+                // Quit leaves the phone to other programs, unless the app was opened again meanwhile. After
+                // Disconnect the next look for a phone's request would start adb again at once.
+                if self.inner().quit {
+                    kite_link::adb::stop_started().await;
+                }
+                response
             }
             Request::SetAutoConnect { on } => match self.store.set_auto_connect(on) {
                 Ok(()) => {
@@ -701,6 +713,7 @@ impl Daemon {
             return;
         }
         inner.quit = false;
+        kite_link::adb::hold(false);
         inner.auto = Auto {
             on: inner.auto.on,
             ..Auto::default()
@@ -796,6 +809,10 @@ impl Daemon {
         }
         if inner.closing {
             return Response::err("the daemon is shutting down");
+        }
+        // One that was about to start by itself when the user quit.
+        if inner.quit {
+            return Response::err("the app was quit");
         }
         if self.data.full() {
             return Response::err(crate::data::LIMIT_REACHED);
@@ -1343,6 +1360,7 @@ impl Daemon {
     }
 
     async fn pair_start(&self, transport: kite_ipc::Transport, display: bool) -> Response {
+        self.end_quit();
         {
             let mut inner = self.inner();
             if inner.closing {
@@ -1783,6 +1801,17 @@ mod tests {
         assert!(takes());
         daemon.handle(Request::Quit {}, false).await;
         assert!(!takes() && daemon.store.quit() && daemon.inner().auto.held);
+        let nowhere = kite_ipc::Transport::Tcp {
+            addr: "127.0.0.1:9".into(),
+        };
+        // Not even one that was on its way when the user quit.
+        let late = daemon.start_connection(nowhere.clone(), Mode::Proxy, false, None, false, false);
+        assert_eq!(late.error.as_deref(), Some("the app was quit"));
+        // Pairing is asked for by a person too.
+        let pair = Request::PairStart { transport: nowhere };
+        assert!(!daemon.handle(pair, true).await.ok);
+        assert!(takes() && !daemon.store.quit());
+        daemon.handle(Request::Quit {}, false).await;
         for _ in 0..2 {
             assert!(daemon.handle(Request::Opened {}, false).await.ok);
             assert!(takes() && !daemon.store.quit() && !daemon.inner().auto.held);

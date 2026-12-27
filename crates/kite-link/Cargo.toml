@@ -32,8 +32,6 @@ webpki-roots = "1.0.12"
 
 [target.'cfg(windows)'.dependencies]
 kite-win = { path = "../kite-win" }
-# Starts the adb that ships with Kite.
-tokio = { version = "1.53", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 # Certificates for the encrypted DNS tests.

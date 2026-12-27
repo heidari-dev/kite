@@ -76,10 +76,18 @@ async fn passed_over(serial: Option<&str>) -> bool {
     }
 }
 
-/// Stops the adb server that [`open`] started, if it did.
+/// Stops the adb server that [`open`] started, if that one still runs. Another program's stays.
 pub async fn stop_started() {
     #[cfg(windows)]
     crate::bundled::stop().await;
+}
+
+/// While held, [`open`] starts no adb server.
+pub fn hold(on: bool) {
+    #[cfg(windows)]
+    crate::bundled::hold(on);
+    #[cfg(not(windows))]
+    let _ = on;
 }
 
 #[cfg(windows)]
