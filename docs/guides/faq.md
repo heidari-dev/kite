@@ -151,6 +151,12 @@ then, on a connection without a limit.
 
 Yes, once each is paired. A phone serves up to four computers at a time.
 
+## Can I use more than one phone?
+
+Yes. Pair each one once. If several are on the same WiFi, the window asks which one you mean. A new phone appears in
+that list when you open pairing on it: in Kite on that phone pick **WiFi** in the first steps, or **Add another
+computer** in Settings (**Pair a computer** on iPhone).
+
 ## Is there a kill switch?
 
 Yes, on Linux, Windows and macOS: **Kill switch** in the window's Settings, off until you turn it

@@ -28,6 +28,8 @@ pub struct Discovery {
     pub pair_requested: bool,
     /// The paired phones there, when it is several: one has to be picked.
     pub nearby: Vec<kite_ipc::PairedPhone>,
+    /// The address of a new phone beside the paired ones, whose user is about to pair it.
+    pub new_phone: Option<String>,
 }
 
 pub type ProbeResult = Result<Discovery, String>;
@@ -71,6 +73,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
                 paired: r.probe_paired.unwrap_or(false),
                 pair_requested,
                 nearby: r.nearby.unwrap_or_default(),
+                new_phone: r.new_phone,
             })
             .ok_or_else(|| "The Kite service did not report phone readiness.".into()),
         Err(CallError::Refused(why))

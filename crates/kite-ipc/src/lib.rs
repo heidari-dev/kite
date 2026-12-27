@@ -467,9 +467,12 @@ pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_phones: Option<Vec<PairedPhone>>,
     /// Set on a `Probe` that looks for the phone on WiFi and finds several paired ones, the last used first:
-    /// `Connect` needs the `phone` then.
+    /// `Connect` needs the `phone` then. Beside a `new_phone` also a single one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nearby: Option<Vec<PairedPhone>>,
+    /// The address of a new phone beside those, whose user is about to pair it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_phone: Option<String>,
     /// This computer's key as the phone shows it, from `PairStart` and `PairDisplayStart`; the
     /// phone's key from `PairDisplayWait`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

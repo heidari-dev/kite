@@ -1213,20 +1213,23 @@ impl Daemon {
         // Once for both attempts below: finding a phone on WiFi takes seconds.
         let resolved = tokio::time::timeout_at(deadline, async {
             if transport != Transport::Wifi(None) {
-                return Ok(Nearby::One(crate::resolve(&transport, &self.store).await?));
+                let transport = crate::resolve(&transport, &self.store).await?;
+                return Ok((Nearby::One(transport), None));
             }
-            Ok(match nearby::look(&self.store, None).await? {
+            let around = nearby::around(&self.store).await?;
+            let phone = match around.phone {
                 nearby::Nearby::One(at) => Nearby::One(Transport::Tcp(at.to_string())),
                 nearby::Nearby::Several(phones) => Nearby::Several(phones),
-            })
+            };
+            Ok((phone, around.new.map(|at| at.to_string())))
         });
-        let transport = &match resolved
+        let (transport, new_phone) = &match resolved
             .await
             .map_err(io::Error::from)
             .and_then(|found| found)
         {
-            Ok(Nearby::One(transport)) => transport,
-            Ok(Nearby::Several(phones)) => return self.several(phones),
+            Ok((Nearby::One(transport), new)) => (transport, new),
+            Ok((Nearby::Several(phones), new)) => return self.several(phones, new),
             Err(e) => return Response::err(e.to_string()),
         };
         let phones = match self.store.phones() {
@@ -1265,6 +1268,7 @@ impl Daemon {
         };
         match reply {
             Ok((availability, phone)) => {
+                let key = phone.as_ref().map(|p| p.key);
                 if let Some(phone) = phone {
                     if let Transport::Usb(Some(serial)) = transport {
                         let mut inner = self.inner();
@@ -1282,6 +1286,12 @@ impl Daemon {
                     connect_requested: Some(
                         authenticated && availability == pair::PhoneAvailability::ConnectRequested,
                     ),
+                    // Two to choose from.
+                    nearby: key.filter(|_| new_phone.is_some()).map(|k| {
+                        let last = self.store.last_phone();
+                        vec![self.inner().listed(&k, last)]
+                    }),
+                    new_phone: key.and(new_phone.clone()),
                     ..Response::ok()
                 }
             }
@@ -1290,7 +1300,11 @@ impl Daemon {
     }
 
     /// The answer to a probe that finds several paired phones: the user has to pick one.
-    fn several(&self, phones: Vec<(SocketAddr, pair::Phone)>) -> Response {
+    fn several(
+        &self,
+        phones: Vec<(SocketAddr, pair::Phone)>,
+        new_phone: Option<String>,
+    ) -> Response {
         let last = self.store.last_phone();
         let keys: Vec<_> = phones.iter().map(|(_, p)| p.key).collect();
         for (_, phone) in phones {
@@ -1302,6 +1316,7 @@ impl Daemon {
             probe_paired: Some(true),
             connect_requested: Some(false),
             nearby: Some(keys.iter().map(|k| inner.listed(k, last)).collect()),
+            new_phone,
             ..Response::ok()
         }
     }

@@ -49,8 +49,10 @@ struct State {
     discover: tokio::sync::watch::Sender<Option<Transport>>,
     found: Option<(Transport, ProbeResult)>,
     action_pending: Option<Action>,
-    /// The window asks which of these phones to connect to, since then.
-    choosing: Option<(Vec<kite_ipc::PairedPhone>, Instant)>,
+    /// The window asks which phone is meant.
+    choosing: Option<Choosing>,
+    /// The address of the new phone that was picked there, while its pairing starts.
+    new_phone: Option<String>,
     /// The rows in the window; kept, so a redraw does not replace the rows under a click.
     phones: Rc<VecModel<SharedString>>,
     paired_phones: Rc<VecModel<PairedPhone>>,
@@ -350,6 +352,7 @@ fn main() -> Result<(), slint::PlatformError> {
         paired_phones: paired_phones.clone(),
         choices: choices.clone(),
         choosing: None,
+        new_phone: None,
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
@@ -718,9 +721,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             let _ = show(&ui, &c, &v);
         }
     });
-    let (c, r) = (cmds.clone(), redraw.clone());
+    let (c, r, handle) = (cmds.clone(), redraw.clone(), ui.as_weak());
     ui.on_choose_phone(move |row| {
-        connect_to_chosen(&c, row);
+        if let Some(ui) = handle.upgrade() {
+            use_chosen(&ui, &c, row);
+        }
         r();
     });
     let r = redraw.clone();
@@ -729,7 +734,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             // Cancel is where Connect was: the second half of a double click is not meant for it.
             if s.choosing
                 .as_ref()
-                .is_some_and(|(_, since)| since.elapsed() > DOUBLE_CLICK)
+                .is_some_and(|c| c.since.elapsed() > DOUBLE_CLICK)
             {
                 s.choosing = None;
             }
@@ -918,7 +923,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         };
         if let Some(transport) = with_state(|s| {
             (s.view.can_pair() && s.action_pending.is_none() && link(s, false).ready())
-                .then(|| transport(s, false))
+                .then(|| pairing_target(s))
                 .flatten()
         }) {
             ui.set_pair_by_cable(present::by_cable(&transport));
@@ -1204,9 +1209,9 @@ fn act(cmds: &UnboundedSender<Cmd>) {
         let cmd = match card.action {
             Action::Disconnect => Cmd::Disconnect,
             Action::Connect => {
-                let nearby = discovery(s).map_or(&[][..], |found| &found.nearby);
-                if nearby.len() > 1 {
-                    s.choosing = Some((nearby.to_vec(), Instant::now()));
+                let asks = discovery(s).and_then(Choosing::between);
+                if asks.is_some() {
+                    s.choosing = asks;
                     return;
                 }
                 let Some(transport) = transport(s, true) else {
@@ -1225,27 +1230,82 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     });
 }
 
-/// Connects to the phone at `row` of those the window asks about.
-fn connect_to_chosen(cmds: &UnboundedSender<Cmd>, row: i32) {
-    with_state(|s| {
-        let Some((phones, _)) = s.choosing.take() else {
-            return;
-        };
-        let Some(phone) = usize::try_from(row).ok().and_then(|i| phones.get(i)) else {
-            return;
-        };
-        let connect = Cmd::Connect {
-            transport: Transport::Wifi {
-                addr: None,
-                phone: Some(phone.key.clone()),
-            },
-            mode: s.settings.mode,
-            kill_switch: s.settings.kill_switch,
-        };
-        if s.action_pending.is_none() && cmds.send(connect).is_ok() {
-            s.action_pending = Some(Action::Connect);
+/// What the window asks, and since when. It stays as it was when it came up, whoever comes or goes meanwhile:
+/// a row under a click does not become another one.
+struct Choosing {
+    phones: Vec<kite_ipc::PairedPhone>,
+    /// The address of a new phone that is there too. It says nothing else about itself.
+    new_phone: Option<String>,
+    since: Instant,
+}
+
+#[derive(Debug, PartialEq)]
+enum Chosen {
+    /// The key of a paired phone.
+    Connect(String),
+    /// The address of the new phone.
+    Pair(String),
+}
+
+impl Choosing {
+    /// `None` when there is nothing to ask.
+    fn between(found: &Discovery) -> Option<Self> {
+        (found.nearby.len() + usize::from(found.new_phone.is_some()) > 1).then(|| Self {
+            phones: found.nearby.clone(),
+            new_phone: found.new_phone.clone(),
+            since: Instant::now(),
+        })
+    }
+
+    /// The new phone's row comes after the others.
+    fn at(self, row: i32) -> Option<Chosen> {
+        let row = usize::try_from(row).ok()?;
+        match self.phones.get(row) {
+            Some(phone) => Some(Chosen::Connect(phone.key.clone())),
+            None if row == self.phones.len() => self.new_phone.map(Chosen::Pair),
+            None => None,
         }
-    });
+    }
+}
+
+/// Connects to the phone at `row` of those the window asks about, or pairs the new one.
+fn use_chosen(ui: &AppWindow, cmds: &UnboundedSender<Cmd>, row: i32) {
+    let chosen = with_state(|s| s.choosing.take()).and_then(|c| c.at(row));
+    match chosen {
+        Some(Chosen::Connect(key)) => with_state(|s| {
+            let connect = Cmd::Connect {
+                transport: Transport::Wifi {
+                    addr: None,
+                    phone: Some(key),
+                },
+                mode: s.settings.mode,
+                kill_switch: s.settings.kill_switch,
+            };
+            if s.action_pending.is_none() && cmds.send(connect).is_ok() {
+                s.action_pending = Some(Action::Connect);
+            }
+        }),
+        // The same as the button for it, which is another one on Windows.
+        Some(Chosen::Pair(addr)) => {
+            with_state(|s| s.new_phone = Some(addr));
+            ui.invoke_pair_start();
+            with_state(|s| s.new_phone = None);
+        }
+        None => {}
+    }
+}
+
+/// Where a pairing goes: on WiFi to the new phone that was picked, or to the one that is there beside the paired
+/// ones.
+fn pairing_target(s: &State) -> Option<Transport> {
+    let mut target = transport(s, false)?;
+    if let Transport::Wifi { addr, .. } = &mut target {
+        if addr.is_none() {
+            let there = || discovery(s)?.new_phone.clone();
+            *addr = s.new_phone.clone().or_else(there);
+        }
+    }
+    Some(target)
 }
 
 fn render(ui: &AppWindow, tray: &Tray) {
@@ -1357,10 +1417,11 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_details(raw.into());
         ui.set_more_details(!card.details.is_empty());
-        let rows = s.choosing.as_ref().map(|(phones, _)| {
+        let rows = s.choosing.as_ref().map(|c| {
             ui.set_headline("Which phone?".into());
-            ui.set_detail(present::choice_detail(phones.len()).into());
-            present::choices(phones)
+            ui.set_detail(present::choice_detail(c.phones.len()).into());
+            ui.set_new_phone(c.new_phone.is_some());
+            present::choices(&c.phones)
         });
         let rows = rows.unwrap_or_default().into_iter().map(Into::into);
         sync(&s.choices, rows.collect());
@@ -1632,6 +1693,36 @@ mod tests {
     }
 
     #[test]
+    fn what_is_asked_stays_while_phones_come_and_go() {
+        let phone = |key: &str| kite_ipc::PairedPhone {
+            key: key.into(),
+            fingerprint: String::new(),
+            name: None,
+            last_used: false,
+        };
+        let found = |paired: &[&str], new: Option<&str>| Discovery {
+            nearby: paired.iter().map(|key| phone(key)).collect(),
+            new_phone: new.map(Into::into),
+            ..Discovery::default()
+        };
+        assert!(Choosing::between(&found(&[], None)).is_none());
+        assert!(Choosing::between(&found(&["a"], None)).is_none());
+        let pair = |addr: &str| Some(Chosen::Pair(addr.into()));
+        let connect = |key: &str| Some(Chosen::Connect(key.into()));
+        for (row, chosen) in [(0, connect("a")), (1, pair("new")), (2, None), (-1, None)] {
+            let mut there = found(&["a"], Some("new"));
+            let asked = Choosing::between(&there).unwrap();
+            // While the list is open another phone comes first, and another new one is there.
+            there = found(&["b", "a"], Some("other"));
+            assert_eq!(asked.at(row), chosen);
+            assert_eq!(Choosing::between(&there).unwrap().at(2), pair("other"));
+        }
+        // Without a new phone nothing comes after the paired ones.
+        let two = Choosing::between(&found(&["a", "b"], None)).unwrap();
+        assert_eq!(two.at(2), None);
+    }
+
+    #[test]
     fn a_phone_is_picked_with_the_keyboard_and_the_mouse() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
@@ -1697,5 +1788,15 @@ mod tests {
         screen.dispatch_event(WindowEvent::PointerPressed { position, button });
         screen.dispatch_event(WindowEvent::PointerReleased { position, button });
         assert_eq!(picked.take(), [0]);
+        // A new phone is the row after them.
+        ui.set_new_phone(true);
+        settle();
+        for _ in 0..5 {
+            press(Key::DownArrow);
+        }
+        press(Key::Return);
+        press(Key::UpArrow);
+        press(Key::Return);
+        assert_eq!(picked.take(), [3, 2]);
     }
 }
