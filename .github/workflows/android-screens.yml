@@ -1,8 +1,9 @@
 name: Android screens
 
 # Screenshots of the app's screens from an emulator, so the UI can be looked at without a phone.
-# Not on pull requests: the emulator is slow and the result is for looking, not gating. On main only
-# when something the app is built from changed.
+# The same run lets the app and the computer's daemon work together (android-and-computer.py). On pull requests
+# only when the app or that script changes, since the emulator is slow; on main when anything they are built
+# from changed.
 on:
   push:
     branches: [main]
@@ -12,6 +13,12 @@ on:
       - crates/kite-relay/**
       - Cargo.lock
       - crates/kite-cli/**
+      - scripts/android-screens.sh
+      - scripts/android-and-computer.py
+      - .github/workflows/android-screens.yml
+  pull_request:
+    paths:
+      - apps/android/**
       - scripts/android-screens.sh
       - scripts/android-and-computer.py
       - .github/workflows/android-screens.yml
