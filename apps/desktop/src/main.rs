@@ -63,6 +63,8 @@ struct State {
     data: Option<kite_ipc::DataUse>,
     speed_limits: Rc<VecModel<SharedString>>,
     settings_sent: u64,
+    /// Since when the link is lost.
+    lost: Option<Instant>,
     kite: Kite,
     /// The last look for a lost phone that the kite hopped for.
     looks: u32,
@@ -109,6 +111,8 @@ const FRAME: Duration = Duration::from_millis(33);
 const CLOUD_CYCLE_MS: f32 = 64_000.0;
 const CLOUD_STEP_MS: f32 = 128.0;
 const FAR_CLOUD_CYCLE_MS: f32 = 96_000.0;
+/// How long a link is lost before the user hears of it.
+const LOST_LONG: Duration = Duration::from_secs(10);
 /// Longest wait for the connection to end at Quit.
 const QUIT_WAIT: Duration = Duration::from_secs(12);
 /// How long the Done button says Paired before the next page.
@@ -353,6 +357,7 @@ fn main() -> Result<(), slint::PlatformError> {
         data: None,
         speed_limits: speed_limits.clone(),
         settings_sent: 0,
+        lost: None,
         kite,
         looks: 0,
         cloud_ms: CLOUD_CYCLE_MS * CLOUD_REST,
@@ -429,6 +434,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                         s.view = view;
                         follow_kill_switch(s, &told);
+                        tell_of_kill_switch(s, previous);
                         show_kite(s, previous, stopping);
                         answered
                     });
@@ -1050,6 +1056,33 @@ fn set_kill_switch(s: &mut State, cmds: &UnboundedSender<Cmd>, on: bool) {
     remember(s);
     if cmds.send(Cmd::SetKillSwitch { on }).is_ok() {
         s.settings_sent = s.settings_sent.wrapping_add(1);
+    }
+}
+
+/// With the window closed, a kill switch that holds the Internet must not go unnoticed.
+fn tell_of_kill_switch(s: &mut State, previous: Option<Tunnel>) {
+    if let Some(text) = present::kill_switch_notice(previous, &s.view).filter(|_| !s.open) {
+        notify::show(text);
+    }
+    if s.view.state() != Some(Tunnel::Reconnecting) {
+        s.lost = None;
+        return;
+    }
+    // Already told of when the app has just started.
+    if s.lost
+        .replace(s.lost.unwrap_or_else(Instant::now))
+        .is_none()
+        && previous.is_some()
+    {
+        // Most losses are over in a second or two.
+        Timer::single_shot(LOST_LONG, || {
+            with_state(|s| {
+                let blocks = s.view.status.as_ref().is_some_and(|st| st.kill_switch);
+                if blocks && !s.open && s.lost.is_some_and(|t| t.elapsed() + FRAME >= LOST_LONG) {
+                    notify::show(present::BLOCKED_NOTICE);
+                }
+            });
+        });
     }
 }
 
