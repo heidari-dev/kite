@@ -66,6 +66,10 @@ pub const NAME: &str = "kite0";
 const MTU: u16 = 1500;
 /// Bytes of packets that may wait between Windows and the tunnel, each way: a fifth of a second at 150 Mbit/s.
 const RING: u32 = 4 << 20;
+/// `ERROR_BUFFER_OVERFLOW`, Wintun's answer to a packet that has no room in the ring.
+const RING_FULL: i32 = 111;
+/// How long to wait then. Windows empties a full ring in some 30 ms at 1 Gbit/s.
+const RING_WAIT: Duration = Duration::from_millis(1);
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
 const ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 /// The Ethernet adapter's address and its gateway, in TEST-NET-2 (RFC 5737): programs that make up
@@ -241,6 +245,8 @@ struct Adapters<D> {
     ethernet: Option<mpsc::Receiver<Vec<u8>>>,
     /// Whose turn it is when both have packets.
     ethernet_first: bool,
+    /// Windows has not taken the packets of `kite0`'s ring yet, and there is no room for more.
+    full: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<D> Adapters<D> {
@@ -291,7 +297,20 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Adapters<D> {
         if !is_for(buf, &[ADDR, ETHERNET]) {
             return Poll::Ready(Ok(buf.len()));
         }
-        Pin::new(&mut self.kite0).poll_write(cx, buf)
+        let this = &mut *self;
+        loop {
+            if let Some(wait) = &mut this.full {
+                ready!(wait.as_mut().poll(cx));
+                this.full = None;
+            }
+            match Pin::new(&mut this.kite0).poll_write(cx, buf) {
+                // The stack would take this error, like any other, for the end of the adapter.
+                Poll::Ready(Err(e)) if e.raw_os_error() == Some(RING_FULL) => {
+                    this.full = Some(Box::pin(tokio::time::sleep(RING_WAIT)));
+                }
+                r => return r,
+            }
+        }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -554,6 +573,7 @@ where
         kite0: device,
         ethernet: Some(ethernet),
         ethernet_first: false,
+        full: None,
     };
     let token = CancellationToken::new();
     let work = async {
@@ -1009,6 +1029,8 @@ mod tests {
     struct Fake {
         left: usize,
         written: Vec<Vec<u8>>,
+        /// How it refuses the next writes, last first.
+        refuses: Vec<i32>,
     }
 
     impl AsyncRead for Fake {
@@ -1032,6 +1054,9 @@ mod tests {
             _: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<io::Result<usize>> {
+            if let Some(code) = self.refuses.pop() {
+                return Poll::Ready(Err(io::Error::from_raw_os_error(code)));
+            }
             self.written.push(buf.to_vec());
             Poll::Ready(Ok(buf.len()))
         }
@@ -1050,9 +1075,11 @@ mod tests {
             kite0: Fake {
                 left: 4,
                 written: Vec::new(),
+                refuses: Vec::new(),
             },
             ethernet: Some(ethernet),
             ethernet_first: false,
+            full: None,
         };
         for _ in 0..4 {
             packets.send(b"ether".to_vec()).await.unwrap();
@@ -1082,9 +1109,11 @@ mod tests {
             kite0: Fake {
                 left: 0,
                 written: Vec::new(),
+                refuses: Vec::new(),
             },
             ethernet: None,
             ethernet_first: false,
+            full: None,
         };
         let to = |ip: [u8; 4]| {
             let mut p = [0u8; 20];
@@ -1099,6 +1128,14 @@ mod tests {
         both.write_all(&to(ADDR.octets())).await.unwrap();
         both.write_all(&to(ETHERNET.octets())).await.unwrap();
         assert_eq!(both.kite0.written.len(), 2);
+        // No room for it yet: it waits and is written once. Any other error is one.
+        both.kite0.refuses = vec![RING_FULL; 3];
+        both.write_all(&to(ADDR.octets())).await.unwrap();
+        assert_eq!(both.kite0.written.len(), 3);
+        both.kite0.refuses = vec![38, RING_FULL];
+        let end = both.write_all(&to(ADDR.octets())).await.unwrap_err();
+        assert_eq!(end.raw_os_error(), Some(38));
+        assert_eq!(both.kite0.written.len(), 3);
     }
 
     const A: u64 = 0x0035_0080_0400_0000;
