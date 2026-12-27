@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The local date the data counter started. The bundled time zones are for Windows, which has none.
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 kite-ipc = { path = "../../crates/kite-ipc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
