@@ -95,6 +95,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev
       - if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace
+      # The runner is an administrator, so this can make a Wintun adapter.
+      - if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
+        run: |
+          scripts\fetch-wintun.ps1 target\debug\deps
+          cargo test --workspace -- --ignored wintuns_full_ring
+          if ($LASTEXITCODE) { exit 1 }
 
   deny:
     runs-on: ubuntu-latest

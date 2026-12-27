@@ -70,6 +70,9 @@ const RING: u32 = 4 << 20;
 const RING_FULL: i32 = 111;
 /// How long to wait then. Windows empties a full ring in some 30 ms at 1 Gbit/s.
 const RING_WAIT: Duration = Duration::from_millis(1);
+/// How often to wait for the same packet: 3 s at least, and up to 45 s where Windows' timers are coarse.
+/// Not a point in time, which a computer that slept would be past.
+const RING_WAITS: u32 = 3000;
 /// 198.18.0.0/15 is reserved for benchmarking, so it does not clash with a LAN.
 const ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 /// The Ethernet adapter's address and its gateway, in TEST-NET-2 (RFC 5737): programs that make up
@@ -247,6 +250,8 @@ struct Adapters<D> {
     ethernet_first: bool,
     /// Windows has not taken the packets of `kite0`'s ring yet, and there is no room for more.
     full: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// How often the packet that is being written has waited.
+    waits: u32,
 }
 
 impl<D> Adapters<D> {
@@ -306,9 +311,20 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Adapters<D> {
             match Pin::new(&mut this.kite0).poll_write(cx, buf) {
                 // The stack would take this error, like any other, for the end of the adapter.
                 Poll::Ready(Err(e)) if e.raw_os_error() == Some(RING_FULL) => {
+                    this.waits += 1;
+                    if this.waits > RING_WAITS {
+                        eprintln!(
+                            "kite: {} Windows takes no more packets from {NAME}",
+                            crate::session::stamp()
+                        );
+                        return Poll::Ready(Err(e));
+                    }
                     this.full = Some(Box::pin(tokio::time::sleep(RING_WAIT)));
                 }
-                r => return r,
+                r => {
+                    this.waits = 0;
+                    return r;
+                }
             }
         }
     }
@@ -574,6 +590,7 @@ where
         ethernet: Some(ethernet),
         ethernet_first: false,
         full: None,
+        waits: 0,
     };
     let token = CancellationToken::new();
     let work = async {
@@ -1080,6 +1097,7 @@ mod tests {
             ethernet: Some(ethernet),
             ethernet_first: false,
             full: None,
+            waits: 0,
         };
         for _ in 0..4 {
             packets.send(b"ether".to_vec()).await.unwrap();
@@ -1114,6 +1132,7 @@ mod tests {
             ethernet: None,
             ethernet_first: false,
             full: None,
+            waits: 0,
         };
         let to = |ip: [u8; 4]| {
             let mut p = [0u8; 20];
@@ -1128,14 +1147,87 @@ mod tests {
         both.write_all(&to(ADDR.octets())).await.unwrap();
         both.write_all(&to(ETHERNET.octets())).await.unwrap();
         assert_eq!(both.kite0.written.len(), 2);
-        // No room for it yet: it waits and is written once. Any other error is one.
-        both.kite0.refuses = vec![RING_FULL; 3];
-        both.write_all(&to(ADDR.octets())).await.unwrap();
-        assert_eq!(both.kite0.written.len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_ring_is_waited_for_and_a_dead_adapter_is_not() {
+        let mut both = Adapters {
+            kite0: Fake {
+                left: 0,
+                written: Vec::new(),
+                refuses: Vec::new(),
+            },
+            ethernet: None,
+            ethernet_first: false,
+            full: None,
+            waits: 0,
+        };
+        let mut packet = [0u8; 20];
+        packet[0] = 0x45;
+        packet[16..].copy_from_slice(&ADDR.octets());
+        // Full for a while, twice: each packet is written once.
+        for n in 1..=2 {
+            both.kite0.refuses = vec![RING_FULL; RING_WAITS as usize];
+            both.write_all(&packet).await.unwrap();
+            assert_eq!(both.kite0.written.len(), n);
+        }
+        // Whoever waits can be told to stop.
+        both.kite0.refuses = vec![RING_FULL; 1000];
+        let stopped = tokio::time::timeout(Duration::from_millis(20), both.write_all(&packet));
+        assert!(stopped.await.is_err());
+        // Full for ever.
+        both.kite0.refuses = vec![RING_FULL; 2 * RING_WAITS as usize];
+        let end = both.write_all(&packet).await.unwrap_err();
+        assert_eq!(end.raw_os_error(), Some(RING_FULL));
+        // Gone while it waits (ERROR_HANDLE_EOF), last first.
+        (both.full, both.waits) = (None, 0);
         both.kite0.refuses = vec![38, RING_FULL];
-        let end = both.write_all(&to(ADDR.octets())).await.unwrap_err();
+        let end = both.write_all(&packet).await.unwrap_err();
         assert_eq!(end.raw_os_error(), Some(38));
-        assert_eq!(both.kite0.written.len(), 3);
+        assert_eq!(both.kite0.written.len(), 2);
+    }
+
+    /// With a real adapter and the smallest ring that Wintun has, which is full all the time.
+    #[tokio::test]
+    #[ignore = "needs an administrator and wintun.dll beside the test; CI runs it"]
+    async fn wintuns_full_ring_does_not_end_the_tunnel() {
+        let dll = dll().unwrap();
+        let mut cfg = tun::Configuration::default();
+        cfg.tun_name("kite-ring")
+            .address(ADDR)
+            .netmask(Ipv4Addr::new(255, 255, 255, 252))
+            .mtu(MTU)
+            .up();
+        cfg.ring_capacity(128 << 10);
+        cfg.platform_config(|p| {
+            p.wintun_file(dll.as_os_str());
+        });
+        let mut both = Adapters {
+            kite0: tun::create_as_async(&cfg).unwrap(),
+            ethernet: None,
+            ethernet_first: false,
+            full: None,
+            waits: 0,
+        };
+        // UDP to the adapter's own address, to a port where nobody listens.
+        let mut packet = vec![0u8; 1400];
+        packet[..4].copy_from_slice(&[0x45, 0, 0x05, 0x78]);
+        (packet[8], packet[9]) = (64, 17);
+        packet[12..16].copy_from_slice(&GATEWAY.octets());
+        packet[16..20].copy_from_slice(&ADDR.octets());
+        packet[23] = 9;
+        packet[24..26].copy_from_slice(&1380u16.to_be_bytes());
+        let mut refused = None;
+        for _ in 0..100_000 {
+            if let Err(e) = both.kite0.write_all(&packet).await {
+                refused = e.raw_os_error();
+                break;
+            }
+        }
+        assert_eq!(refused, Some(RING_FULL), "the ring was never full");
+        for _ in 0..50_000 {
+            both.write_all(&packet).await.unwrap();
+        }
     }
 
     const A: u64 = 0x0035_0080_0400_0000;
