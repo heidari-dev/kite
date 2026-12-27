@@ -179,6 +179,11 @@ the phone's ADB interface (not the file transfer or camera one) with
 **The USB interface is busy.** Only one program can hold it. Run `adb start-server`, or close
 whatever runs `adb`.
 
+**Another tethering program says that `adb.exe` is in the way.** For a phone with a driver of its own
+Kite runs adb, also while it is not connected. Quit Kite from its tray icon, which ends Kite's adb;
+Disconnect does not. If an `adb.exe` is still there, another program started it, or a
+`kite connect --foreground` in a terminal.
+
 **The window says the service is not running.** Open Services, find Kite and start it.
 
 **The window says you are not allowed.** Your account is not in the local group `kite`. An

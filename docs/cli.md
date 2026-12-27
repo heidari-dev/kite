@@ -185,8 +185,8 @@ ways:
   package installs `51-kite-adb.rules`, which gives the group `kite` and the person at the console
   any device with an ADB interface (class ff, subclass 42, protocol 01) unless it also has a keyboard
   or mouse interface; replug the phone after installing. On Windows, a phone whose driver is not
-  WinUSB goes through the adb that the installer brings, which kite starts when no server runs, see
-  [windows.md](windows.md). Only one program can hold the interface: close `adb` or run
+  WinUSB goes through the adb that the installer brings, which kite starts when no server runs and which
+  ends with kite, see [windows.md](windows.md#phones-with-a-driver-of-their-own). Only one program can hold the interface: close `adb` or run
   `adb start-server` to let it have it.
 
 Kite explains what is missing:
@@ -417,7 +417,7 @@ unchanged: a phone that is not paired is refused as before.
 
 When you press Disconnect, or turn Kite off on the phone, while the phone stays plugged in, the
 daemon does not connect again by itself until the phone has been unplugged and plugged in again. After Quit in the
-desktop app it does not until the window is opened, or something connects on purpose. USB only: over WiFi
+desktop app it does not until the window is opened, or something connects or pairs on purpose. USB only: over WiFi
 the daemon only takes up a connection again that was lost, see `kite status`. A `--listen` address given to `kite connect` is not remembered; proxy mode uses the default.
 
 ## kite encrypted-dns

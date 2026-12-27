@@ -84,8 +84,12 @@ one). For those Kite goes through adb: when no adb server runs and the phone can
 directly, the Kite service starts the `adb.exe` that is installed next to `kite.exe`, waits for it,
 and uses it. You install nothing and click nothing; the phone asks once to allow this computer, as
 it does for any adb. A phone that works directly never starts adb, and an adb server that is running
-already (yours, from Android's platform-tools, say) is used as it is. The service stops the server it
-started when it stops.
+already (yours, from Android's platform-tools, say) is used as it is.
+
+While Kite's adb runs, it holds the phone, and another USB tethering program cannot use it. **Quit** in
+the tray menu ends it, and Kite does not start it again until you open the window, connect or pair. It
+also ends with the service. Disconnect alone leaves it running: Kite keeps asking the phone whether you
+tapped Connect on it. An adb server that Kite did not start is never stopped.
 
 If that does not work either (Kite says "USB: ... WinUSB driver"), bind WinUSB to the phone's
 **ADB interface** (not the MTP or camera one), for example with [Zadig](https://zadig.akeo.ie/):

@@ -8,12 +8,12 @@
 //! The installer checks the signature of the files, see `scripts/fetch-adb.ps1`.
 
 use std::io::{self, Write};
+use std::os::windows::io::OwnedHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
 /// Starts allowed in `WINDOW`, and the least time between two: a server that dies at once is
@@ -21,7 +21,7 @@ use tokio::time::{sleep, timeout};
 const MAX_STARTS: u32 = 3;
 const WINDOW: Duration = Duration::from_secs(10 * 60);
 const GAP: Duration = Duration::from_secs(30);
-/// Time `adb start-server` and then the first answer of the server may take.
+/// Time the first answer of the server may take.
 const READY: Duration = Duration::from_secs(10);
 const STOP: Duration = Duration::from_secs(5);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -55,55 +55,112 @@ impl Tries {
     }
 }
 
-static TRIES: Mutex<Tries> = Mutex::new(Tries::new());
-/// Whether this process started the server that runs now, and so stops it.
-static STARTED: AtomicBool = AtomicBool::new(false);
+/// A server that this process started, and the job that ends it with this process.
+struct Server {
+    process: Child,
+    _job: OwnedHandle,
+}
 
-/// Starts the bundled adb server and waits until it answers. False when it cannot be started
-/// (too many tries, no adb next to `kite.exe`, or no answer in time).
+struct Own {
+    server: Option<Server>,
+    tries: Tries,
+    held: bool,
+}
+
+impl Own {
+    const fn new() -> Self {
+        Self {
+            server: None,
+            tries: Tries::new(),
+            held: false,
+        }
+    }
+
+    fn running(&mut self) -> bool {
+        self.server
+            .as_mut()
+            .is_some_and(|s| matches!(s.process.try_wait(), Ok(None)))
+    }
+
+    /// Whether a server of ours runs, after starting one with `spawn` if none does and it is allowed.
+    fn ensure(&mut self, now: Instant, spawn: impl FnOnce() -> Option<Server>) -> bool {
+        if self.held {
+            return false;
+        }
+        if !self.running() && self.tries.take(now) {
+            self.server = spawn();
+        }
+        self.running()
+    }
+
+    /// Ends our server if it still runs, and gives it back to wait for.
+    fn kill(&mut self) -> Option<Server> {
+        let running = self.running();
+        let mut server = self.server.take().filter(|_| running)?;
+        // Only a server that dies by itself counts against the next start.
+        self.tries = Tries::new();
+        let _ = server.process.kill();
+        Some(server)
+    }
+}
+
+static OWN: Mutex<Own> = Mutex::new(Own::new());
+
+fn own() -> MutexGuard<'static, Own> {
+    OWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// While held, [`start`] starts nothing.
+pub fn hold(on: bool) {
+    own().held = on;
+}
+
+/// Starts the bundled adb server unless it runs already, and waits until it answers. False when it
+/// cannot be started (held, too many tries, no adb next to `kite.exe`, or no answer in time).
 pub async fn start() -> bool {
-    let allowed = TRIES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take(Instant::now());
-    let Some(adb) = allowed.then(adb_path).flatten() else {
-        return false;
-    };
-    // Set before the wait: a server that comes up after a timeout is still ours to stop.
-    STARTED.store(true, Ordering::Relaxed);
-    if !run(&adb, "start-server", READY).await {
+    if !own().ensure(Instant::now(), spawn) {
         return false;
     }
-    let up = timeout(READY, async {
+    timeout(READY, async {
         while crate::connect_local(crate::adb::SERVER).await.is_err() {
+            if !own().running() {
+                return false;
+            }
             sleep(Duration::from_millis(250)).await;
         }
+        true
     })
     .await
-    .is_ok();
-    if up {
-        // Not `eprintln!`: on a full disk that panics, and the log is a file.
-        let _ = writeln!(
-            io::stderr(),
-            "kite: started the adb server that comes with Kite"
-        );
-    }
-    up
+    .unwrap_or(false)
 }
 
-/// Stops the server that [`start`] started, so that `adb.exe` is free to be replaced.
+/// Stops the server that [`start`] started, and waits until the port, the phone and `adb.exe` are free.
+/// It ends that process and asks nothing of the port, where another program's server may listen by now.
 pub async fn stop() {
-    if STARTED.swap(false, Ordering::Relaxed) {
-        if let Some(adb) = adb_path() {
-            run(&adb, "kill-server", STOP).await;
+    let Some(mut server) = own().kill() else {
+        return;
+    };
+    let gone = timeout(STOP, async {
+        while matches!(server.process.try_wait(), Ok(None)) {
+            sleep(Duration::from_millis(10)).await;
         }
-    }
+    });
+    log(match gone.await {
+        Ok(()) => "stopped the adb server that comes with Kite",
+        Err(_) => "the adb server that comes with Kite does not end",
+    });
 }
 
-/// Runs `adb.exe arg` without a window; true if it exits with success in time.
-async fn run(adb: &Path, arg: &str, wait: Duration) -> bool {
-    let child = Command::new(adb)
-        .arg(arg)
+/// Not `eprintln!`: on a full disk that panics, and the log is a file.
+fn log(what: &str) {
+    let _ = writeln!(io::stderr(), "kite: {what}");
+}
+
+/// Runs the server without a window, as a child of this process: `adb start-server` would detach it,
+/// and then nothing tells it from the server of another program.
+fn spawn() -> Option<Server> {
+    let mut process = Command::new(adb_path()?)
+        .args(["nodaemon", "server"])
         // A port other than 5037 would be one nobody here asks.
         .env_remove("ANDROID_ADB_SERVER_PORT")
         .env_remove("ADB_SERVER_SOCKET")
@@ -111,11 +168,19 @@ async fn run(adb: &Path, arg: &str, wait: Duration) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .kill_on_drop(true)
-        .spawn();
-    match child {
-        Ok(mut child) => matches!(timeout(wait, child.wait()).await, Ok(Ok(s)) if s.success()),
-        Err(_) => false,
+        .spawn()
+        .inspect_err(|e| log(&format!("cannot start adb: {e}")))
+        .ok()?;
+    match kite_win::end_with_this_process(&process) {
+        Ok(job) => {
+            log("started the adb server that comes with Kite");
+            Some(Server { process, _job: job })
+        }
+        Err(e) => {
+            log(&format!("cannot keep hold of adb: {e}"));
+            let _ = process.kill();
+            None
+        }
     }
 }
 
@@ -175,5 +240,53 @@ mod tests {
         assert!(!tries.take(t0 + GAP * 3));
         // A new window starts after it has passed.
         assert!(tries.take(t0 + WINDOW + Duration::from_secs(1)));
+    }
+    /// Stands in for adb: runs for a minute, without a port or a phone.
+    fn stand_in() -> Option<Server> {
+        let process = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = kite_win::end_with_this_process(&process).unwrap();
+        Some(Server { process, _job: job })
+    }
+
+    #[test]
+    fn a_stop_that_was_asked_for_leaves_the_next_start_free() {
+        let now = Instant::now();
+        let mut own = Own::new();
+        for _ in 0..MAX_STARTS * 2 {
+            assert!(own.ensure(now, stand_in));
+            // One is enough.
+            assert!(own.ensure(now, || unreachable!()));
+            let mut ended = own.kill().unwrap();
+            assert!(!ended.process.wait().unwrap().success());
+            assert!(own.kill().is_none());
+        }
+    }
+
+    #[test]
+    fn a_server_that_died_is_not_ours_to_stop_and_counts() {
+        let now = Instant::now();
+        let mut own = Own::new();
+        assert!(own.ensure(now, stand_in));
+        let server = own.server.as_mut().unwrap();
+        server.process.kill().unwrap();
+        server.process.wait().unwrap();
+        assert!(own.kill().is_none());
+        assert!(!own.ensure(now, || unreachable!()));
+        assert!(own.ensure(now + GAP, stand_in));
+        own.kill().unwrap();
+    }
+
+    #[test]
+    fn nothing_starts_while_held() {
+        let mut own = Own::new();
+        own.held = true;
+        assert!(!own.ensure(Instant::now(), || unreachable!()));
+        own.held = false;
+        assert!(own.ensure(Instant::now(), stand_in));
+        own.kill().unwrap();
     }
 }
