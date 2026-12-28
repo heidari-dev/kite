@@ -1771,6 +1771,90 @@ mod tests {
     }
 
     #[test]
+    fn unblocking_the_internet_is_asked_about_first() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        screen.set_size(PhysicalSize::new(396, 524));
+        let last = Rc::new(RefCell::new(None));
+        let l = last.clone();
+        ui.on_second_click(move |label| second_click(&l, label));
+        let unblocked = Rc::new(RefCell::new(0));
+        let u = unblocked.clone();
+        ui.on_unblock(move || *u.borrow_mut() += 1);
+        ui.set_headline("Not connected".into());
+        ui.set_action_label("Try again".into());
+        ui.set_blocked(true);
+        ui.show().unwrap();
+        screen.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let settle = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, 396);
+                });
+            }
+        };
+        settle();
+        let press = |key: Key| {
+            let text = SharedString::from(char::from(key));
+            screen.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            screen.dispatch_event(WindowEvent::KeyReleased { text });
+            settle();
+        };
+        // The button above "Try again".
+        let position = LogicalPosition::new(198.0, 430.0);
+        let click = || {
+            let button = PointerEventButton::Left;
+            screen.dispatch_event(WindowEvent::PointerPressed { position, button });
+            screen.dispatch_event(WindowEvent::PointerReleased { position, button });
+            settle();
+        };
+        click();
+        assert!(ui.get_unblock_card());
+
+        // The keyboard is on Cancel. What comes too soon after the click does nothing, Escape always does.
+        press(Key::Return);
+        assert!(ui.get_unblock_card());
+        press(Key::Escape);
+        assert!(!ui.get_unblock_card());
+        // It is back on the button that asked.
+        press(Key::Return);
+        assert!(ui.get_unblock_card());
+        last.take();
+        press(Key::Return);
+        assert!(!ui.get_unblock_card(), "Cancel");
+        assert_eq!(*unblocked.borrow(), 0);
+
+        // The question does not outlive the block, nor wait behind a connection that starts.
+        for over in [
+            |ui: &AppWindow, yes: bool| ui.set_blocked(!yes),
+            |ui: &AppWindow, yes: bool| ui.set_action_pending(if yes { "…" } else { "" }.into()),
+        ] {
+            last.take();
+            click();
+            assert!(ui.get_unblock_card());
+            over(&ui, true);
+            settle();
+            over(&ui, false);
+            settle();
+            assert!(!ui.get_unblock_card());
+        }
+
+        last.take();
+        click();
+        press(Key::Backtab);
+        press(Key::Return);
+        assert_eq!(*unblocked.borrow(), 0, "too soon after the click");
+        last.take();
+        press(Key::Return);
+        assert_eq!(*unblocked.borrow(), 1);
+        assert!(!ui.get_unblock_card());
+    }
+
+    #[test]
     fn the_end_of_the_first_page_is_in_reach_with_large_text() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
