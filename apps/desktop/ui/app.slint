@@ -924,8 +924,9 @@ component UnblockCard inherits Rectangle {
             return reject;
         }
         body := VerticalLayout {
+            // Flat enough to fit where the buttons were, up to a text size of 125 %.
             padding: 12px;
-            spacing: 6px;
+            spacing: 4px;
             Text {
                 text: root.question;
                 font-size: 14px * Theme.text-scale;
@@ -940,7 +941,6 @@ component UnblockCard inherits Rectangle {
                 wrap: word-wrap;
             }
             HorizontalLayout {
-                padding-top: 4px;
                 spacing: 8px;
                 alignment: end;
                 Btn {
