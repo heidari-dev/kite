@@ -201,32 +201,52 @@ where
     let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>(2);
     let acked = Notify::new();
     let in_flight = AtomicBool::new(false);
-    let usb_reader = read_usb(dev_r, remote, data_tx, &acked, &in_flight);
-    let local_writer = write_local(data_rx, local_w, out_tx.clone(), remote);
-    let local_reader = read_local(local_r, out_tx, &acked, &in_flight, remote, max);
     let usb_writer = write_usb(dev_w, out_rx);
-    tokio::pin!(usb_reader, local_writer, local_reader, usb_writer);
-    tokio::select! {
-        biased;
-        r = &mut usb_reader => {
-            r?;
-            // The phone closed the stream. What it sent before is still on its way to `local`:
-            // the reader is done and has dropped its end of the channel, so the writer ends when
-            // that is empty. The USB writer stays up meanwhile, for the OKAYs that are left.
-            let drain = async {
-                tokio::select! {
-                    r = &mut local_writer => r,
-                    r = &mut usb_writer => r,
+    tokio::pin!(usb_writer);
+    let close = out_tx.clone();
+    let (ended, writing) = {
+        let usb_reader = read_usb(dev_r, remote, data_tx, &acked, &in_flight);
+        let local_writer = write_local(data_rx, local_w, out_tx.clone(), remote);
+        let local_reader = read_local(local_r, out_tx, &acked, &in_flight, remote, max);
+        tokio::pin!(usb_reader, local_writer, local_reader);
+        tokio::select! {
+            biased;
+            r = &mut usb_reader => match r {
+                Err(e) => (Err(e), true),
+                // The phone closed the stream. What it sent before is still on its way to `local`:
+                // the reader is done and has dropped its end of the channel, so the writer ends when
+                // that is empty. The USB writer stays up meanwhile, for the OKAYs that are left.
+                Ok(()) => {
+                    let drain = async {
+                        tokio::select! {
+                            r = &mut local_writer => (r, true),
+                            r = &mut usb_writer => (r, false),
+                        }
+                    };
+                    let late = "the tunnel did not take the last data";
+                    timeout(STEP, drain).await.unwrap_or_else(|_| {
+                        (Err(io::Error::new(io::ErrorKind::TimedOut, late)), true)
+                    })
                 }
-            };
-            timeout(STEP, drain).await.map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "the tunnel did not take the last data")
-            })?
+            },
+            r = &mut local_writer => {
+                if r.is_err() {
+                    // The tunnel is gone, seen here before its reader saw it: the phone is still told.
+                    let _ = close.try_send(Packet::new(CLSE, LOCAL_ID, remote, Vec::new()));
+                }
+                (r, true)
+            }
+            r = &mut local_reader => (r, true),
+            r = &mut usb_writer => (r, false),
         }
-        r = &mut local_writer => r,
-        r = &mut local_reader => r,
-        r = &mut usb_writer => r,
+    };
+    // A header without its data would make the phone take the next connection for the rest of it. The
+    // loops above are gone, so the writer ends once what they queued is out.
+    drop(close);
+    if writing {
+        let _ = timeout(STEP, usb_writer).await;
     }
+    ended
 }
 
 async fn read_usb<R: AsyncRead + Unpin>(
@@ -734,6 +754,32 @@ mod tests {
         let m = phone.await.unwrap();
         assert_eq!((m.command, m.arg0, m.arg1), (CLSE, LOCAL_ID, 5));
         assert!(session.await.unwrap().is_ok());
+    }
+
+    /// The tunnel ends while a packet is on its way and more data comes from the phone, as at Quit in the
+    /// middle of an upload.
+    #[tokio::test]
+    async fn a_packet_on_its_way_goes_out_whole_when_the_tunnel_ends() {
+        // Only the header fits, so the data is still to come when the tunnel goes away.
+        let (host, mut device) = duplex(wire::HEADER_LEN);
+        let (mut mine, theirs) = duplex(1 << 17);
+        let session = tokio::spawn(serve(host, theirs, 5, MAX_DATA));
+        mine.write_all(&[7; 3000]).await.unwrap();
+        let mut header = [0; wire::HEADER_LEN];
+        device.read_exact(&mut header).await.unwrap();
+        drop(mine);
+        let more = wire::encode(WRTE, 5, LOCAL_ID, &[1; 100]).unwrap();
+        let (mut r, mut w) = tokio::io::split(device);
+        w.write_all(&more).await.unwrap();
+        // The local side has failed by now; nothing of the packet has been read since its header.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut data = vec![0; 3000];
+        r.read_exact(&mut data).await.unwrap();
+        assert_eq!(data, vec![7; 3000]);
+        let m = wire::read_message(&mut r).await.unwrap();
+        assert_eq!((m.command, m.arg0, m.arg1), (CLSE, LOCAL_ID, 5));
+        drop((r, w));
+        assert!(timeout(STEP, session).await.unwrap().unwrap().is_err());
     }
 
     /// A phone on a bus: a read ends when it is full or at a short packet, and nothing marks the end of
