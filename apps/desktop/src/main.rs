@@ -730,17 +730,11 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     });
     let r = redraw.clone();
     ui.on_choose_cancel(move || {
-        with_state(|s| {
-            // Cancel is where Connect was: the second half of a double click is not meant for it.
-            if s.choosing
-                .as_ref()
-                .is_some_and(|c| c.since.elapsed() > DOUBLE_CLICK)
-            {
-                s.choosing = None;
-            }
-        });
+        with_state(|s| s.choosing = None);
         r();
     });
+    let last = RefCell::new(None);
+    ui.on_second_click(move |label| second_click(&last, label));
 
     let (r, ui_weak, c, v) = (redraw.clone(), ui.as_weak(), cmds.clone(), visible.clone());
     tray.on_open(move || {
@@ -1194,6 +1188,19 @@ fn change_data(cmds: &UnboundedSender<Cmd>, cmd: Cmd, change: impl FnOnce(&mut k
     });
 }
 
+/// Whether a click on the button that says `label` is the second half of a double click that began on another
+/// one in its place: Cancel is where Connect was. The same button again is a new try.
+fn second_click(last: &RefCell<Option<(Instant, SharedString)>>, label: SharedString) -> bool {
+    let mut last = last.borrow_mut();
+    let again = last
+        .as_ref()
+        .is_some_and(|(at, was)| *was != label && at.elapsed() < DOUBLE_CLICK);
+    if !again {
+        *last = Some((Instant::now(), label));
+    }
+    again
+}
+
 /// The window and tray share one in-flight request.
 fn act(cmds: &UnboundedSender<Cmd>) {
     with_state(|s| {
@@ -1230,13 +1237,12 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     });
 }
 
-/// What the window asks, and since when. It stays as it was when it came up, whoever comes or goes meanwhile:
+/// What the window asks. It stays as it was when it came up, whoever comes or goes meanwhile:
 /// a row under a click does not become another one.
 struct Choosing {
     phones: Vec<kite_ipc::PairedPhone>,
     /// The address of a new phone that is there too. It says nothing else about itself.
     new_phone: Option<String>,
-    since: Instant,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1253,7 +1259,6 @@ impl Choosing {
         (found.nearby.len() + usize::from(found.new_phone.is_some()) > 1).then(|| Self {
             phones: found.nearby.clone(),
             new_phone: found.new_phone.clone(),
-            since: Instant::now(),
         })
     }
 
@@ -1720,6 +1725,16 @@ mod tests {
         // Without a new phone nothing comes after the paired ones.
         let two = Choosing::between(&found(&["a", "b"], None)).unwrap();
         assert_eq!(two.at(2), None);
+    }
+
+    #[test]
+    fn the_second_half_of_a_double_click_does_not_undo_the_first() {
+        let last = RefCell::new(None);
+        assert!(!second_click(&last, "Connect".into()));
+        assert!(second_click(&last, "Cancel".into()));
+        assert!(!second_click(&last, "Connect".into()), "a new try");
+        last.borrow_mut().as_mut().unwrap().0 = Instant::now().checked_sub(DOUBLE_CLICK).unwrap();
+        assert!(!second_click(&last, "Cancel".into()));
     }
 
     #[test]
