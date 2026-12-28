@@ -1308,6 +1308,10 @@ export component AppWindow inherits Window {
     property <bool> overflow: Theme.text-scale > 1.25;
     /// Text so large that the theme switch and the full picture push something out of the window.
     property <bool> huge-text: Theme.text-scale > 1.5;
+    /// What the page needs beyond its measure, see `end`.
+    out property <length> extra;
+    /// How far the last row lies past the end of the page.
+    out property <length> cut: end.past;
     property <length> sky-height: root.pair-card || root.choosing || root.huge-text ? 136px : 190px;
     /// Settings was closed, so the keyboard goes back to its button.
     property <bool> settings-closed;
@@ -1338,7 +1342,7 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
-    changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; }
+    changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; self.extra = 0px; }
     changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
@@ -1405,7 +1409,7 @@ export component AppWindow inherits Window {
         // A page taller than the window scrolls: large text, a long error or WiFi settings.
         // shortcut: with large text the rows of Settings that wrap are measured too low, so it gets some room on
         // top, or its end is out of reach. Goes once the toolkit measures them at the width they get.
-        content-height: max(self.height, body.preferred-height)
+        content-height: max(self.height, body.preferred-height) + root.extra
             + (root.settings-page && root.huge-text ? 120px * Theme.text-scale : 0px);
         interactive: self.content-height > self.height;
 
@@ -1413,6 +1417,8 @@ export component AppWindow inherits Window {
             width: content.width;
             height: content.content-height;
             padding: 16px;
+            // With the spacing before `end`, which has no height, as much as at the top.
+            padding-bottom: 8px;
             spacing: 8px;
 
             if !root.settings-page: HorizontalLayout {
@@ -1670,7 +1676,14 @@ export component AppWindow inherits Window {
                 canceled => { root.choose-cancel(); }
                 revealed(y, h) => { root.reveal(y, h); }
             }
-            if !root.settings-page: Rectangle { vertical-stretch: 1; }
+            if !root.settings-page: Rectangle {
+                vertical-stretch: 1;
+                changed height => {
+                    if root.extra > 0px && self.height > 1px {
+                        root.extra = max(0px, root.extra - self.height);
+                    }
+                }
+            }
             // Before the Cancel row, so the keyboard reaches Done first.
             if !root.settings-page && root.pair-phone-fingerprint != "": PairDone {
                 min-height: 48px;
@@ -2163,6 +2176,15 @@ export component AppWindow inherits Window {
                     }
                     revealed(y, h) => { root.reveal(y, h); }
                 }
+            }
+
+            // Rows that wrap are measured at the width their text would like, so with large text the page is
+            // measured too low and its last rows would be out of reach. Here is where it really ends. What it
+            // then has too much, the free row above the buttons gives back.
+            end := Rectangle {
+                height: 0px;
+                property <length> past: self.y + 8px - body.height;
+                changed past => { if self.past > 1px { root.extra += self.past; } }
             }
         }
     }
