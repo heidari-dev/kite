@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tun::AbstractDevice;
 use tun2proxy::{ArgDns, Args, CancellationToken, Connector};
 
@@ -243,14 +243,15 @@ async fn remove_ethernet() -> io::Result<()> {
 }
 
 /// An adapter that is closed away from the runtime's worker. Closing one takes Windows up to seconds, and the
-/// only worker has the tunnel to end meanwhile: the phone would be left with half a packet.
-struct Closing<D: Send + 'static>(Option<D>);
+/// only worker has the tunnel to end meanwhile: the phone would be left with half a packet. The sender goes
+/// after the adapter, which tells the other end that it is closed.
+struct Closing<D: Send + 'static>(Option<(D, oneshot::Sender<()>)>);
 
 impl<D: Send + Unpin + 'static> Closing<D> {
     fn open(&mut self) -> io::Result<Pin<&mut D>> {
         self.0
             .as_mut()
-            .map(Pin::new)
+            .map(|(adapter, _)| Pin::new(adapter))
             .ok_or_else(|| io::ErrorKind::NotConnected.into())
     }
 }
@@ -635,8 +636,9 @@ where
     let connects = std::sync::Arc::<kite_link::connects::Connects>::default();
 
     let (packets, ethernet) = mpsc::channel(ETHERNET_QUEUE);
+    let (closing, closed) = oneshot::channel();
     let device = Adapters {
-        kite0: Closing(Some(device)),
+        kite0: Closing(Some((device, closing))),
         ethernet: Some(ethernet),
         ethernet_first: false,
         full: None,
@@ -682,7 +684,7 @@ where
         );
         proxied.and(tunneled.map(drop).map_err(io::Error::from))
     };
-    tokio::pin!(work);
+    let mut work = Box::pin(work);
     // From the moment the tunnel is told to end, the routes, the DNS rule and the block come off at
     // once, beside the tasks winding down, so the computer is back on its own network whatever
     // those tasks do. The tasks get TEARDOWN, then they are dropped.
@@ -707,6 +709,9 @@ where
             undone
         },
     );
+    // The next tunnel must not find the adapter while it closes: it would take it for its own, and lose it.
+    drop(work);
+    let _ = tokio::time::timeout(TEARDOWN, closed).await;
     if kill_switch && !stopped.get() {
         return result.and(cleaned).and(Err(io::Error::other(
             "the tunnel ended; traffic stays blocked until `kite restore`",
@@ -1154,12 +1159,14 @@ mod tests {
             .unwrap();
         let (other, waits) = channel();
         let (closed, other_ran) = channel();
-        let adapter = Closing(Some(Slow(waits, closed)));
+        let (closing, gone) = oneshot::channel();
+        let adapter = Closing(Some((Slow(waits, closed), closing)));
         runtime.spawn(async move {
             tokio::spawn(async move { other.send(()) });
             drop(adapter);
         });
         assert!(other_ran.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(gone.blocking_recv().is_err());
     }
 
     #[tokio::test]
