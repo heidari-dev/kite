@@ -13,11 +13,12 @@ pub mod mdns;
 pub mod usb;
 pub mod usbmux;
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
@@ -110,7 +111,15 @@ impl AsyncWrite for Stream {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut *self {
             Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Memory(s) | Self::Usb(s, _) => Pin::new(s).poll_shutdown(cx),
+            Self::Memory(s) => Pin::new(s).poll_shutdown(cx),
+            // A tunnel's runtime ends with the tunnel, and would cut the bridge off in the middle of a packet.
+            Self::Usb(s, bridge) => {
+                ready!(Pin::new(s).poll_shutdown(cx))?;
+                if !bridge.is_finished() {
+                    let _ = ready!(Pin::new(bridge).poll(cx));
+                }
+                Poll::Ready(Ok(()))
+            }
         }
     }
 }
@@ -231,5 +240,26 @@ mod tests {
                 Err(oneshot::error::TryRecvError::Closed)
             ));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_usb_stream_waits_for_what_is_on_its_way() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (client, mut server) = tokio::io::duplex(64);
+        let (sent, mut out) = tokio::sync::oneshot::channel();
+        let bridge = tokio::spawn(async move {
+            let mut data = Vec::new();
+            server.read_to_end(&mut data).await.unwrap();
+            // A phone that takes the rest slowly.
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            sent.send(data).unwrap();
+        });
+        let mut s = Stream::Usb(client, bridge);
+        s.write_all(b"the last packet").await.unwrap();
+        s.shutdown().await.unwrap();
+        assert_eq!(out.try_recv().unwrap(), b"the last packet");
+        // Asked again, it does not wait for a task that is gone.
+        s.shutdown().await.unwrap();
     }
 }
