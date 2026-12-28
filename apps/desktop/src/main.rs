@@ -1855,6 +1855,95 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_first_page_is_in_reach_with_large_text() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        screen.set_size(PhysicalSize::new(396, 524));
+        ui.show().unwrap();
+        let settle = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+            for _ in 0..8 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, 396);
+                });
+            }
+            pixels
+        };
+        ui.set_action_label("Try again".into());
+        let short = |ui: &AppWindow| {
+            ui.set_limit_reached(false);
+            ui.set_counts_data(false);
+            ui.set_more_details(false);
+            ui.set_headline("Ready to connect".into());
+            ui.set_detail("".into());
+        };
+        let limit = |ui: &AppWindow| {
+            ui.set_limit_reached(true);
+            ui.set_counts_data(true);
+            ui.set_data_amount("3 MB of 0.003 GB".into());
+            ui.set_data_part(1.0);
+            ui.set_headline("Data limit reached".into());
+            ui.set_detail(
+                "Kite disconnected at 0.003 GB and uses no more of the phone's data.".into(),
+            );
+        };
+        let failed = |ui: &AppWindow| {
+            ui.set_more_details(true);
+            ui.set_headline("Phone not found on WiFi".into());
+            ui.set_detail(
+                "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a VPN on, \
+                 allow LAN access in it."
+                    .into(),
+            );
+        };
+        type Set = fn(&AppWindow);
+        let states: [(&str, Set); 3] = [("short", short), ("limit", limit), ("failed", failed)];
+        for scale in [1.0, 1.25, 1.5, 2.25] {
+            ui.global::<Theme>().set_text_scale(scale);
+            for (name, state) in states {
+                short(&ui);
+                state(&ui);
+                settle();
+                assert!(ui.get_cut() <= 1.0, "{name} at {scale}: {}", ui.get_cut());
+                if scale == 1.0 {
+                    assert_eq!(ui.get_extra(), 0.0, "{name}");
+                }
+                if name != "limit" {
+                    continue;
+                }
+                // "Reset counter", at the end of the page on the right: its label takes two lines with large
+                // text, and none of it is drawn at the button's upper or lower edge.
+                let position = LogicalPosition::new(198.0, 100.0);
+                screen.dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.0,
+                    delta_y: -5000.0,
+                });
+                let drawn = settle();
+                let at = |x: usize, y: usize| drawn[y * 396 + x];
+                let (right, bottom) = (370, 505);
+                let fill = at(right, bottom);
+                assert_ne!(fill, at(right, 520), "no button at the end, {scale}");
+                let top = (0..bottom).rev().find(|&y| at(right, y) != fill).unwrap() + 1;
+                for y in [top + 2, top + 3, bottom - 1, bottom] {
+                    let clear = (230..right).all(|x| at(x, y) == fill);
+                    assert!(clear, "a label is cut at {scale}, {} px high", bottom - top);
+                }
+            }
+            // A page that was long leaves no empty room behind.
+            short(&ui);
+            settle();
+            assert!(ui.get_cut() <= 1.0);
+            if scale <= 1.5 {
+                assert!(ui.get_extra() <= 1.0, "{scale}: {}", ui.get_extra());
+            }
+        }
+    }
+
+    #[test]
     fn a_phone_is_picked_with_the_keyboard_and_the_mouse() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
