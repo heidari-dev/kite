@@ -473,9 +473,12 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
 
 /// The view as the found phone sees it: `paired` says whether that phone is paired with this
 /// computer, whatever other phones are stored.
-pub fn for_phone(view: &View, found: Option<&Discovery>) -> View {
+pub fn for_phone(view: &View, found: Option<&Discovery>, link: Link) -> View {
     let mut view = view.clone();
-    view.paired = usize::from(found.is_some_and(|d| d.paired));
+    // Nobody looked, so it may be any of the paired ones.
+    if link != Link::WifiUnseen {
+        view.paired = usize::from(found.is_some_and(|d| d.paired));
+    }
     // Pairing is the next step, whatever the last connect said (most often that it was not paired).
     if found.is_some_and(|d| !d.paired) {
         if let Some(status) = view.status.as_mut() {
@@ -907,8 +910,11 @@ mod tests {
         let c = card(&v, Mode::Tun, wifi_link(true, false));
         assert!(!c.enabled && c.detail.contains("Share over WiFi"));
         // Nobody looked, as after login: the tray offers Connect all the same.
-        assert!(card(&v, Mode::Tun, Link::WifiUnseen).enabled);
-        assert_eq!(tray_line(&v, Link::WifiUnseen, None), "Not connected");
+        let unseen = for_phone(&v, None, Link::WifiUnseen);
+        assert!(card(&unseen, Mode::Tun, Link::WifiUnseen).enabled);
+        assert_eq!(tray_line(&unseen, Link::WifiUnseen, None), "Not connected");
+        let missing = for_phone(&v, None, Link::WifiRelay);
+        assert!(!card(&missing, Mode::Tun, Link::WifiRelay).enabled);
         v.paired = 0;
         assert!(!card(&v, Mode::Tun, Link::WifiUnseen).enabled);
         let c = card(&v, Mode::Tun, wifi_link(true, true));
@@ -1080,7 +1086,7 @@ mod tests {
             Some("the phone is not paired with this computer"),
         );
         stored.paired = 3;
-        let v = for_phone(&stored, Some(&found(false)));
+        let v = for_phone(&stored, Some(&found(false)), USB);
         assert!(pair_ready(&v, USB));
         assert_eq!(kite_state(&v, None, false), Show::Disconnected);
         let c = card(&v, Mode::Tun, USB);
@@ -1089,11 +1095,11 @@ mod tests {
         assert_eq!(c.icon, Icon::Disconnected);
         assert!(!c.enabled);
 
-        let v = for_phone(&stored, Some(&found(true)));
+        let v = for_phone(&stored, Some(&found(true)), USB);
         assert!(!pair_ready(&v, USB));
         assert_eq!(v.failure(), stored.failure());
         // Not probed yet: the last error stays.
-        let v = for_phone(&stored, None);
+        let v = for_phone(&stored, None, USB);
         assert!(v.failure().is_some());
     }
 

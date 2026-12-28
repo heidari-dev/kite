@@ -1055,7 +1055,7 @@ fn probe_result(s: &State) -> Option<&ProbeResult> {
 }
 
 fn phone_view(s: &State) -> View {
-    present::for_phone(&s.view, discovery(s))
+    present::for_phone(&s.view, discovery(s), link(s, false))
 }
 
 /// For the connections of this window, and in the service for those that start without it.
