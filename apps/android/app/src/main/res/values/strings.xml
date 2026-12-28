@@ -35,6 +35,9 @@
     <string name="connect_timeout">The computer did not connect. Check that Kite is open on it.</string>
 
     <string name="developer_options">Open Developer options</string>
+    <string name="developer_help_title">Developer options are hidden</string>
+    <string name="developer_help">Open About phone and tap Build number seven times. Then come back here for USB debugging.\n\nOn a Samsung, Build number is under Software information. On a Xiaomi, tap OS version instead.</string>
+    <string name="about_phone">Open About phone</string>
 
     <!-- First run: three steps, a dot each. -->
     <string name="stepper">Step %1$d of 3</string>

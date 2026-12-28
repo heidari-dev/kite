@@ -1129,10 +1129,33 @@ class MainActivity : Activity() {
     }
 
     private fun openDeveloperOptions() {
+        // While they are hidden Android only says "Please enable developer options first", not how.
+        if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1) {
+            openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.developer_help_title)
+            .setMessage(R.string.developer_help)
+            .setPositiveButton(R.string.about_phone) { _, _ -> openSettings(Settings.ACTION_DEVICE_INFO_SETTINGS) }
+            .apply {
+                // These may tell 0 for options that are on, as for USB debugging.
+                if (Build.VERSION.SDK_INT >= HIDES_USB_DEBUGGING) {
+                    setNegativeButton(R.string.developer_options) { _, _ ->
+                        openSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    }
+                } else {
+                    setNegativeButton(R.string.cancel, null)
+                }
+            }
+            .show()
+    }
+
+    private fun openSettings(page: String) {
         try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            startActivity(Intent(page))
         } catch (e: ActivityNotFoundException) {
-            // Hidden until Developer options is turned on, and missing on some builds.
+            // Missing on some builds.
             try {
                 startActivity(Intent(Settings.ACTION_SETTINGS))
             } catch (_: ActivityNotFoundException) {
