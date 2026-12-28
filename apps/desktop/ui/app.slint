@@ -899,6 +899,68 @@ component BlockMicrosoftCard inherits Rectangle {
     }
 }
 
+/// What lifting the kill switch's block means, asked in the place of the buttons. The keyboard starts on Cancel.
+component UnblockCard inherits Rectangle {
+    callback cancel();
+    callback unblock();
+    callback second-click(string) -> bool;
+    callback revealed(length, length);
+    property <string> question: "Unblock the Internet?";
+    property <string> cost: "This computer then goes online without the phone and its VPN.";
+
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: Theme.primary;
+    background: Theme.surface;
+    min-height: body.preferred-height;
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+        body := VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text {
+                text: root.question;
+                font-size: 14px * Theme.text-scale;
+                font-weight: 700;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.cost;
+                font-size: 14px * Theme.text-scale;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 8px;
+                alignment: end;
+                Btn {
+                    text: "Unblock";
+                    clicked => { if !root.second-click(self.text) { root.unblock(); } }
+                    revealed(y, h) => { root.revealed(y, h); }
+                }
+                Btn {
+                    text: "Cancel";
+                    primary: true;
+                    description: root.question + " " + root.cost;
+                    init => { self.take-focus(); }
+                    clicked => { if !root.second-click(self.text) { root.cancel(); } }
+                    revealed(y, h) => { root.revealed(y, h); }
+                }
+            }
+        }
+    }
+}
+
 /// One half of the theme switch: a radio button drawn as an icon.
 component ThemeHalf inherits Rectangle {
     in property <string> label;
@@ -1302,6 +1364,12 @@ export component AppWindow inherits Window {
     property <string> guides: "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md";
     /// The key of the paired phone whose removal is being asked about.
     property <string> removing;
+    property <bool> asking-unblock;
+    /// The question was canceled, so the keyboard goes back to the button that asked it.
+    property <bool> unblock-canceled;
+    property <bool> can-unblock: !root.settings-page && root.blocker == "" && root.blocked && !root.pairing && !root.choosing;
+    /// The question goes with what it is about, and when a connection starts.
+    out property <bool> unblock-card: root.asking-unblock && root.can-unblock && root.action-pending == "";
     property <bool> show-details: false;
     property <bool> copied: false;
     property <bool> command-copied: false;
@@ -1339,6 +1407,7 @@ export component AppWindow inherits Window {
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
     changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; }
+    changed unblock-card => { if !self.unblock-card { self.asking-unblock = false; } }
     changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
         if self.pair-elevating { self.settings-page = false; }
@@ -1680,14 +1749,32 @@ export component AppWindow inherits Window {
                 clicked => { root.pair-confirm(); }
                 revealed(y, h) => { root.reveal(y, h); }
             }
-            if !root.settings-page && root.blocker == "" && root.blocked && !root.pairing && !root.choosing: Btn {
+            if root.can-unblock && !root.unblock-card: Btn {
                 text: "Unblock the Internet";
                 description: "Without the phone, over this computer's own connection";
                 enabled: root.action-pending == "";
-                clicked => { root.unblock(); }
+                init => {
+                    if root.unblock-canceled {
+                        root.unblock-canceled = false;
+                        self.take-focus();
+                    }
+                }
+                clicked => { if !root.second-click(self.text) { root.asking-unblock = true; } }
                 revealed(y, h) => { root.reveal(y, h); }
             }
-            if !root.settings-page && root.blocker == "" && root.limit-reached && !root.pairing: HorizontalLayout {
+            if root.unblock-card: UnblockCard {
+                second-click(label) => { return root.second-click(label); }
+                cancel => {
+                    root.unblock-canceled = true;
+                    root.asking-unblock = false;
+                }
+                unblock => {
+                    root.asking-unblock = false;
+                    root.unblock();
+                }
+                revealed(y, h) => { root.reveal(y, h); }
+            }
+            if !root.settings-page && root.blocker == "" && root.limit-reached && !root.pairing && !root.unblock-card: HorizontalLayout {
                 spacing: 8px;
                 Btn {
                     min-height: 48px;
@@ -1713,7 +1800,7 @@ export component AppWindow inherits Window {
                     revealed(y, h) => { root.reveal(y, h); }
                 }
             }
-            if !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing): HorizontalLayout {
+            if !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing) && !root.unblock-card: HorizontalLayout {
                 spacing: 8px;
                 Btn {
                     min-height: 48px;
