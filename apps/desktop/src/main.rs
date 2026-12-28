@@ -1033,7 +1033,10 @@ fn wifi_addr(s: &State, connect: bool) -> Result<Option<String>, &'static str> {
 fn link(s: &State, connect: bool) -> Link {
     let found = discovery(s).is_some();
     if s.settings.wifi {
-        present::wifi_link(wifi_addr(s, connect).is_ok(), found)
+        match present::wifi_link(wifi_addr(s, connect).is_ok(), found) {
+            Link::WifiRelay if !s.open => Link::WifiUnseen,
+            link => link,
+        }
     } else {
         present::usb_link(&s.view.devices, s.picked.as_deref(), found)
     }

@@ -26,6 +26,8 @@ pub enum Link {
     UsbRelay,
     WifiAddress,
     WifiRelay,
+    /// The window is closed, and only it looks for a phone on WiFi.
+    WifiUnseen,
 }
 
 impl Link {
@@ -45,12 +47,13 @@ impl Link {
             Self::UsbRelay => "Waiting for Kite on your phone",
             Self::WifiAddress => "Check the WiFi address",
             Self::WifiRelay => "Phone not found on WiFi",
+            Self::WifiUnseen => "Not connected",
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Ready => "",
+            Self::Ready | Self::WifiUnseen => "",
             Self::UsbMissing => "Use a data cable, and turn on USB debugging on the phone.",
             Self::UsbNoAdb => {
                 "Turn it on in Developer options. Already on? Plug the cable in again and pick File \
@@ -461,7 +464,8 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 } else {
                     "Connect"
                 },
-                enabled: link.ready() && v.paired > 0,
+                // The service looks for the phone itself.
+                enabled: (link.ready() || link == Link::WifiUnseen) && v.paired > 0,
             }
         }
     }
@@ -587,6 +591,7 @@ pub fn tray_line(v: &View, link: Link, rate: Option<u64>) -> String {
             Link::WifiAddress => "Phone address needs fixing".into(),
             Link::WifiRelay => "WiFi phone not reachable".into(),
             _ if v.paired == 0 => "Not paired".into(),
+            Link::WifiUnseen => "Not connected".into(),
             _ => "Ready".into(),
         },
     }
@@ -901,7 +906,11 @@ mod tests {
         assert!(!c.enabled && c.detail.contains("address"));
         let c = card(&v, Mode::Tun, wifi_link(true, false));
         assert!(!c.enabled && c.detail.contains("Share over WiFi"));
+        // Nobody looked, as after login: the tray offers Connect all the same.
+        assert!(card(&v, Mode::Tun, Link::WifiUnseen).enabled);
+        assert_eq!(tray_line(&v, Link::WifiUnseen, None), "Not connected");
         v.paired = 0;
+        assert!(!card(&v, Mode::Tun, Link::WifiUnseen).enabled);
         let c = card(&v, Mode::Tun, wifi_link(true, true));
         assert!(!c.enabled && c.headline == "New phone found");
         let found = |paired, pair_requested| Discovery {
