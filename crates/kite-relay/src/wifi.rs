@@ -126,19 +126,41 @@ impl Drop for Ticket {
     }
 }
 
-/// Ends the connection within about half a minute once its other end is gone without a word: asleep,
-/// switched off or out of reach. Both ends use it, so neither shows a connection that is over. On Windows
-/// and macOS that is for a quiet connection; with data on its way the system decides when to give up.
+/// The phone's end: ends the connection within about half a minute once the computer is gone without a word:
+/// asleep, switched off or out of reach. Nobody waits for that, so the radio is left alone for longer.
 pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
+    let (quiet, again) = (Duration::from_secs(15), Duration::from_secs(5));
+    watch(stream, quiet, again, Duration::from_secs(30))
+}
+
+/// How long the phone may be silent before the computer takes it for gone. Well above the pauses of a bad link:
+/// what was sent in one of a few seconds is sent again in that time.
+pub const LOST: Duration = Duration::from_secs(10);
+
+/// The computer's end, where somebody waits for the word: the same within about [`LOST`]. On Windows and macOS
+/// that is for a quiet connection; with data on its way it takes `kite_win::give_up_after`, and on macOS the
+/// system decides.
+pub fn notice_a_lost_phone(stream: &TcpStream) -> std::io::Result<()> {
+    watch(stream, LOST / 2, Duration::from_secs(1), LOST)
+}
+
+/// Asks after the other end once the connection was `quiet`, and `again` until `lost`.
+fn watch(
+    stream: &TcpStream,
+    quiet: Duration,
+    again: Duration,
+    lost: Duration,
+) -> std::io::Result<()> {
     let socket = socket2::SockRef::from(stream);
+    let tries = (lost - quiet).as_secs() / again.as_secs();
     let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_secs(15))
-        .with_interval(Duration::from_secs(5))
-        .with_retries(3);
+        .with_time(quiet)
+        .with_interval(again)
+        .with_retries(tries as u32);
     socket.set_tcp_keepalive(&keepalive)?;
     // Keepalive waits while data is on its way, and that is sent again for up to a quarter of an hour.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    socket.set_tcp_user_timeout(Some(Duration::from_secs(30)))?;
+    socket.set_tcp_user_timeout(Some(lost))?;
     Ok(())
 }
 

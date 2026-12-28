@@ -62,6 +62,30 @@ pub fn data_dir() -> std::path::PathBuf {
         .join("Kite")
 }
 
+/// Ends the connection once data sent on it has had no answer for `limit`, in whole seconds. Left to itself Windows
+/// sends it again for longer the slower the connection was.
+pub fn give_up_after(stream: &tokio::net::TcpStream, limit: std::time::Duration) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, SOCKET, TCP_MAXRT};
+    let seconds = limit.as_secs() as u32;
+    // SAFETY: the socket is open for as long as `stream` is borrowed, and the option is read from four bytes that
+    // live through the call.
+    let r = unsafe {
+        setsockopt(
+            stream.as_raw_socket() as SOCKET,
+            IPPROTO_TCP,
+            TCP_MAXRT,
+            (&raw const seconds).cast(),
+            size_of::<u32>() as i32,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Connects to a TCP server on this computer, and fails at once when nothing listens on `addr`.
 /// A plain connect there keeps resending its SYN for about 2 s after the refusal, which every
 /// look for an adb server or usbmuxd would pay. A SYN that a full backlog drops is not sent again
@@ -122,7 +146,8 @@ async fn a_closed_local_port_is_refused_at_once() {
     );
 
     let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    connect_local(open.local_addr().unwrap()).await.unwrap();
+    let stream = connect_local(open.local_addr().unwrap()).await.unwrap();
+    give_up_after(&stream, std::time::Duration::from_secs(10)).unwrap();
 }
 
 /// Ends `child` when the returned job is closed, which Windows does when this process ends in whatever way.
