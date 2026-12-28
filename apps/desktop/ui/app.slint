@@ -1250,8 +1250,8 @@ export component AppWindow inherits Window {
     in-out property <string> pair-elevation-note;
 
     callback action();
-    /// Whether a click only ends a double click on the big button.
-    callback second-click() -> bool;
+    /// Whether a click on the button with this label only ends a double click on the one before it.
+    callback second-click(string) -> bool;
     callback choose-phone(int);
     callback choose-cancel();
     callback kite-visibility-changed();
@@ -1346,7 +1346,7 @@ export component AppWindow inherits Window {
     }
 
     function primary-action() {
-        if root.second-click() {
+        if root.second-click(root.primary-label) {
             return;
         }
         if root.pairing {
@@ -1693,7 +1693,7 @@ export component AppWindow inherits Window {
                     text: "Reset counter";
                     description: root.headline + ". " + root.detail;
                     // Connect comes to its place.
-                    clicked => { if !root.second-click() { root.reset-data(); } }
+                    clicked => { if !root.second-click(self.text) { root.reset-data(); } }
                     revealed(y, h) => { root.reveal(y, h); }
                 }
             }
