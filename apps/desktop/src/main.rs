@@ -810,8 +810,16 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             // A running tunnel keeps the kill switch it started with.
             if s.view.state().is_none_or(|st| st == Tunnel::Idle) {
                 set_kill_switch(s, &c, on);
+                if !on {
+                    unblock(s, &c);
+                }
             }
         });
+        r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_unblock(move || {
+        with_state(|s| unblock(s, &c));
         r();
     });
 
@@ -1061,6 +1069,13 @@ fn set_kill_switch(s: &mut State, cmds: &UnboundedSender<Cmd>, on: bool) {
     remember(s);
     if cmds.send(Cmd::SetKillSwitch { on }).is_ok() {
         s.settings_sent = s.settings_sent.wrapping_add(1);
+    }
+}
+
+/// Lifts what the kill switch left blocked when the last connection ended.
+fn unblock(s: &mut State, cmds: &UnboundedSender<Cmd>) {
+    if s.view.blocked() && s.action_pending.is_none() && cmds.send(Cmd::Disconnect).is_ok() {
+        s.action_pending = Some(Action::Disconnect);
     }
 }
 
@@ -1514,6 +1529,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let data = s.data.as_ref().or(data_use(v));
         ui.set_counts_data(data.is_some());
         ui.set_limit_reached(limit_reached);
+        ui.set_blocked(v.blocked());
         if let Some(d) = data {
             ui.set_data_used(kite_ipc::format_bytes(d.used).into());
             ui.set_data_since(present::since(d.since, &jiff::tz::TimeZone::system()).into());

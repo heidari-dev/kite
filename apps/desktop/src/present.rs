@@ -212,8 +212,7 @@ pub fn explain(raw: &str) -> (String, String) {
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     // First: it matters more than why the tunnel ended.
     let plain = if has(&["stays blocked"]) {
-        "The kill switch blocks the Internet. Try again, or turn the kill switch off and connect to lift it. \
-         Without the phone, restarting the computer lifts it."
+        "The kill switch blocks the Internet. Try again, or click Unblock the Internet."
     } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["several of your phones"]) {
@@ -361,11 +360,10 @@ pub fn speed_rows(mbps: Option<u32>) -> (Vec<String>, usize) {
 /// The page once the data limit has ended the connection.
 fn limit_card(v: &View, data: &DataUse) -> Card {
     let at = data.limit.map_or_else(String::new, format_limit);
-    let blocks = v.status.as_ref().is_some_and(|s| s.kill_switch);
     Card {
         icon: v.icon(),
         headline: "Data limit reached",
-        detail: if blocks {
+        detail: if v.blocked() {
             format!("Kite disconnected at {at}. The kill switch keeps the Internet blocked.")
         } else {
             format!("Kite disconnected at {at} and uses no more of the phone's data.")
@@ -670,8 +668,10 @@ mod tests {
         assert!(card(&v, Mode::Tun, USB)
             .detail
             .contains("keeps the Internet blocked"));
+        assert!(v.blocked());
         // The last bytes of a tunnel that is closing.
         v.status.as_mut().unwrap().state = State::Connected;
+        assert!(!v.blocked());
         assert_eq!(card(&v, Mode::Tun, USB).headline, "Connected");
     }
 

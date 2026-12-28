@@ -505,7 +505,7 @@ speed limit: off
 - `limit GB` disconnects once that much is used, up and down together. After that nothing connects, not
   by itself and not from the phone, until you raise the limit, turn it off or reset the counter. With
   the kill switch on, everything stays blocked then, as after any other lost connection, until
-  `kite disconnect`. Without it the computer goes back to its other connections, also to a hotspot of
+  `kite disconnect` or Unblock the Internet in the app. Without it the computer goes back to its other connections, also to a hotspot of
   the same phone.
 - `speed MBPS` goes no faster than that, each way, for all programs together. It applies to the running
   tunnel too. Name lookups are counted but do not wait.
