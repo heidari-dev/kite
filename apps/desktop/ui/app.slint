@@ -1225,6 +1225,8 @@ export component AppWindow inherits Window {
     in property <bool> data-limit-on;
     in property <string> data-limit;
     in property <bool> limit-reached;
+    /// The kill switch blocks the Internet and nothing connects.
+    in property <bool> blocked;
     in property <[string]> speed-limits;
     in property <int> speed-limit;
     in property <bool> locked;
@@ -1261,6 +1263,7 @@ export component AppWindow inherits Window {
     callback set-wifi-addr(string);
     callback set-mode(int);
     callback set-kill-switch(bool);
+    callback unblock();
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
     callback set-encrypted-dns(bool);
@@ -1669,6 +1672,13 @@ export component AppWindow inherits Window {
                 saving: root.pair-saving || root.pair-pending || root.pair-canceling;
                 paired: root.pair-paired;
                 clicked => { root.pair-confirm(); }
+                revealed(y, h) => { root.reveal(y, h); }
+            }
+            if !root.settings-page && root.blocker == "" && root.blocked && !root.pairing && !root.choosing: Btn {
+                text: "Unblock the Internet";
+                description: "Without the phone, over this computer's own connection";
+                enabled: root.action-pending == "";
+                clicked => { root.unblock(); }
                 revealed(y, h) => { root.reveal(y, h); }
             }
             if !root.settings-page && root.blocker == "" && root.limit-reached && !root.pairing: HorizontalLayout {

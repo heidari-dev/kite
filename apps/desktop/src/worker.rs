@@ -333,6 +333,13 @@ impl View {
             .filter(|d| d.full() && s.state == State::Idle)
     }
 
+    /// The kill switch blocks the Internet, and no connection is there or on its way.
+    pub fn blocked(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.state == State::Idle && !s.looking && s.kill_switch)
+    }
+
     /// The last connection attempt or link ended with an error and nothing is running. The data limit is
     /// not one: it did what the user asked for.
     pub fn failure(&self) -> Option<&str> {
