@@ -1395,7 +1395,10 @@ export component AppWindow inherits Window {
         height: root.height;
         content-width: self.width;
         // A page taller than the window scrolls: large text, a long error or WiFi settings.
-        content-height: max(self.height, body.preferred-height);
+        // shortcut: with large text the rows of Settings that wrap are measured too low, so it gets some room on
+        // top, or its end is out of reach. Goes once the toolkit measures them at the width they get.
+        content-height: max(self.height, body.preferred-height)
+            + (root.settings-page && root.huge-text ? 120px * Theme.text-scale : 0px);
         interactive: self.content-height > self.height;
 
         body := VerticalLayout {
