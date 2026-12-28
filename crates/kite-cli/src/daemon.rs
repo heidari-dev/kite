@@ -1363,21 +1363,29 @@ impl Daemon {
 
     async fn pair_start(&self, transport: kite_ipc::Transport, display: bool) -> Response {
         self.end_quit();
-        {
+        let left = {
             let mut inner = self.inner();
             if inner.closing {
                 return Response::err("the daemon is shutting down");
             }
             match &inner.pairing {
                 Pairing::Starting => return Response::err("a pairing is already in progress"),
-                Pairing::Waiting(_, deadline) if Instant::now() < *deadline => {
+                // Only the window's pairing says when it is given up. One that waits for a typed code may
+                // have been left with Ctrl+C or a code that is none, so a new start takes its place.
+                Pairing::Waiting(attempt, deadline)
+                    if attempt.display_id().is_some() && Instant::now() < *deadline =>
+                {
                     return Response::err("a pairing is already waiting for its code");
                 }
-                _ => inner.pairing = Pairing::Starting,
+                _ => std::mem::replace(&mut inner.pairing, Pairing::Starting),
             }
-        }
+        };
         // Inside the request timeout, so the marker is always reset.
         let attempt = timeout(PAIR_START_TIMEOUT, async {
+            if let Pairing::Waiting(attempt, _) = left {
+                // A phone on the cable takes one connection at a time.
+                attempt.into_io().close().await;
+            }
             let _slot = self.probe_slot.acquire().await.map_err(io::Error::other)?;
             let key = self.store.key()?;
             let name =
@@ -1923,6 +1931,52 @@ mod tests {
         );
         assert_eq!(relay.await.unwrap(), [false, false, true]);
         assert_eq!(pairing.peers(), vec![computer]);
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn a_new_pairing_replaces_one_whose_code_was_never_typed() {
+        let running = start("pair-again").await;
+        let daemon = daemon_at(&running);
+        let phone = kite_relay::noise::StaticKey::generate().unwrap();
+        let pairing = Arc::new(pair::Pairing::new(Vec::new()));
+        pairing.set_usb_foreground(true);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = kite_ipc::Transport::Wifi {
+            addr: Some(listener.local_addr().unwrap().to_string()),
+            phone: None,
+        };
+        let relay = {
+            let pairing = pairing.clone();
+            tokio::spawn(async move {
+                loop {
+                    pairing.open();
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let _ = pair::accept_android(stream, &phone, &pairing).await;
+                }
+            })
+        };
+        let user = tokio::spawn(async move {
+            loop {
+                if let Some(computer) = pairing.request() {
+                    pairing.answer(&computer, true);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        for _ in 0..2 {
+            let r = daemon.pair_start(transport.clone(), false).await;
+            assert!(r.ok, "{:?}", r.error);
+        }
+        // The window shows its code to somebody: that one is not taken away.
+        let r = daemon.pair_start(transport.clone(), true).await;
+        assert!(r.ok, "{:?}", r.error);
+        let id = r.display_pairing.unwrap().attempt;
+        assert!(!daemon.pair_start(transport, false).await.ok);
+        assert!(daemon.pair_display_answer(id, false).await.ok);
+        relay.abort();
+        user.abort();
         running.end().await;
     }
 

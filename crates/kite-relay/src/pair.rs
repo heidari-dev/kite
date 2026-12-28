@@ -1007,6 +1007,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         self.display_id
     }
 
+    /// Gives the pairing up; the stream is for the caller to close.
+    pub fn into_io(self) -> T {
+        self.session.into_io()
+    }
+
     /// Display mode: waits until `deadline` for the phone to report that its user typed the code,
     /// and returns the phone's key to show as a fingerprint. Nothing is trusted yet: whatever
     /// answered the dial (a rogue host on the LAN, a process on the adb port, an app holding the

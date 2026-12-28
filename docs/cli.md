@@ -105,7 +105,8 @@ This computer's key and the paired phones live in `$XDG_CONFIG_HOME/kite` (`~/.c
 `%APPDATA%\kite` on Windows): `key` and `phones`, readable only by you. kite refuses to use them
 if other users can read or write them. With the daemon they live in its state directory instead
 (`/var/lib/kite`), and `kite pair` asks the daemon to pair: it dials the phone, waits for the code
-you type, and gives it one try per pairing.
+you type, and gives it one try per pairing. A new `kite pair` takes the place of one that still waits
+for its code; while the desktop app shows a code it is refused.
 
 ## kite peers
 
@@ -543,8 +544,9 @@ uptime: 42s
 shows a tunnel started with `--foreground` instead: that kite listens on
 `$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`
 and `uptime`. If `XDG_RUNTIME_DIR` is unset or open to other users, such a kite still runs but
-prints `status unavailable`. `kite status` exits with 1 and prints `not connected` when nothing is
-running. On Windows only the service answers, not a `--foreground` tunnel. On macOS a `--foreground` kite listens on `kite.sock` in `TMPDIR`.
+prints `status unavailable`. `kite status` exits with 1 and prints `not connected` when nothing has
+connected since the service started; after a connection has ended it shows `state: idle` and exits
+with 0. On Windows only the service answers, not a `--foreground` tunnel. On macOS a `--foreground` kite listens on `kite.sock` in `TMPDIR`.
 
 ## kite restore
 

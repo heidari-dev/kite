@@ -531,16 +531,16 @@ fn parse_connect(args: &[String]) -> io::Result<Connect> {
             wifi = Some(it.next_if(|a| !a.starts_with("--")).cloned());
             continue;
         }
+        if !matches!(flag.as_str(), "--tcp" | "--serial" | "--listen") {
+            return Err(usage(format!("unknown option {flag}")));
+        }
         let value = it
             .next()
             .ok_or_else(|| usage(format!("{flag} needs a value")))?;
         match flag.as_str() {
             "--tcp" => relay = Some(value.clone()),
             "--serial" => serial = Some(value.clone()),
-            "--listen" => {
-                listen = value.parse().map_err(|_| usage("--listen takes IP:PORT"))?;
-            }
-            _ => return Err(usage(format!("unknown option {flag}"))),
+            _ => listen = value.parse().map_err(|_| usage("--listen takes IP:PORT"))?,
         }
     }
     // Anyone who can reach the proxy uses the phone's connection.
@@ -913,5 +913,7 @@ mod tests {
         ] {
             assert!(parse_connect(&args(bad)).is_err(), "{bad}");
         }
+        let e = parse_connect(&args("--fast")).unwrap_err().to_string();
+        assert!(e.contains("unknown option --fast"), "{e}");
     }
 }
