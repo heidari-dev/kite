@@ -1363,7 +1363,7 @@ impl Daemon {
 
     async fn pair_start(&self, transport: kite_ipc::Transport, display: bool) -> Response {
         self.end_quit();
-        {
+        let left = {
             let mut inner = self.inner();
             if inner.closing {
                 return Response::err("the daemon is shutting down");
@@ -1377,11 +1377,15 @@ impl Daemon {
                 {
                     return Response::err("a pairing is already waiting for its code");
                 }
-                _ => inner.pairing = Pairing::Starting,
+                _ => std::mem::replace(&mut inner.pairing, Pairing::Starting),
             }
-        }
+        };
         // Inside the request timeout, so the marker is always reset.
         let attempt = timeout(PAIR_START_TIMEOUT, async {
+            if let Pairing::Waiting(attempt, _) = left {
+                // A phone on the cable takes one connection at a time.
+                attempt.into_io().close().await;
+            }
             let _slot = self.probe_slot.acquire().await.map_err(io::Error::other)?;
             let key = self.store.key()?;
             let name =
