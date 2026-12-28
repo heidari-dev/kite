@@ -1301,6 +1301,9 @@ export component AppWindow inherits Window {
     property <bool> copied: false;
     property <bool> command-copied: false;
     property <bool> overflow: Theme.text-scale > 1.25;
+    /// Text so large that the theme switch and the full picture push something out of the window.
+    property <bool> huge-text: Theme.text-scale > 1.5;
+    property <length> sky-height: root.pair-card || root.choosing || root.huge-text ? 136px : 190px;
     /// Settings was closed, so the keyboard goes back to its button.
     property <bool> settings-closed;
     /// "Error details" was opened from the first page, so Back goes there.
@@ -1326,7 +1329,7 @@ export component AppWindow inherits Window {
     property <string> wifi-hint: "Same WiFi as the phone, or the phone's hotspot.";
     // The kite pauses once it is scrolled out of sight.
     out property <bool> show-kite: !root.settings-page
-        && content.content-y + 62px + (root.pair-card || root.choosing ? 136px : 190px) > 0px;
+        && content.content-y + 62px + root.sky-height > 0px;
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
@@ -1464,7 +1467,7 @@ export component AppWindow inherits Window {
             }
 
             if !root.settings-page: Sky {
-                height: root.pair-card || root.choosing ? 136px : 190px;
+                height: root.sky-height;
                 f: root.kite;
                 phase: Theme.reduced-motion ? 0.26 : root.cloud-phase;
                 far-phase: Theme.reduced-motion ? 0.26 : root.far-cloud-phase;
@@ -1750,11 +1753,17 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                VerticalLayout {
+                if !root.huge-text: VerticalLayout {
                     alignment: center;
                     ThemeSwitch {
                         picked(dark) => { root.set-dark(dark); }
                     }
+                }
+            }
+            if root.settings-page && root.huge-text: HorizontalLayout {
+                alignment: start;
+                ThemeSwitch {
+                    picked(dark) => { root.set-dark(dark); }
                 }
             }
 
@@ -1764,6 +1773,11 @@ export component AppWindow inherits Window {
                 min-height: list.preferred-height;
                 list := VerticalLayout {
                     spacing: 5px;
+                    // What the service keeps cannot be changed while it is away.
+                    if root.blocker != "": Note {
+                        text: root.blocker;
+                        accessible-live-region: AccessibleLiveness.polite;
+                    }
                     Heading { text: "Transport"; }
                     HorizontalLayout {
                         spacing: 6px;
@@ -1856,7 +1870,7 @@ export component AppWindow inherits Window {
                         text: "Kill switch";
                         subtitle: "Block traffic if the phone drops";
                         checked: root.kill-switch;
-                        enabled: root.mode == 0 && !root.locked;
+                        enabled: root.mode == 0 && !root.locked && root.blocker == "";
                         toggled(on) => { root.set-kill-switch(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
@@ -1864,7 +1878,7 @@ export component AppWindow inherits Window {
                         text: "Encrypted DNS";
                         subtitle: "Encrypt name lookups, through the phone";
                         checked: root.encrypted-dns;
-                        enabled: root.mode == 0;
+                        enabled: root.mode == 0 && root.blocker == "";
                         toggled(on) => { root.set-encrypted-dns(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
@@ -2037,6 +2051,7 @@ export component AppWindow inherits Window {
                     Toggle {
                         text: "Auto-connect on USB plug-in";
                         checked: root.auto-connect;
+                        enabled: root.blocker == "";
                         toggled(on) => { root.set-auto-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
@@ -2044,6 +2059,7 @@ export component AppWindow inherits Window {
                         text: "Let the phone start the connection";
                         subtitle: "With its Connect button, over USB";
                         checked: root.allow-phone-connect;
+                        enabled: root.blocker == "";
                         toggled(on) => { root.set-allow-phone-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
