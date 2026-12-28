@@ -242,6 +242,56 @@ async fn remove_ethernet() -> io::Result<()> {
     .await?
 }
 
+/// An adapter that is closed away from the runtime's worker. Closing one takes Windows up to seconds, and the
+/// only worker has the tunnel to end meanwhile: the phone would be left with half a packet.
+struct Closing<D: Send + 'static>(Option<D>);
+
+impl<D: Send + Unpin + 'static> Closing<D> {
+    fn open(&mut self) -> io::Result<Pin<&mut D>> {
+        self.0
+            .as_mut()
+            .map(Pin::new)
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+}
+
+impl<D: Send + 'static> Drop for Closing<D> {
+    fn drop(&mut self) {
+        let adapter = self.0.take();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || drop(adapter));
+        }
+    }
+}
+
+impl<D: AsyncRead + Send + Unpin + 'static> AsyncRead for Closing<D> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.open()?.poll_read(cx, buf)
+    }
+}
+
+impl<D: AsyncWrite + Send + Unpin + 'static> AsyncWrite for Closing<D> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.open()?.poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.open()?.poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.open()?.poll_shutdown(cx)
+    }
+}
+
 /// `kite0`, with what programs send on the Ethernet adapter. Answers go to `kite0` alone.
 struct Adapters<D> {
     kite0: D,
@@ -586,7 +636,7 @@ where
 
     let (packets, ethernet) = mpsc::channel(ETHERNET_QUEUE);
     let device = Adapters {
-        kite0: device,
+        kite0: Closing(Some(device)),
         ethernet: Some(ethernet),
         ethernet_first: false,
         full: None,
@@ -1083,6 +1133,33 @@ mod tests {
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    #[test]
+    fn a_slow_close_does_not_hold_up_the_only_worker() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+
+        /// Takes as long to close as another task needs to get its turn.
+        struct Slow(Receiver<()>, Sender<bool>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                let other_ran = self.0.recv_timeout(Duration::from_secs(5)).is_ok();
+                self.1.send(other_ran).unwrap();
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let (other, waits) = channel();
+        let (closed, other_ran) = channel();
+        let adapter = Closing(Some(Slow(waits, closed)));
+        runtime.spawn(async move {
+            tokio::spawn(async move { other.send(()) });
+            drop(adapter);
+        });
+        assert!(other_ran.recv_timeout(Duration::from_secs(10)).unwrap());
     }
 
     #[tokio::test]
