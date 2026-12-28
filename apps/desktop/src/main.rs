@@ -1814,8 +1814,8 @@ mod tests {
                     .into(),
             );
         };
-        let states: [(&str, &dyn Fn(&AppWindow)); 3] =
-            [("short", &short), ("limit", &limit), ("failed", &failed)];
+        type Set = fn(&AppWindow);
+        let states: [(&str, Set); 3] = [("short", short), ("limit", limit), ("failed", failed)];
         for scale in [1.0, 1.25, 1.5, 2.25] {
             ui.global::<Theme>().set_text_scale(scale);
             for (name, state) in states {
