@@ -1786,6 +1786,7 @@ mod tests {
                     r.render(&mut pixels, 396);
                 });
             }
+            pixels
         };
         ui.set_action_label("Try again".into());
         let short = |ui: &AppWindow| {
@@ -1825,6 +1826,27 @@ mod tests {
                 assert!(ui.get_cut() <= 1.0, "{name} at {scale}: {}", ui.get_cut());
                 if scale == 1.0 {
                     assert_eq!(ui.get_extra(), 0.0, "{name}");
+                }
+                if name != "limit" {
+                    continue;
+                }
+                // "Reset counter", at the end of the page on the right: its label takes two lines with large
+                // text, and none of it is drawn at the button's upper or lower edge.
+                let position = LogicalPosition::new(198.0, 100.0);
+                screen.dispatch_event(WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.0,
+                    delta_y: -5000.0,
+                });
+                let drawn = settle();
+                let at = |x: usize, y: usize| drawn[y * 396 + x];
+                let (right, bottom) = (370, 505);
+                let fill = at(right, bottom);
+                assert_ne!(fill, at(right, 520), "no button at the end, {scale}");
+                let top = (0..bottom).rev().find(|&y| at(right, y) != fill).unwrap() + 1;
+                for y in [top + 2, top + 3, bottom - 1, bottom] {
+                    let clear = (230..right).all(|x| at(x, y) == fill);
+                    assert!(clear, "a label is cut at {scale}, {} px high", bottom - top);
                 }
             }
             // A page that was long leaves no empty room behind.

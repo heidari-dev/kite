@@ -189,7 +189,9 @@ component Btn inherits Rectangle {
     out property <color> ink: !root.enabled ? (root.quiet ? Theme.muted.with-alpha(0.5) : Theme.muted)
         : root.primary ? Theme.on-primary : root.accent ? Theme.primary : (root.quiet && !ta.has-hover ? Theme.muted : Theme.text);
 
-    min-height: 44px;
+    /// The button gets this low, unless its label needs more: large text wraps.
+    in property <length> least: 44px;
+    min-height: max(root.least, label.preferred-height + 8px);
     border-radius: 8px;
     border-width: root.primary || root.quiet ? 0px : (root.selected || root.accent ? 2px : 1px);
     border-color: root.selected || (root.accent && root.enabled) ? Theme.primary : Theme.line;
@@ -231,7 +233,7 @@ component Btn inherits Rectangle {
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        Text {
+        label := Text {
             text: root.text;
             accessible-role: AccessibleRole.none;
             font-size: (root.primary || (root.accent && !root.quiet) ? 16px : 14px) * Theme.text-scale;
@@ -1686,7 +1688,7 @@ export component AppWindow inherits Window {
             }
             // Before the Cancel row, so the keyboard reaches Done first.
             if !root.settings-page && root.pair-phone-fingerprint != "": PairDone {
-                min-height: 48px;
+                least: 48px;
                 by-itself: root.pair-by-cable;
                 saving: root.pair-saving || root.pair-pending || root.pair-canceling;
                 paired: root.pair-paired;
@@ -1703,7 +1705,7 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.blocker == "" && root.limit-reached && !root.pairing: HorizontalLayout {
                 spacing: 8px;
                 Btn {
-                    min-height: 48px;
+                    least: 48px;
                     horizontal-stretch: 1;
                     accent: true;
                     text: "Change limit";
@@ -1716,7 +1718,7 @@ export component AppWindow inherits Window {
                     revealed(y, h) => { root.reveal(y, h); }
                 }
                 Btn {
-                    min-height: 48px;
+                    least: 48px;
                     horizontal-stretch: 1;
                     primary: true;
                     text: "Reset counter";
@@ -1729,7 +1731,7 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing): HorizontalLayout {
                 spacing: 8px;
                 Btn {
-                    min-height: 48px;
+                    least: 48px;
                     horizontal-stretch: 1;
                     // Orange is for what moves on, not for Cancel and Stop.
                     primary: !root.stops && !root.choosing && (!root.pairing || root.pair-step == 2);
