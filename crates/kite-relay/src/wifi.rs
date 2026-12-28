@@ -133,15 +133,15 @@ pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
     watch(stream, quiet, again, Duration::from_secs(30))
 }
 
-/// How long the phone may be silent before the computer takes it for gone. Well above the pauses of a bad link:
-/// what was sent in one of a few seconds is sent again in that time.
-pub const LOST: Duration = Duration::from_secs(10);
+/// How long the phone may be silent before the computer takes it for gone. A bad link has pauses of a few seconds
+/// and loses packets beside them: enough questions fit into this that one gets through.
+pub const LOST: Duration = Duration::from_secs(11);
 
-/// The computer's end, where somebody waits for the word: the same within about [`LOST`]. On Windows and macOS
-/// that is for a quiet connection; with data on its way it takes `kite_win::give_up_after`, and on macOS the
-/// system decides.
+/// The computer's end, where somebody waits for the word: the same within [`LOST`]. On Windows and macOS that is
+/// for a quiet connection. With data on its way Windows needs `kite_win::give_up_after`, and macOS decides alone.
 pub fn notice_a_lost_phone(stream: &TcpStream) -> std::io::Result<()> {
-    watch(stream, LOST / 2, Duration::from_secs(1), LOST)
+    let (quiet, again) = (Duration::from_secs(4), Duration::from_secs(1));
+    watch(stream, quiet, again, LOST)
 }
 
 /// Asks after the other end once the connection was `quiet`, and `again` until `lost`.
