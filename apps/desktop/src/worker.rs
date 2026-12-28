@@ -518,8 +518,15 @@ pub async fn run(
             shown = Some(view.clone());
         }
     };
+    let mut knows_phones = false;
     loop {
         w.poll(visible.load(Ordering::Relaxed)).await;
+        // With the window closed only the state is asked for, but the tray offers Connect only with a paired
+        // phone.
+        if !knows_phones && w.view.unreachable.is_none() {
+            w.read_peers().await;
+        }
+        knows_phones = w.view.unreachable.is_none();
         show(&w.view);
         #[cfg(windows)]
         kite_win::prefs::restore_icon();
@@ -1266,6 +1273,31 @@ mod tests {
             w.view.devices_error.as_deref(),
             Some("the adb server is not running")
         );
+    }
+
+    #[tokio::test]
+    async fn started_hidden_it_knows_that_a_phone_is_paired() {
+        let (path, _) = daemon("hidden", |req| match req {
+            Request::Status {} => Response {
+                status: Some(status(State::Idle, None)),
+                ..Response::ok()
+            },
+            Request::Peers {} => Response {
+                peers: Some(vec!["ab".into()]),
+                ..Response::ok()
+            },
+            _ => Response::ok(),
+        });
+        let (cmds, rx) = tokio::sync::mpsc::unbounded_channel();
+        cmds.send(Cmd::Quit).unwrap();
+        let first = std::cell::Cell::new(None);
+        let ended = run(path, rx, Arc::default(), |view| {
+            first.set(first.get().or(Some(view.paired)));
+        });
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .unwrap();
+        assert_eq!(first.get(), Some(1));
     }
 
     #[tokio::test]
