@@ -312,17 +312,25 @@ fn main() -> Result<(), slint::PlatformError> {
         return result;
     }
 
-    let _lock = match single_instance() {
-        Lock::Taken => {
-            // The copy that started at login may be hidden: ask it to show its window.
-            if !launch::dir().is_some_and(|d| launch::wake(&d)) {
-                eprintln!("kite-desktop: already running");
-            }
+    let mut lock = single_instance();
+    let started = Instant::now();
+    while matches!(lock, Lock::Taken) {
+        // The copy that started at login may be hidden: ask it to show its window.
+        if launch::dir().is_some_and(|d| launch::wake(&d)) {
             return Ok(());
         }
+        // One that is quitting cannot be asked, and is gone when its connection has ended.
+        if started.elapsed() > QUIT_WAIT {
+            eprintln!("kite-desktop: already running");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        lock = single_instance();
+    }
+    let _lock = match lock {
         Lock::Held(file) => Some(file),
         // Without a lock the app still runs; at worst there are two tray icons.
-        Lock::Unavailable => None,
+        _ => None,
     };
     let hidden = std::env::args().any(|a| a == "--hidden");
     let reduced = std::env::args().any(|a| a == "--reduced-motion");
@@ -750,6 +758,9 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         if asked.replace(true) || c.send(Cmd::Quit).is_err() {
             let _ = slint::quit_event_loop();
             return;
+        }
+        if let Some(dir) = launch::dir() {
+            launch::leave(&dir);
         }
         if let Some(ui) = ui_weak.upgrade() {
             ui.window()

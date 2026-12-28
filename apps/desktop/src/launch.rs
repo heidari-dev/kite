@@ -27,6 +27,11 @@ pub fn announce(dir: &Path) -> Option<TcpListener> {
     Some(listener)
 }
 
+/// This copy is quitting: a launch from now on waits for its lock instead of asking it for a window.
+pub fn leave(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(PORT_FILE));
+}
+
 /// Connects to the running copy named in `dir`. False when there is none to reach.
 pub fn wake(dir: &Path) -> bool {
     let port = std::fs::read_to_string(dir.join(PORT_FILE))
@@ -54,6 +59,8 @@ mod tests {
         let listener = announce(&dir).unwrap();
         assert!(wake(&dir));
         listener.accept().unwrap();
+        leave(&dir);
+        assert!(!wake(&dir), "it is quitting");
     }
 
     #[test]
