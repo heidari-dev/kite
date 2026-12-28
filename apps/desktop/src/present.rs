@@ -1067,7 +1067,7 @@ mod tests {
             "several of your phones are on this network (Galaxy S22 at 192.168.1.7:47810, LG G5 at \
              192.168.1.8:47810); pick one with --wifi ADDRESS",
         );
-        assert!(plain.contains("Click Connect"));
+        assert!(plain.contains("lets you pick"));
     }
 
     #[test]
