@@ -1547,7 +1547,10 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_speed_down(format_rate(v.down).into());
         let (step, fingerprint, note) = match &v.pair {
             Pair::Idle => (0, String::new(), String::new()),
-            Pair::Failed(why) => (0, String::new(), why.clone()),
+            Pair::Failed(why) => {
+                let why = present::link_error(why).map_or_else(|| why.clone(), Into::into);
+                (0, String::new(), why)
+            }
             Pair::Waiting { fingerprint } => (1, fingerprint.clone(), String::new()),
             #[cfg(not(windows))]
             Pair::Display { .. } | Pair::Confirm { .. } => (3, String::new(), String::new()),

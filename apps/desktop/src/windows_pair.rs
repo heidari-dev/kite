@@ -71,6 +71,9 @@ fn reason(bytes: &[u8]) -> Option<String> {
     if text.is_empty() || text.chars().any(char::is_control) {
         return None;
     }
+    if let Some(plain) = crate::present::link_error(text) {
+        return Some(plain.into());
+    }
     let mut chars = text.chars();
     chars
         .next()
@@ -787,6 +790,7 @@ mod tests {
             reason(b"the phone is busy").as_deref(),
             Some("The phone is busy")
         );
+        assert!(reason(b"early eof").unwrap().contains("was cut"));
         for bad in [&b"line\nbreak"[..], b"\xff\xfe", b"  "] {
             assert_eq!(reason(bad), None);
         }

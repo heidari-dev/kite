@@ -205,6 +205,28 @@ const DNS_DOWN: &str =
     "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
                         it off in Settings.";
 
+const NO_ANSWER: &str = "The phone did not answer. Open Kite on the phone and turn it on.";
+
+/// A link that was cut or says nothing, in words that are not the program's own.
+pub fn link_error(raw: &str) -> Option<&'static str> {
+    let low = raw.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&["phone did not answer", "handshake timed out"]) {
+        Some(NO_ANSWER)
+    } else if has(&[
+        "closed the tunnel",
+        "broken pipe",
+        "connection reset",
+        "forcibly closed",
+        "early eof",
+        "unexpected end of file",
+    ]) {
+        Some("The connection to the phone was cut. Check the cable or the WiFi, then try again.")
+    } else {
+        None
+    }
+}
+
 /// What to tell the user about an error text from the daemon or adb: a plain sentence, and the raw
 /// text when that says more than the sentence.
 pub fn explain(raw: &str) -> (String, String) {
@@ -217,7 +239,7 @@ pub fn explain(raw: &str) -> (String, String) {
     } else if has(&["unauthorized"]) {
         "Allow USB debugging on the phone, then try again."
     } else if has(&["several of your phones"]) {
-        "Several of your phones are on this WiFi. Click Connect to pick one."
+        "Several of your phones are on this WiFi. The button below lets you pick one."
     } else if has(&["several new phones"]) {
         "Several phones that are not paired are on this WiFi. Turn Share over WiFi off on all but one."
     } else if has(&["not paired", "no paired"]) {
@@ -227,8 +249,10 @@ pub fn explain(raw: &str) -> (String, String) {
          allow LAN access in it, or use USB."
     } else if has(&["not found", "no device", "no phone"]) {
         "The phone was not found. Check the cable and that USB debugging is on."
+    } else if let Some(plain) = link_error(raw) {
+        plain
     } else if has(&["did not answer", "not listening"]) {
-        "The phone did not answer. Open Kite on the phone and turn it on."
+        NO_ANSWER
     } else if has(&["no driver"]) {
         "Windows has no driver for this phone's USB debugging. Install the USB driver of the phone's maker, \
          or use WiFi."
@@ -974,6 +998,16 @@ mod tests {
         assert!(plain.contains("USB debugging"));
         assert!(whole.contains("R58M1234ABC"));
         assert_eq!(explain("").0, "");
+        for cut in [
+            "the relay closed the tunnel",
+            "i/o error: broken pipe",
+            "early eof",
+        ] {
+            let (plain, whole) = explain(cut);
+            assert!(plain.starts_with("The connection to the phone was cut."));
+            assert_eq!(whole, cut);
+        }
+        assert!(explain("handshake timed out").0.contains("did not answer"));
         // That the way out is closed comes before why the tunnel ended.
         let (plain, _) =
             explain("no phone answered; traffic stays blocked until `kite disconnect`");
