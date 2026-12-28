@@ -83,6 +83,16 @@ const SILENCE: Duration = Duration::from_secs(5);
 /// three more connections.
 const REST: Duration = Duration::from_secs(2);
 
+/// The resolvers close a connection on port 853 that was quiet for 10 s, and the next lookup then takes three
+/// round trips instead of one. A question before that keeps it.
+const NUDGE: Duration = Duration::from_secs(8);
+/// For how long after the last question of a program, so that an idle computer sends nothing.
+const IN_USE: Duration = Duration::from_secs(120);
+/// The id of such a question, which no other has, so its answer goes to nobody.
+const NUDGE_ID: u16 = 0;
+/// It asks for the root's SOA record, the same for everybody.
+const ROOT: [u8; HEADER + 5] = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 1];
+
 const HEADER: usize = 12;
 /// Longest head of an HTTP answer; real ones are below 1 KiB.
 const MAX_HEAD: usize = 8 * 1024;
@@ -177,7 +187,7 @@ impl Pending {
             q.fail();
             return None;
         }
-        while self.list.contains_key(&self.next) {
+        while self.next == NUDGE_ID || self.list.contains_key(&self.next) {
             self.next = self.next.wrapping_add(1);
         }
         let id = self.next;
@@ -255,6 +265,8 @@ struct Wire {
     https: Option<&'static str>,
     /// With HTTP: what is asked and not answered yet.
     asked: VecDeque<u16>,
+    /// The server soon closes a quiet connection. On port 443 they wait for minutes.
+    tires: bool,
 }
 
 enum Reply {
@@ -271,6 +283,7 @@ impl Wire {
                 How::Tls(_) | How::Plain => None,
             },
             asked: VecDeque::new(),
+            tires: matches!(server.how, How::Tls(_)),
         }
     }
 
@@ -605,6 +618,8 @@ where
     // At most one answer of 64 KiB and a read.
     let mut buf = Vec::with_capacity(2048);
     let mut silent = Instant::now() + SILENCE;
+    let mut last_used = Instant::now();
+    let mut nudge = last_used + NUDGE;
     let mut open = true;
     loop {
         if !open && pending.list.is_empty() {
@@ -641,6 +656,8 @@ where
                     if owed.is_none() {
                         silent = Instant::now() + SILENCE;
                     }
+                    last_used = Instant::now();
+                    nudge = last_used + NUDGE;
                     // Answers this far behind would come too late, and the list must not grow for ever.
                     if wire.asked.len() >= 4 * MAX_PENDING {
                         pending.add(q);
@@ -656,6 +673,10 @@ where
                 return Err(ErrorKind::TimedOut.into());
             }
             () = sleep_until(owed.unwrap_or(silent)), if owed.is_some() => pending.expire(),
+            () = sleep_until(nudge), if wire.tires && owed.is_none() && nudge < last_used + IN_USE => {
+                frame(NUDGE_ID, &ROOT, &mut out);
+                nudge = Instant::now() + NUDGE;
+            }
         }
     }
 }
@@ -735,6 +756,8 @@ mod tests {
         Answers,
         /// Answers one question, then closes.
         AnswersOnce,
+        /// Answers, and closes after 10 s without a question.
+        Tires,
         /// Takes questions and closes on the first.
         Closes,
         /// Takes questions and says nothing.
@@ -790,7 +813,8 @@ mod tests {
             return;
         };
         assert_eq!(s.get_ref().1.server_name(), None, "the name was sent");
-        while let Some(q) = next(&mut s, https).await {
+        let patience = Duration::from_secs(if server == Kind::Tires { 10 } else { 100_000 });
+        while let Ok(Some(q)) = timeout(patience, next(&mut s, https)).await {
             match server {
                 Kind::Swaps => {
                     let second = next(&mut s, https).await.unwrap();
@@ -948,6 +972,24 @@ mod tests {
         assert_eq!(x.recv().await.unwrap(), answered(&a));
         assert_eq!(y.recv().await.unwrap(), answered(&b));
         assert!(rig.said.lock().unwrap().iter().all(Option::is_none));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_in_use_outlives_a_pause_and_an_idle_one_ends() {
+        let rig = rig([Kind::Tires, Kind::Dead, Kind::Dead]);
+        for id in 0..4 {
+            let q = query(id, "name");
+            assert_eq!(rig.ask(&q).await, answered(&q));
+            tokio::time::sleep(Duration::from_secs(110)).await;
+        }
+        assert_eq!(rig.dials(), [1]);
+        // Nothing connects by itself after that, and the next question does.
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert_eq!(rig.dials(), [1]);
+        let q = query(9, "name");
+        assert_eq!(rig.ask(&q).await, answered(&q));
+        assert_eq!(rig.dials(), [1, 1]);
+        assert_eq!(*rig.said.lock().unwrap(), [None, None]);
     }
 
     #[tokio::test(start_paused = true)]
