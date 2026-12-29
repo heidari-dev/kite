@@ -127,8 +127,8 @@ fn pass(computer: TcpStream, from: Ipv4Addr, app: &UnixAddr) -> io::Result<()> {
     let socket = socket2::SockRef::from(&computer);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(15))
-        .with_interval(Duration::from_secs(5))
-        .with_retries(3);
+        .with_interval(Duration::from_secs(3))
+        .with_retries(5);
     socket.set_tcp_keepalive(&keepalive)?;
     socket.set_tcp_user_timeout(Some(Duration::from_secs(30)))?;
     let mut app = UnixStream::connect_addr(app)?;

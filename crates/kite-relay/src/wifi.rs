@@ -127,9 +127,10 @@ impl Drop for Ticket {
 }
 
 /// The phone's end: ends the connection within about half a minute once the computer is gone without a word:
-/// asleep, switched off or out of reach. Nobody waits for that, so the radio is left alone for longer.
+/// asleep, switched off or out of reach. Nobody waits for that, so the radio is left alone for longer;
+/// once an answer is missing it asks often enough for a link with pauses.
 pub fn notice_a_lost_peer(stream: &TcpStream) -> std::io::Result<()> {
-    let (quiet, again) = (Duration::from_secs(15), Duration::from_secs(5));
+    let (quiet, again) = (Duration::from_secs(15), Duration::from_secs(3));
     watch(stream, quiet, again, Duration::from_secs(30))
 }
 
