@@ -14,13 +14,14 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
     ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateIpNetEntry2,
-    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
-    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, GetIpNetEntry2, InitializeIpForwardEntry,
-    InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, SetInterfaceDnsSettings,
-    SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
-    DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
-    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_UNICASTIPADDRESS_ROW,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, FreeMibTable,
+    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, GetIpNetTable2,
+    InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
+    SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
+    DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
+    MIB_IPNET_TABLE2, MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
@@ -316,27 +317,35 @@ pub fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr, hardware: &[u8]) -> 
 
 /// Makes Windows ask anew for the hardware address of `dest` on the local network. After six questions without
 /// an answer it asks no more for a minute, and until then no connection gets through to a phone that is back.
+/// Meanwhile it also names the router as the way there, so the entry is looked for on every card.
 /// An entry that works or was set by hand stays. Needs administrator rights.
 pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
-    // SAFETY: `MIB_IPNET_ROW2` is plain data and all zeroes is valid before filling fields.
-    let mut net: MIB_IPNET_ROW2 = unsafe { std::mem::zeroed() };
-    net.Address = inet(dest);
-    net.InterfaceLuid = NET_LUID_LH {
-        Value: best_to(dest)?.luid,
+    let family = if dest.is_ipv4() { AF_INET } else { AF_INET6 };
+    let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
+    // SAFETY: `table` is writable; on success it points to a table that is freed below.
+    check(unsafe { GetIpNetTable2(family, &mut table) })?;
+    // SAFETY: the system filled `NumEntries` rows from `Table` on, and they live until the call to free them.
+    let rows = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!((*table).Table).cast::<MIB_IPNET_ROW2>(),
+            (*table).NumEntries as usize,
+        )
     };
-    // SAFETY: `net` is writable and names the entry by address and interface LUID.
-    match unsafe { GetIpNetEntry2(&mut net) } {
-        ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => return Ok(()),
-        code => check(code)?,
+    let mut result = Ok(());
+    for row in rows {
+        let stays = [NlnsPermanent, NlnsReachable].contains(&row.State);
+        if stays || ip_of(&row.Address).ok() != Some(dest) {
+            continue;
+        }
+        // SAFETY: `row` is an entry the system filled in.
+        match unsafe { DeleteIpNetEntry2(row) } {
+            ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => {}
+            code => result = result.and(check(code)),
+        }
     }
-    if [NlnsPermanent, NlnsReachable].contains(&net.State) {
-        return Ok(());
-    }
-    // SAFETY: `net` is the entry the call above filled in.
-    match unsafe { DeleteIpNetEntry2(&net) } {
-        ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => Ok(()),
-        code => check(code),
-    }
+    // SAFETY: the table came from `GetIpNetTable2` and nothing refers to it any more.
+    unsafe { FreeMibTable(table.cast()) };
+    result
 }
 
 /// Disables DAD on `luid` and installs a permanent neighbor entry for `gateway`, so Windows NCSI
