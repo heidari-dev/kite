@@ -2531,7 +2531,7 @@ mod tests {
 
     /// Programs send their first packet again after a second. The link has to be back by then.
     #[tokio::test]
-    async fn a_link_that_was_cut_is_back_within_a_second() {
+    async fn a_link_that_was_reset_is_back_within_a_second() {
         let d = start("cut-link").await;
         let daemon = daemon_at(&d);
         let phone = phone(&daemon.store).await;
@@ -2544,7 +2544,7 @@ mod tests {
                 let mut phone = tokio::net::TcpStream::connect(phone).await.unwrap();
                 tokio::select! {
                     _ = tokio::io::copy_bidirectional(&mut computer, &mut phone) => {}
-                    () = cutting.notified() => {}
+                    () = cutting.notified() => computer.set_zero_linger().unwrap(),
                 }
             }
         });
