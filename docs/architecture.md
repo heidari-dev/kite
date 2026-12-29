@@ -245,9 +245,11 @@ whether Kite runs or not.
   phone.
 - The kill switch also permits virtual adapters (Wintun, WireGuard, TAP-Windows, OpenVPN DCO), so a
   VPN on top of the tunnel works with it on; the VPN's own connection to its server still has to go
-  through `kite0` or the relay, since everything else on the network cards stays blocked. Dial-up
-  VPNs (IKEv2, SSTP, L2TP) look like PPPoE to Windows and stay blocked: use them with Kite's kill
-  switch off.
+  through `kite0` or the relay, since everything else on the network cards stays blocked. The
+  adapter of a dial-up VPN (IKEv2, SSTP, L2TP) has the same type as PPPoE's, which is the computer's own
+  Internet. So Kite asks Windows (RAS) four times a second about the one that carries the default route, and
+  permits that adapter alone, and only while it is a VPN whose own connection starts at `kite0`'s
+  address. The permit goes before the tunnel's routes do, and with Kite's process if that dies.
 - A VPN's own kill switch also covers Kite's connection to the phone. Over USB that is on the
   loopback and passes; over WiFi it is a LAN address, so the VPN needs its "allow LAN" setting.
 - If Kite stops while a VPN runs on top, the VPN's connection to its server falls back to the
