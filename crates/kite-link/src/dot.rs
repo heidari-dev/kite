@@ -620,6 +620,7 @@ where
     let mut silent = Instant::now() + SILENCE;
     let mut last_used = Instant::now();
     let mut nudge = last_used + NUDGE;
+    let mut unanswered = false;
     let mut open = true;
     loop {
         if !open && pending.list.is_empty() {
@@ -632,6 +633,7 @@ where
                 if n? == 0 {
                     return Ok(());
                 }
+                unanswered = false;
                 while let Some(reply) = wire.next(&mut buf)? {
                     let answered = match reply {
                         Reply::Message(message) => pending.answer(&message),
@@ -674,6 +676,11 @@ where
             }
             () = sleep_until(owed.unwrap_or(silent)), if owed.is_some() => pending.expire(),
             () = sleep_until(nudge), if wire.tires && owed.is_none() && nudge < last_used + IN_USE => {
+                // The way there is gone without a word. The next question finds a new one at once.
+                if unanswered {
+                    return Ok(());
+                }
+                unanswered = true;
                 frame(NUDGE_ID, &ROOT, &mut out);
                 nudge = Instant::now() + NUDGE;
             }
@@ -758,6 +765,8 @@ mod tests {
         AnswersOnce,
         /// Answers, and closes after 10 s without a question.
         Tires,
+        /// Answers one question, and nothing after it.
+        Fades,
         /// Takes questions and closes on the first.
         Closes,
         /// Takes questions and says nothing.
@@ -828,6 +837,11 @@ mod tests {
                 }
                 Kind::Closes => return,
                 Kind::Silent => {}
+                Kind::Fades => {
+                    reply(&mut s, &q, https).await;
+                    while next(&mut s, https).await.is_some() {}
+                    return;
+                }
                 _ => reply(&mut s, &q, https).await,
             }
         }
@@ -990,6 +1004,18 @@ mod tests {
         assert_eq!(rig.ask(&q).await, answered(&q));
         assert_eq!(rig.dials(), [1, 1]);
         assert_eq!(*rig.said.lock().unwrap(), [None, None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_died_in_a_pause_costs_the_next_question_nothing() {
+        let rig = rig([Kind::Fades, Kind::Dead, Kind::Dead]);
+        for id in 0..2 {
+            let (q, start) = (query(id, "name"), Instant::now());
+            assert_eq!(rig.ask(&q).await, answered(&q));
+            assert!(start.elapsed() < Duration::from_secs(1));
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        assert_eq!(rig.dials(), [1, 1]);
     }
 
     #[tokio::test(start_paused = true)]
