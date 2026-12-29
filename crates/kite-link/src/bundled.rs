@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
 /// Starts allowed in `WINDOW`, and the least time between two: a server that dies at once is
-/// not started again in a loop.
-const MAX_STARTS: u32 = 3;
+/// not started again in a loop. But some VPN clients close every TCP connection when they connect, which
+/// ends adb, and the phone has to be back within the 10 s that a lost link may take.
+const MAX_STARTS: u32 = 10;
 const WINDOW: Duration = Duration::from_secs(10 * 60);
-const GAP: Duration = Duration::from_secs(30);
+const GAP: Duration = Duration::from_secs(1);
 /// Time the first answer of the server may take.
 const READY: Duration = Duration::from_secs(10);
 const STOP: Duration = Duration::from_secs(5);
@@ -232,12 +233,13 @@ mod tests {
         let mut tries = Tries::new();
         assert!(tries.take(t0));
         // Not again at once, nor within the gap.
-        assert!(!tries.take(t0 + Duration::from_secs(1)));
-        assert!(!tries.take(t0 + GAP - Duration::from_secs(1)));
-        assert!(tries.take(t0 + GAP));
-        assert!(tries.take(t0 + GAP * 2));
-        // Three in the window is the most.
-        assert!(!tries.take(t0 + GAP * 3));
+        assert!(!tries.take(t0));
+        assert!(!tries.take(t0 + GAP / 2));
+        // Only so many in the window.
+        for n in 1..MAX_STARTS {
+            assert!(tries.take(t0 + GAP * n));
+        }
+        assert!(!tries.take(t0 + GAP * MAX_STARTS));
         // A new window starts after it has passed.
         assert!(tries.take(t0 + WINDOW + Duration::from_secs(1)));
     }
