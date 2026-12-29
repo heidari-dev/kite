@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
-/// Wait before the first dial after a link that was reset: a VPN client that closes every connection when it
-/// starts leaves the phone in reach, and programs repeat their first packet after a second. Not if the link
-/// was lost within [`MIN_BACKOFF`]: the phone takes 10 connections in 10 s.
+/// Wait before the first dial after a lost link: a VPN client that closes every connection when it starts
+/// leaves the phone in reach, and programs repeat their first packet after a second. Not if the link was
+/// lost within [`MIN_BACKOFF`]: the phone takes 10 connections in 10 s.
 const FIRST_WAIT: Duration = Duration::from_millis(200);
 /// The wait before the next dial, doubled up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
@@ -463,15 +463,6 @@ impl Started {
     }
 }
 
-/// Whether a reset ended the link, not silence. The error may be wrapped by the layers above the socket.
-fn was_reset(lost: &io::Error) -> bool {
-    let first: &(dyn std::error::Error + 'static) = lost;
-    std::iter::successors(Some(first), |e| e.source()).any(|e| {
-        e.downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::ConnectionReset)
-    })
-}
-
 /// Serves `source` through `first`, and with `reconnect` through a new tunnel each time the
 /// link is lost, until `shutdown` completes or the data limit is reached (an error).
 async fn keep(
@@ -545,7 +536,7 @@ async fn keep_until(
         let Err(lost) = ended else {
             return Ok(());
         };
-        let quick = was_reset(&lost) && since.elapsed() >= MIN_BACKOFF;
+        let stood = since.elapsed() >= MIN_BACKOFF;
         eprintln!("kite: {} link lost: {lost}", stamp());
         // With the kill switch only this computer's user may let traffic past the tunnel.
         if !reconnect && proxy::PhoneLeft::is(&lost) {
@@ -565,7 +556,7 @@ async fn keep_until(
         };
         tokio::pin!(expired);
         shared.set(State::Reconnecting, Some(lost.to_string()));
-        let mut delay = if quick { FIRST_WAIT } else { MIN_BACKOFF };
+        let mut delay = if stood { FIRST_WAIT } else { MIN_BACKOFF };
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),

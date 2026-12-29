@@ -99,7 +99,7 @@ rules left behind point at an empty table and fall through to the main table, so
 working. kite deletes them at the next start, on a clean exit, and with `kite restore`.
 
 With the kill switch the device and the rules also outlive a lost link, not only a clean exit: the
-proxy and tun2proxy keep running, the proxy refuses flows while no tunnel is up, and kite dials the relay again with backoff (1 s up to 15 s; the first time after 0.2 s if the link was reset). Everything that enters the device
+proxy and tun2proxy keep running, the proxy refuses flows while no tunnel is up, and kite dials the relay again after 0.2 s, then with backoff (1 s up to 15 s). Everything that enters the device
 ends at a proxy with nothing behind it, so nothing leaves. A blackhole default route (metric 1) in
 table 5300 outlives the device and keeps traffic blocked if kite dies, until `kite restore`.
 
