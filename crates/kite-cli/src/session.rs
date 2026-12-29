@@ -26,7 +26,11 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
-/// First wait before dialling again after a lost link, doubled up to [`MAX_BACKOFF`].
+/// Wait before the first dial after a lost link: a VPN client that closes every connection when it starts
+/// leaves the phone in reach, and programs repeat their first packet after a second. Not for a link that
+/// was lost within [`MIN_BACKOFF`]: the phone takes 10 connections in 10 s.
+const FIRST_WAIT: Duration = Duration::from_millis(200);
+/// The wait before the next dial, doubled up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Without the kill switch a lost link ends the session, but not for a moment's loss: a USB reset or a
 /// phone switching networks is over within this time. Nothing leaves the tunnel meanwhile.
@@ -512,6 +516,7 @@ async fn keep_until(
         };
         *shared.phone.lock().unwrap_or_else(PoisonError::into_inner) = Some(phone);
         shared.set(State::Connected, None);
+        let since = Instant::now();
         let run = proxy::run(
             tunnel,
             source,
@@ -531,6 +536,7 @@ async fn keep_until(
         let Err(lost) = ended else {
             return Ok(());
         };
+        let stood = since.elapsed() >= MIN_BACKOFF;
         eprintln!("kite: {} link lost: {lost}", stamp());
         // With the kill switch only this computer's user may let traffic past the tunnel.
         if !reconnect && proxy::PhoneLeft::is(&lost) {
@@ -550,7 +556,7 @@ async fn keep_until(
         };
         tokio::pin!(expired);
         shared.set(State::Reconnecting, Some(lost.to_string()));
-        let mut delay = MIN_BACKOFF;
+        let mut delay = if stood { FIRST_WAIT } else { MIN_BACKOFF };
         tunnel = loop {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
@@ -573,7 +579,7 @@ async fn keep_until(
                     Err(e) => shared.set(State::Reconnecting, Some(e.to_string())),
                 },
             }
-            delay = (delay * 2).min(MAX_BACKOFF);
+            delay = (delay * 2).clamp(MIN_BACKOFF, MAX_BACKOFF);
         };
         eprintln!("kite: {} link back", stamp());
         shared.live().reconnects += 1;

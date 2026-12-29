@@ -2529,6 +2529,52 @@ mod tests {
         d.end().await;
     }
 
+    /// Programs send their first packet again after a second. The link has to be back by then.
+    #[tokio::test]
+    async fn a_link_that_was_cut_is_back_within_a_second() {
+        let d = start("cut-link").await;
+        let daemon = daemon_at(&d);
+        let phone = phone(&daemon.store).await;
+        let wire = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = wire.local_addr().unwrap().to_string();
+        let cut = Arc::new(tokio::sync::Notify::new());
+        let cutting = cut.clone();
+        let wire = tokio::spawn(async move {
+            while let Ok((mut computer, _)) = wire.accept().await {
+                let mut phone = tokio::net::TcpStream::connect(phone).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut computer, &mut phone) => {}
+                    () = cutting.notified() => {}
+                }
+            }
+        });
+        let connect = daemon.connect(
+            kite_ipc::Transport::Tcp { addr },
+            Mode::Proxy,
+            false,
+            Some("127.0.0.1:0".parse().unwrap()),
+        );
+        assert!(connect.ok);
+        let until = |want: State| {
+            let daemon = &daemon;
+            let there = async move {
+                while daemon.status().status.unwrap().state != want {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            timeout(Duration::from_secs(5), there)
+        };
+        until(State::Connected).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        cut.notify_one();
+        until(State::Reconnecting).await.unwrap();
+        let lost = Instant::now();
+        until(State::Connected).await.unwrap();
+        assert!(lost.elapsed() < Duration::from_millis(900));
+        wire.abort();
+        d.end().await;
+    }
+
     #[tokio::test]
     async fn a_start_that_failed_shows_no_kill_switch() {
         let d = start("failed-start").await;
