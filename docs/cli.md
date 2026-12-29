@@ -438,6 +438,8 @@ argument the command shows the setting. The desktop app has the same switch in S
   network closes that port, the first and the last are asked on port 443, as websites are. The first one
   that answers is kept; another is used only when it stops answering. A server that a program or the
   system asks for by itself is not used, as in plain mode for a server on the local network.
+- For two minutes after the last lookup Kite asks the server a small question every 8 s, so that it keeps
+  the connection and the next lookup is fast. The question names no site.
 - Their certificates are always checked, against the public authorities built into Kite.
 - If none of them answers, lookups fail, `kite status` says so, and nothing goes out plain. A
   network that blocks the servers' addresses does that: turn the switch off there, or turn the phone's VPN
