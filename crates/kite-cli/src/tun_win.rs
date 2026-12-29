@@ -12,7 +12,8 @@
 //!   GUID of the next one.
 //! - A second adapter, of Ethernet type, for VPN clients that leave out virtual ones when they look for
 //!   the computer's way out: `kite_win::ethernet`. It has 198.51.100.1/30 and a default route that
-//!   loses to every other, so only a program that binds to it sends anything on it. That enters the
+//!   loses to every other (with the kill switch only to `kite0`'s, since a client that takes a network card
+//!   is blocked then), so only a program that binds to it sends anything on it. That enters the
 //!   tunnel beside the packets of `kite0`, which brings the answers, and for that takes packets for
 //!   the second address. The adapter is made in the background once the tunnel is up, and goes when
 //!   it ends. Without it the tunnel works the same for everybody else.
@@ -54,7 +55,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -392,7 +393,12 @@ impl<D: AsyncWrite + Unpin> AsyncWrite for Adapters<D> {
 /// Makes the Ethernet adapter and hands what programs send on it to `packets`, until `token` is
 /// cancelled. Whoever cancels it removes the adapter after. A failure is said once, and the tunnel
 /// goes on without.
-async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: CancellationToken) {
+async fn serve_ethernet(
+    kite0: u64,
+    kill_switch: bool,
+    packets: mpsc::Sender<Vec<u8>>,
+    token: CancellationToken,
+) {
     let stop = token.clone();
     let made = tokio::task::spawn_blocking(move || {
         ethernet::create(ETHERNET, ETHERNET_GATEWAY, || stop.is_cancelled())
@@ -402,6 +408,14 @@ async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: Cance
         let tap = ethernet::Tap::open(ETHERNET)?;
         firewall::permit_ethernet(Some(luid))?;
         route::set_weak_receive(kite0, true)?;
+        // The kill switch blocks a client that takes a network card, so this one is to be the first it finds.
+        if kill_switch {
+            let route = ethernet_route(luid);
+            FIRST.store(luid, Ordering::Relaxed);
+            route::isolate(luid, u32::from(METRIC) + 1)?;
+            route::delete(&route)?;
+            route::add(&route, 0)?;
+        }
         tokio::task::spawn_blocking(move || {
             let mut buf = vec![0; usize::from(STACK_MTU)];
             while !packets.is_closed() {
@@ -680,7 +694,7 @@ where
                     () = token.cancelled() => {}
                 }
             },
-            serve_ethernet(interface.luid, packets, token.clone()),
+            serve_ethernet(interface.luid, kill_switch, packets, token.clone()),
         );
         proxied.and(tunneled.map(drop).map_err(io::Error::from))
     };
@@ -728,6 +742,19 @@ fn tunnel_routes(luid: u64) -> impl Iterator<Item = Route> {
         prefix: 0,
         next_hop,
     })
+}
+
+/// The Ethernet adapter while its default route wins over every network card's.
+static FIRST: AtomicU64 = AtomicU64::new(0);
+
+/// The default route of the Ethernet adapter with `luid`.
+fn ethernet_route(luid: u64) -> Route {
+    Route {
+        luid,
+        dest: Ipv4Addr::UNSPECIFIED.into(),
+        prefix: 0,
+        next_hop: ETHERNET_GATEWAY.into(),
+    }
 }
 
 /// The routes of versions up to 0.1.0-rc.2, on-link.
@@ -943,6 +970,11 @@ async fn undo(lift: bool) -> io::Result<()> {
             first = r;
         }
     };
+    // Before the tunnel's, or everything would go to an adapter that nobody reads.
+    match FIRST.swap(0, Ordering::Relaxed) {
+        0 => {}
+        luid => note(route::delete(&ethernet_route(luid))),
+    }
     match route::luid_of_alias(NAME) {
         Ok(Some(luid)) => tunnel_routes(luid)
             .chain(legacy_routes(luid))

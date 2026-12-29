@@ -39,8 +39,8 @@ the second VPN's address.
   bypassed. Use its own client.
 - On Windows, dial-up VPNs (IKEv2, SSTP, L2TP) need Kite's kill switch off.
 - If the computer also has WiFi or a cable with Internet of its own, a program built on sing-box in TUN
-  mode (v2rayN, for one) may leave through that and around the phone. Disconnect the other network, or
-  set its outbound interface to `kite0`.
+  mode (v2rayN, for one) may leave through that and around the phone. Turn Kite's kill switch on, disconnect
+  the other network, or set its outbound interface to `kite0`.
 - A VPN server that listens on port 53 does not work over Kite. Choose another port.
 - Over WiFi, a kill switch in the second VPN also blocks Kite's link to the phone unless it allows the
   local network. Over USB it does not.
