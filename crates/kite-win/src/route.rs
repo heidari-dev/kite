@@ -237,12 +237,16 @@ pub fn guid_of_luid(luid: u64) -> io::Result<u128> {
     let mut guid = windows_sys::core::GUID::from_u128(0);
     // SAFETY: both values live through the call, which writes the GUID on success.
     check(unsafe { ConvertInterfaceLuidToGuid(&NET_LUID_LH { Value: luid }, &mut guid) })?;
+    Ok(guid_number(&guid))
+}
+
+pub(crate) fn guid_number(guid: &windows_sys::core::GUID) -> u128 {
     let head = [
         u128::from(guid.data1) << 96,
         u128::from(guid.data2) << 80,
         u128::from(guid.data3) << 64,
     ];
-    Ok(head.into_iter().sum::<u128>() | u128::from(u64::from_be_bytes(guid.data4)))
+    head.into_iter().sum::<u128>() | u128::from(u64::from_be_bytes(guid.data4))
 }
 
 /// The LUID of the interface with index `index`.

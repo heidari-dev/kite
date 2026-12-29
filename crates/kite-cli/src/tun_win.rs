@@ -36,7 +36,8 @@
 //!
 //! With the kill switch (opt-in) Windows Filtering Platform filters also block every connection that
 //! does not go through the adapter (or another virtual adapter: a second VPN), to this program's
-//! relay or on the loopback, see `kite_win::firewall`. They go up before the routes do and come off
+//! relay or on the loopback, see `kite_win::firewall`. A dial-up VPN passes while it was dialled through
+//! the tunnel. They go up before the routes do and come off
 //! after them, and while the phone is away and the session redials they stay. They belong to no
 //! session, so they outlive this process: after a crash or an error of the tunnel traffic stays
 //! blocked until `restore`, the next connect or a reboot. Without the kill switch a crash leaves the
@@ -48,7 +49,7 @@
 
 use kite_link::ipfrag::{is_for, sent_from, Device, STACK_MTU};
 use kite_win::route::{self, Route};
-use kite_win::{ethernet, firewall};
+use kite_win::{dialup, ethernet, firewall};
 use std::future::Future;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -693,8 +694,10 @@ where
             },
             async {
                 tokio::select! {
-                    () = follow_dns(interface) => {}
+                    // First: once the tunnel ends, nothing may give a VPN its permit back.
+                    biased;
                     () = token.cancelled() => {}
+                    () = follow_vpn(interface, kill_switch) => {}
                 }
             },
             serve_ethernet(interface.luid, kill_switch, packets, token.clone()),
@@ -899,9 +902,10 @@ impl Carrier {
 
 /// While the tunnel runs: the adapter offers no DNS server while a second VPN that has DNS servers
 /// of its own carries the default route, so that names go to that VPN's servers, not around it; a
-/// dial-up VPN's DNS passes the DNS guard while it carries the default route. A failure to look
-/// leaves the settings as they are, and is said once. It also keeps [`around`] up to date.
-async fn follow_dns(Interface { luid, guid }: Interface) {
+/// dial-up VPN's DNS passes the DNS guard while it carries the default route. Such a VPN also passes the
+/// kill switch, as long as its own connection goes through the tunnel. A failure to look
+/// leaves the DNS settings as they are, takes that permit back, and is said once. It also keeps [`around`] up to date.
+async fn follow_vpn(Interface { luid, guid }: Interface, kill_switch: bool) {
     let mut now = Carrier::Tunnel;
     // The adapter last seen to have DNS servers, and when.
     let mut served: Option<(u64, tokio::time::Instant)> = None;
@@ -929,8 +933,18 @@ async fn follow_dns(Interface { luid, guid }: Interface) {
             }
             Ok(Carrier::of(luid, best.luid, kind, served.is_some()))
         });
+        let passed = if kill_switch {
+            let through = match next.as_ref().ok().and_then(|n| n.dial_up()) {
+                Some(vpn) => dialup::is_vpn_from(vpn, ADDR).map(|yes| yes.then_some(vpn)),
+                None => Ok(None),
+            };
+            let permit = firewall::permit_dial_up(*through.as_ref().unwrap_or(&None));
+            through.and(permit)
+        } else {
+            Ok(())
+        };
         let r = match next {
-            Ok(next) if next == now => continue,
+            Ok(next) if next == now => Ok(()),
             Ok(next) => {
                 let mut r = Ok(());
                 if next.dial_up() != now.dial_up() {
@@ -952,10 +966,10 @@ async fn follow_dns(Interface { luid, guid }: Interface) {
             }
             Err(e) => Err(e),
         };
-        match r {
+        match r.and(passed) {
             Ok(()) => said = false,
             Err(e) if !said => {
-                eprintln!("kite: following a second VPN's DNS: {e}");
+                eprintln!("kite: following a second VPN: {e}");
                 said = true;
             }
             Err(_) => {}
@@ -973,6 +987,8 @@ async fn undo(lift: bool) -> io::Result<()> {
             first = r;
         }
     };
+    // Before the routes: without them the VPN would look for another way to its server.
+    note(firewall::permit_dial_up(None));
     // Before the tunnel's, or everything would go to an adapter that nobody reads.
     match FIRST.swap(0, Ordering::Relaxed) {
         0 => {}
