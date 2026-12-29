@@ -24,8 +24,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    IpDadStatePreferred, NlnsPermanent, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6, SOCKADDR_INET,
-    SOCKET_ADDRESS,
+    IpDadStatePreferred, NlnsPermanent, NlnsReachable, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6,
+    SOCKADDR_INET, SOCKET_ADDRESS,
 };
 
 use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_LOCAL_MACHINE};
@@ -316,7 +316,7 @@ pub fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr, hardware: &[u8]) -> 
 
 /// Makes Windows ask anew for the hardware address of `dest` on the local network. After six questions without
 /// an answer it asks no more for a minute, and until then no connection gets through to a phone that is back.
-/// An entry that was set by hand stays. Needs administrator rights.
+/// An entry that works or was set by hand stays. Needs administrator rights.
 pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
     // SAFETY: `MIB_IPNET_ROW2` is plain data and all zeroes is valid before filling fields.
     let mut net: MIB_IPNET_ROW2 = unsafe { std::mem::zeroed() };
@@ -329,7 +329,7 @@ pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
         ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => return Ok(()),
         code => check(code)?,
     }
-    if net.State == NlnsPermanent {
+    if [NlnsPermanent, NlnsReachable].contains(&net.State) {
         return Ok(());
     }
     // SAFETY: `net` is the entry the call above filled in.
