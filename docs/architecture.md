@@ -133,6 +133,10 @@ computer. A second VPN, its firewall or its kill switch finds nothing more than 
 Stepping aside for a second VPN's DNS works as without it, since it decides where programs send their
 lookups, not what happens to the ones that reach `kite0`.
 
+The resolvers close a connection on port 853 after 10 s of quiet, and a new one costs a lookup three round
+trips instead of one. So Kite asks for the root's SOA record every 8 s, for two minutes after the last
+lookup of a program. The answer goes to nobody, and a connection that gives none is dropped.
+
 The next server is tried beside a slow one after 1.5 s, and at once after a failure. A server that owes an
 answer and says nothing for 5 s is left. Questions still open are asked again on the new connection, and
 one without an answer after 11 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
