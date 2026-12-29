@@ -50,7 +50,7 @@ fn is_vpn(device_type: &[u16]) -> bool {
 
 fn starts_at(end: &RASTUNNELENDPOINT, local: Ipv4Addr) -> bool {
     // SAFETY: the type says that the IPv4 address is the one that is filled in.
-    end.dwType == RASTUNNELENDPOINT_IPv4 as u32
+    end.dwType == RASTUNNELENDPOINT_IPv4
         && unsafe { end.Anonymous.ipv4.S_un.S_addr }.to_ne_bytes() == local.octets()
 }
 
@@ -80,7 +80,7 @@ mod tests {
     fn only_one_that_starts_at_the_tunnel_counts() {
         let mut end = RASTUNNELENDPOINT::default();
         assert!(!starts_at(&end, KITE0), "no address known");
-        end.dwType = RASTUNNELENDPOINT_IPv4 as u32;
+        end.dwType = RASTUNNELENDPOINT_IPv4;
         end.Anonymous.ipv4.S_un.S_addr = u32::from_ne_bytes(KITE0.octets());
         assert!(starts_at(&end, KITE0));
         assert!(!starts_at(&end, Ipv4Addr::new(192, 168, 1, 2)));
