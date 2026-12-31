@@ -324,6 +324,9 @@ pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
     let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
     // SAFETY: `table` is writable; on success it points to a table that is freed below.
     check(unsafe { GetIpNetTable2(family, &mut table) })?;
+    if table.is_null() {
+        return Ok(());
+    }
     // SAFETY: the system filled `NumEntries` rows from `Table` on, and they live until the call to free them.
     let rows = unsafe {
         std::slice::from_raw_parts(
