@@ -347,8 +347,8 @@ returns. With it, see [Kill switch](#kill-switch).
 With `--kill-switch` a lost link (phone unplugged, WiFi gone, the app stopped) does not end the
 tunnel. `kite0`, its rules and the DNS settings stay, so everything that is not loopback, the local
 network or the link to the phone keeps going into the tunnel and stops there: new connections are
-refused at once and nothing leaves the computer. kite dials the phone again after 1 s, then backs
-off to every 15 s, and traffic resumes as soon as the phone answers. `kite status` says
+refused at once and nothing leaves the computer. kite dials the phone again after 0.2 s, then
+after 1 s, and backs off to every 15 s, and traffic resumes as soon as the phone answers. `kite status` says
 `reconnecting` meanwhile, with the last error, and counts the reconnects. `kite disconnect` (or
 stopping a `--foreground` kite with Ctrl+C) is the only way out, and it restores normal routing.
 
