@@ -280,14 +280,13 @@ holds for it on a rooted phone while a VPN blocks the app.
   cannot answer it because of its VPN is not found at a new address.
 - The Windows kill switch's filters are volatile, not persistent: restarting the filtering engine
   (the Base Filtering Engine service, or a reboot) removes them, so a block left by a crash ends
-  there, and the computer then uses its own connection until the next connect. They decide on the
-  first packet of a flow, so a connection that was open before the kill switch went up is not cut by
-  it, and a program that holds a socket bound to the physical adapter can keep using it until it
-  closes. Another driver that permits traffic with a hard permit can also let it through, and
-  traffic that does not pass the ALE layers (virtual machines on an external Hyper-V switch,
-  Internet Connection Sharing) is not covered. The DHCP and ICMPv6 link permits match any address, so
-  a program that sends from UDP port 68 (546) to port 67 (547), or raw ICMPv6 as administrator, can
-  still get out.
+  there, and the computer then uses its own connection until the next connect. They judge
+  every connection, also one that was open before the kill switch went up, by the adapter it leaves
+  on (an answer by the one it comes in on), and once more every packet that goes out, by the adapter that has its address. Another driver that permits traffic with a hard permit can still
+  let it through, and traffic that passes neither the ALE nor the transport layers (virtual machines on
+  an external Hyper-V switch, Internet Connection Sharing) is not covered. The DHCP and ICMPv6 link permits match any address, so
+  a program that sends from UDP port 68 (546) to port 67 (547), or raw ICMPv6 of the link types as
+  administrator, can still get out.
 - The macOS kill switch lives in pf, which anyone with root (and any program that reloads pf, such as
   another VPN client or `pfctl -F all` or `-d`) can change: the block is gone then, and Kite does not
   notice. Its DHCP permit matches any address, so a program that sends from UDP port 68 to port 67 can
