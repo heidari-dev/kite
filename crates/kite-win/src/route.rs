@@ -14,18 +14,19 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
     ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateIpNetEntry2,
-    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, GetAdaptersAddresses,
-    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpForwardEntry,
-    InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry, SetInterfaceDnsSettings,
-    SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
-    DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
-    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_UNICASTIPADDRESS_ROW,
+    CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, FreeMibTable,
+    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, GetIpNetTable2,
+    InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
+    SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
+    DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
+    MIB_IPNET_TABLE2, MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
-    IpDadStatePreferred, NlnsPermanent, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6, SOCKADDR_INET,
-    SOCKET_ADDRESS,
+    IpDadStatePreferred, NlnsPermanent, NlnsReachable, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN6,
+    SOCKADDR_INET, SOCKET_ADDRESS,
 };
 
 use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_LOCAL_MACHINE};
@@ -314,6 +315,42 @@ pub fn set_permanent_neighbor(luid: u64, gateway: Ipv4Addr, hardware: &[u8]) -> 
     check(unsafe { CreateIpNetEntry2(&net) })
 }
 
+/// Makes Windows ask anew for the hardware address of `dest` on the local network. After six questions without
+/// an answer it asks no more for a minute, and until then no connection gets through to a phone that is back.
+/// Meanwhile it also names the router as the way there, so the entry is looked for on every card.
+/// An entry that works or was set by hand stays. Needs administrator rights.
+pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
+    let family = if dest.is_ipv4() { AF_INET } else { AF_INET6 };
+    let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
+    // SAFETY: `table` is writable; on success it points to a table that is freed below.
+    check(unsafe { GetIpNetTable2(family, &mut table) })?;
+    let Some(table) = std::ptr::NonNull::new(table) else {
+        return Ok(());
+    };
+    // SAFETY: the system filled the table, and it lives until the call to free it.
+    let count = unsafe { table.as_ref() }.NumEntries as usize;
+    // SAFETY: as above; `count` rows follow each other from `Table` on.
+    let rows = unsafe {
+        let first = std::ptr::addr_of!((*table.as_ptr()).Table);
+        std::slice::from_raw_parts(first.cast::<MIB_IPNET_ROW2>(), count)
+    };
+    let mut result = Ok(());
+    for row in rows {
+        let stays = [NlnsPermanent, NlnsReachable].contains(&row.State);
+        if stays || ip_of(&row.Address).ok() != Some(dest) {
+            continue;
+        }
+        // SAFETY: `row` is an entry the system filled in.
+        match unsafe { DeleteIpNetEntry2(row) } {
+            ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => {}
+            code => result = result.and(check(code)),
+        }
+    }
+    // SAFETY: the table came from `GetIpNetTable2` and nothing refers to it any more.
+    unsafe { FreeMibTable(table.as_ptr().cast()) };
+    result
+}
+
 /// Disables DAD on `luid` and installs a permanent neighbor entry for `gateway`, so Windows NCSI
 /// does not mark an L3 Wintun tunnel unreachable with ARP probes.
 pub fn tune_tunnel_interface(luid: u64, gateway: Ipv4Addr) -> io::Result<()> {
@@ -442,6 +479,12 @@ mod tests {
         // And it is no network card.
         assert!(!CARDS.contains(&if_type(best.luid).unwrap().unwrap()));
         assert_eq!(if_type(u64::MAX).unwrap(), None);
+    }
+
+    #[test]
+    fn an_address_without_a_neighbor_entry_is_no_error() {
+        // Kept for documentation (RFC 5737), so nobody on the network has it.
+        forget_neighbor(Ipv4Addr::new(192, 0, 2, 1).into()).unwrap();
     }
 
     #[test]
