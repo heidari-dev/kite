@@ -324,15 +324,15 @@ pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
     let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
     // SAFETY: `table` is writable; on success it points to a table that is freed below.
     check(unsafe { GetIpNetTable2(family, &mut table) })?;
-    if table.is_null() {
+    let Some(table) = std::ptr::NonNull::new(table) else {
         return Ok(());
-    }
-    // SAFETY: the system filled `NumEntries` rows from `Table` on, and they live until the call to free them.
+    };
+    // SAFETY: the system filled the table, and it lives until the call to free it.
+    let count = unsafe { table.as_ref() }.NumEntries as usize;
+    // SAFETY: as above; `count` rows follow each other from `Table` on.
     let rows = unsafe {
-        std::slice::from_raw_parts(
-            std::ptr::addr_of!((*table).Table).cast::<MIB_IPNET_ROW2>(),
-            (*table).NumEntries as usize,
-        )
+        let first = std::ptr::addr_of!((*table.as_ptr()).Table);
+        std::slice::from_raw_parts(first.cast::<MIB_IPNET_ROW2>(), count)
     };
     let mut result = Ok(());
     for row in rows {
@@ -347,7 +347,7 @@ pub fn forget_neighbor(dest: IpAddr) -> io::Result<()> {
         }
     }
     // SAFETY: the table came from `GetIpNetTable2` and nothing refers to it any more.
-    unsafe { FreeMibTable(table.cast()) };
+    unsafe { FreeMibTable(table.as_ptr().cast()) };
     result
 }
 
