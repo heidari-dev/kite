@@ -400,7 +400,10 @@ async fn serve_ethernet(kite0: u64, packets: mpsc::Sender<Vec<u8>>, token: Cance
     let served = async {
         let luid = made.await??;
         let tap = ethernet::Tap::open(ETHERNET)?;
-        firewall::permit_ethernet(Some(luid))?;
+        firewall::permit_ethernet(Some(firewall::Ethernet {
+            luid,
+            tunnel: kite0,
+        }))?;
         route::set_weak_receive(kite0, true)?;
         tokio::task::spawn_blocking(move || {
             let mut buf = vec![0; usize::from(STACK_MTU)];

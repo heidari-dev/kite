@@ -2,7 +2,8 @@
 //!
 //! The kill switch blocks everything the tunnel does not carry. Its sublayer (`Kite kill switch`,
 //! the highest weight) holds, on the ALE connect and receive layers for IPv4 and IPv6, a block
-//! filter for everything and permit filters on top of it for:
+//! filter for everything and permit filters on top of it. The outbound transport layers, which see each
+//! packet, have those of the connect layers without the program. The permits are for:
 //!
 //! - loopback, where the proxy that feeds the tunnel listens;
 //! - the tunnel adapter itself, and any other virtual adapter: a second VPN started on top of the
@@ -38,18 +39,22 @@ use std::ffi::c_void;
 use std::io;
 use std::net::IpAddr;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{FWP_E_FILTER_NOT_FOUND, FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteByKey0, FwpmFreeMemory0,
     FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmSubLayerGetByKey0,
     FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
-    FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_FLAGS, FWPM_CONDITION_INTERFACE_TYPE,
-    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL,
-    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_FILTER0,
-    FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
+    FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ARRIVAL_INTERFACE_TYPE, FWPM_CONDITION_FLAGS,
+    FWPM_CONDITION_INTERFACE_TYPE, FWPM_CONDITION_IP_ARRIVAL_INTERFACE,
+    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
+    FWPM_CONDITION_IP_NEXTHOP_INTERFACE, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+    FWPM_LAYER_OUTBOUND_TRANSPORT_V4, FWPM_LAYER_OUTBOUND_TRANSPORT_V6, FWPM_SESSION0,
     FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE,
     FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL,
     FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE, FWP_RANGE0, FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32,
@@ -67,23 +72,15 @@ struct Set {
     base: u128,
     name: &'static str,
     weight: u16,
-    /// The filters that let Kite's Ethernet adapter with this LUID pass.
-    ethernet: fn(u64) -> Vec<Spec>,
+    /// The filters that let Kite's Ethernet adapter pass.
+    ethernet: fn(Ethernet) -> Vec<Spec>,
 }
 
 const KILL_SWITCH: Set = Set {
     base: 0x6b69_7465_0000_4000_8000_6b69_6c6c_0000,
     name: "Kite kill switch",
     weight: u16::MAX,
-    ethernet: |luid| {
-        [Layer::Connect4, Layer::Connect6, Layer::Recv4, Layer::Recv6]
-            .map(|layer| Spec {
-                layer,
-                permit: true,
-                conds: vec![Cond::Interface(luid)],
-            })
-            .to_vec()
-    },
+    ethernet: |ethernet| ethernet_specs(ethernet, &LAYERS, &[]),
 };
 
 const DNS_GUARD: Set = Set {
@@ -91,19 +88,13 @@ const DNS_GUARD: Set = Set {
     name: "Kite DNS guard",
     // Last: a program that permits its own DNS with a hard permit is not overridden.
     weight: 1,
-    ethernet: |luid| {
-        [Layer::Connect4, Layer::Connect6]
-            .map(|layer| Spec {
-                layer,
-                permit: true,
-                conds: vec![
-                    Cond::Interface(luid),
-                    Cond::Protocol(UDP),
-                    Cond::Protocol(TCP),
-                    Cond::RemotePort(DNS_PORT),
-                ],
-            })
-            .to_vec()
+    ethernet: |ethernet| {
+        let dns = [
+            Cond::Protocol(UDP),
+            Cond::Protocol(TCP),
+            Cond::RemotePort(DNS_PORT),
+        ];
+        ethernet_specs(ethernet, &[Layer::Connect4, Layer::Connect6], &dns)
     },
 };
 
@@ -112,8 +103,14 @@ const MAX_FILTERS: u32 = 64;
 /// The filters for the Ethernet adapter are numbered from here, behind all others.
 const ETHERNET_FILTERS: u32 = 56;
 
-/// The LUID of Kite's Ethernet adapter, or 0 while there is none.
-static ETHERNET: AtomicU64 = AtomicU64::new(0);
+static ETHERNET: Mutex<Option<Ethernet>> = Mutex::new(None);
+
+/// The LUIDs of Kite's Ethernet adapter and of the tunnel adapter, which brings its answers.
+#[derive(Clone, Copy)]
+pub struct Ethernet {
+    pub luid: u64,
+    pub tunnel: u64,
+}
 
 const TCP: u8 = 6;
 const UDP: u8 = 17;
@@ -133,6 +130,9 @@ enum Layer {
     Connect6,
     Recv4,
     Recv6,
+    /// Every packet that goes out, not only the first of a connection.
+    Send4,
+    Send6,
 }
 
 impl Layer {
@@ -142,6 +142,8 @@ impl Layer {
             Self::Connect6 => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
             Self::Recv4 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
             Self::Recv6 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+            Self::Send4 => FWPM_LAYER_OUTBOUND_TRANSPORT_V4,
+            Self::Send6 => FWPM_LAYER_OUTBOUND_TRANSPORT_V6,
         }
     }
 }
@@ -154,6 +156,10 @@ enum Cond {
     Interface(u64),
     /// Traffic on an adapter of this IANA type. Several of these in one filter mean any of them.
     InterfaceType(u32),
+    /// What comes in on the adapter with this LUID, when Windows judges a connection again at an answer.
+    ArrivesOn(u64),
+    /// The same, for an adapter of this IANA type.
+    ArrivesOnType(u32),
     /// This executable.
     Program,
     Remote(IpAddr),
@@ -163,6 +169,30 @@ enum Cond {
     /// For ICMP the local port holds the message type.
     IcmpType(u16, u16),
 }
+
+impl Cond {
+    /// The adapter rule for the answers to what goes out on it. For those Windows names no way out.
+    fn answers(&self) -> Option<[Self; 2]> {
+        match *self {
+            Self::Interface(luid) => Some([self.clone(), Self::ArrivesOn(luid)]),
+            Self::InterfaceType(t) => Some([self.clone(), Self::ArrivesOnType(t)]),
+            _ => None,
+        }
+    }
+
+    fn is_answer(&self) -> bool {
+        matches!(self, Self::ArrivesOn(_) | Self::ArrivesOnType(_))
+    }
+}
+
+const LAYERS: [Layer; 6] = [
+    Layer::Connect4,
+    Layer::Connect6,
+    Layer::Recv4,
+    Layer::Recv6,
+    Layer::Send4,
+    Layer::Send6,
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Spec {
@@ -192,6 +222,13 @@ fn specs(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> Vec<Spec> {
             add(layer, true, vec![Cond::Loopback]);
             add(layer, true, vec![Cond::Interface(tunnel)]);
             add(layer, true, vec![Cond::InterfaceType(VIRTUAL)]);
+        }
+        for adapter in [Cond::Interface(tunnel), Cond::InterfaceType(VIRTUAL)] {
+            add(
+                connect,
+                true,
+                adapter.answers().into_iter().flatten().collect(),
+            );
         }
         if let Some(ip) = relay.filter(|ip| ip.is_ipv6() == v6 && !ip.is_loopback()) {
             add(connect, true, vec![Cond::Program, Cond::Remote(ip)]);
@@ -252,6 +289,51 @@ fn specs(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> Vec<Spec> {
             }
         }
     }
+    // The same once more for each packet that goes out. It does not say which program it is from.
+    let sent: Vec<_> = out
+        .iter()
+        .filter_map(|spec| {
+            let layer = match spec.layer {
+                Layer::Connect4 => Layer::Send4,
+                Layer::Connect6 => Layer::Send6,
+                _ => return None,
+            };
+            if spec.conds.iter().any(Cond::is_answer) {
+                return None;
+            }
+            let mut conds = spec.conds.clone();
+            conds.retain(|c| *c != Cond::Program);
+            Some(Spec {
+                layer,
+                conds,
+                ..*spec
+            })
+        })
+        .collect();
+    out.extend(sent);
+    out
+}
+
+/// Lets the Ethernet adapter pass on `layers`, for what matches `more`. The answers to what it
+/// sends come in on the tunnel adapter.
+fn ethernet_specs(ethernet: Ethernet, layers: &[Layer], more: &[Cond]) -> Vec<Spec> {
+    let mut out = Vec::new();
+    for &layer in layers {
+        let mut add = |conds: &[Cond]| {
+            out.push(Spec {
+                layer,
+                permit: true,
+                conds: [conds, more].concat(),
+            });
+        };
+        add(&[Cond::Interface(ethernet.luid)]);
+        if matches!(layer, Layer::Connect4 | Layer::Connect6) {
+            add(&[
+                Cond::Interface(ethernet.luid),
+                Cond::ArrivesOn(ethernet.tunnel),
+            ]);
+        }
+    }
     out
 }
 
@@ -266,19 +348,20 @@ fn dns_specs(tunnel: u64, dial_up: Option<u64>) -> Vec<Spec> {
     ];
     let mut out = Vec::new();
     for layer in [Layer::Connect4, Layer::Connect6] {
-        let mut ways = vec![
-            Cond::Loopback,
-            Cond::Interface(tunnel),
-            Cond::InterfaceType(VIRTUAL),
-        ];
-        ways.extend(dial_up.map(Cond::Interface));
+        let mut adapters = vec![Cond::Interface(tunnel), Cond::InterfaceType(VIRTUAL)];
+        adapters.extend(dial_up.map(Cond::Interface));
+        let mut ways = vec![vec![Cond::Loopback]];
+        for adapter in adapters {
+            ways.extend(adapter.answers().map(|a| a.to_vec()));
+            ways.push(vec![adapter]);
+        }
         out.push(Spec {
             layer,
             permit: false,
             conds: dns.to_vec(),
         });
         for way in ways {
-            let mut conds = vec![way];
+            let mut conds = way;
             conds.extend(dns.clone());
             out.push(Spec {
                 layer,
@@ -327,11 +410,10 @@ impl Set {
     }
 
     fn add_ethernet(&self, engine: HANDLE, name: &[u16]) -> io::Result<()> {
-        let luid = ETHERNET.load(Ordering::Relaxed);
-        if luid == 0 {
+        let Some(ethernet) = *ETHERNET.lock().unwrap_or_else(PoisonError::into_inner) else {
             return Ok(());
-        }
-        for (key, spec) in (ETHERNET_FILTERS..).zip((self.ethernet)(luid)) {
+        };
+        for (key, spec) in (ETHERNET_FILTERS..).zip((self.ethernet)(ethernet)) {
             let key = self.filter_key(key);
             add_filter(engine, name, self.sublayer(), key, &spec, None)?;
         }
@@ -467,8 +549,8 @@ pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result
 /// Lets Kite's Ethernet adapter with this LUID pass both sets, now and whenever they are put up
 /// again, or no adapter. A LUID can go to another adapter later, so this has to be taken back before
 /// the adapter goes away; None also takes back what a run that was killed left.
-pub fn permit_ethernet(luid: Option<u64>) -> io::Result<()> {
-    ETHERNET.store(luid.unwrap_or(0), Ordering::Relaxed);
+pub fn permit_ethernet(adapter: Option<Ethernet>) -> io::Result<()> {
+    *ETHERNET.lock().unwrap_or_else(PoisonError::into_inner) = adapter;
     KILL_SWITCH.renew_ethernet().and(DNS_GUARD.renew_ethernet())
 }
 
@@ -515,10 +597,11 @@ impl Drop for AppId {
 }
 
 /// Memory a condition's value points to; it must outlive the call that adds the filter. A filter
-/// has at most one condition of each kind, so one slot each is enough.
+/// has at most one condition of each kind that points here, so one slot each is enough.
 #[derive(Default)]
 struct Held {
     luid: u64,
+    arrives_on: u64,
     v6: FWP_BYTE_ARRAY16,
     range: FWP_RANGE0,
 }
@@ -529,6 +612,31 @@ fn word(v: u16) -> FWP_VALUE0 {
     w.r#type = FWP_UINT16;
     w.Anonymous.uint16 = v;
     w
+}
+
+/// The conditions of a filter. An adapter is the one that has the local address, and on the way out also the
+/// one that the packet leaves on.
+fn conditions(
+    spec: &Spec,
+    held: &mut Held,
+    program: Option<&AppId>,
+) -> Vec<FWPM_FILTER_CONDITION0> {
+    let out = matches!(spec.layer, Layer::Connect4 | Layer::Connect6)
+        && !spec.conds.iter().any(Cond::is_answer);
+    let mut conds = Vec::new();
+    for cond in &spec.conds {
+        let c = condition(cond, held, program);
+        let leaves_on = match cond {
+            Cond::Interface(_) => Some(FWPM_CONDITION_IP_NEXTHOP_INTERFACE),
+            Cond::InterfaceType(_) => Some(FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE),
+            _ => None,
+        };
+        if let Some(key) = leaves_on.filter(|_| out) {
+            conds.push(FWPM_FILTER_CONDITION0 { fieldKey: key, ..c });
+        }
+        conds.push(c);
+    }
+    conds
 }
 
 fn condition(cond: &Cond, held: &mut Held, program: Option<&AppId>) -> FWPM_FILTER_CONDITION0 {
@@ -553,6 +661,17 @@ fn condition(cond: &Cond, held: &mut Held, program: Option<&AppId>) -> FWPM_FILT
             held.luid = *luid;
             c.conditionValue.r#type = FWP_UINT64;
             c.conditionValue.Anonymous.uint64 = &mut held.luid;
+        }
+        Cond::ArrivesOn(luid) => {
+            c.fieldKey = FWPM_CONDITION_IP_ARRIVAL_INTERFACE;
+            held.arrives_on = *luid;
+            c.conditionValue.r#type = FWP_UINT64;
+            c.conditionValue.Anonymous.uint64 = &mut held.arrives_on;
+        }
+        Cond::ArrivesOnType(t) => {
+            c.fieldKey = FWPM_CONDITION_ARRIVAL_INTERFACE_TYPE;
+            c.conditionValue.r#type = FWP_UINT32;
+            c.conditionValue.Anonymous.uint32 = *t;
         }
         Cond::Program => {
             c.fieldKey = FWPM_CONDITION_ALE_APP_ID;
@@ -610,11 +729,7 @@ fn add_filter(
     program: Option<&AppId>,
 ) -> io::Result<()> {
     let mut held = Held::default();
-    let mut conds: Vec<_> = spec
-        .conds
-        .iter()
-        .map(|c| condition(c, &mut held, program))
-        .collect();
+    let mut conds = conditions(spec, &mut held, program);
     // SAFETY: plain data; all zeroes is the documented default.
     let mut filter: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
     filter.filterKey = key;
@@ -648,7 +763,7 @@ mod tests {
     use crate::route::CARDS;
     use std::net::Ipv6Addr;
 
-    const LAYERS: [Layer; 4] = [Layer::Connect4, Layer::Connect6, Layer::Recv4, Layer::Recv6];
+    const BOTH: Ethernet = Ethernet { luid: 8, tunnel: 7 };
 
     #[test]
     fn every_layer_gets_one_block_for_everything() {
@@ -725,6 +840,69 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_out_on_an_adapter_also_leaves_on_it() {
+        let id = |g: GUID| (g.data1, g.data2, g.data3, g.data4);
+        let sets = [specs(7, None, true), dns_specs(7, Some(9))].concat();
+        for spec in &sets {
+            let mut held = Held::default();
+            let keys: Vec<_> = conditions(spec, &mut held, None)
+                .iter()
+                .map(|c| id(c.fieldKey))
+                .collect();
+            let out = matches!(spec.layer, Layer::Connect4 | Layer::Connect6);
+            for (local, leaves_on) in [
+                (
+                    FWPM_CONDITION_IP_LOCAL_INTERFACE,
+                    FWPM_CONDITION_IP_NEXTHOP_INTERFACE,
+                ),
+                (
+                    FWPM_CONDITION_INTERFACE_TYPE,
+                    FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE,
+                ),
+            ] {
+                let has = |key| keys.contains(&id(key));
+                let answer = spec.conds.iter().any(Cond::is_answer);
+                assert_eq!(has(leaves_on), out && has(local) && !answer, "{spec:?}");
+            }
+        }
+        // The Ethernet adapter's LUID is the value of both.
+        let spec = &(KILL_SWITCH.ethernet)(BOTH)[0];
+        let mut held = Held::default();
+        let luids = |spec: &Spec, held: &mut Held| -> Vec<_> {
+            conditions(spec, held, None)
+                .iter()
+                // SAFETY: these hold a LUID, which lives in `held`.
+                .map(|c| {
+                    (id(c.fieldKey), unsafe {
+                        *c.conditionValue.Anonymous.uint64
+                    })
+                })
+                .collect()
+        };
+        let local = id(FWPM_CONDITION_IP_LOCAL_INTERFACE);
+        let leaves_on = id(FWPM_CONDITION_IP_NEXTHOP_INTERFACE);
+        assert_eq!(luids(spec, &mut held), [(leaves_on, 8), (local, 8)]);
+        let answers = &(KILL_SWITCH.ethernet)(BOTH)[1];
+        let arrives_on = id(FWPM_CONDITION_IP_ARRIVAL_INTERFACE);
+        assert_eq!(luids(answers, &mut held), [(local, 8), (arrives_on, 7)]);
+        let virtual_ones = Spec {
+            layer: Layer::Connect4,
+            permit: true,
+            conds: Cond::InterfaceType(VIRTUAL).answers().unwrap().to_vec(),
+        };
+        let types: Vec<_> = conditions(&virtual_ones, &mut held, None)
+            .iter()
+            // SAFETY: these hold a type.
+            .map(|c| (id(c.fieldKey), unsafe { c.conditionValue.Anonymous.uint32 }))
+            .collect();
+        let want = [
+            FWPM_CONDITION_INTERFACE_TYPE,
+            FWPM_CONDITION_ARRIVAL_INTERFACE_TYPE,
+        ];
+        assert_eq!(types, want.map(|key| (id(key), VIRTUAL)));
+    }
+
+    #[test]
     fn a_mapped_relay_address_is_the_ipv4_one() {
         let mapped: IpAddr = "::ffff:203.0.113.9".parse().unwrap();
         let want = vec![Cond::Program, Cond::Remote("203.0.113.9".parse().unwrap())];
@@ -736,6 +914,55 @@ mod tests {
         assert!(!specs(7, Some(loopback), false)
             .iter()
             .any(|s| s.conds.contains(&Cond::Program)));
+    }
+
+    #[test]
+    fn a_packet_goes_out_where_its_connection_may() {
+        for relay in ["203.0.113.9", "2001:db8::9"] {
+            let all = specs(7, relay.parse().ok(), true);
+            for (connect, send) in [
+                (Layer::Connect4, Layer::Send4),
+                (Layer::Connect6, Layer::Send6),
+            ] {
+                let of = |layer| -> Vec<_> {
+                    all.iter()
+                        .filter(|s| s.layer == layer)
+                        .filter(|s| !s.conds.iter().any(Cond::is_answer))
+                        .map(|s| {
+                            let conds = s.conds.iter().filter(|c| **c != Cond::Program);
+                            (s.permit, conds.cloned().collect::<Vec<_>>())
+                        })
+                        .collect()
+                };
+                assert_eq!(of(connect), of(send));
+            }
+            let sent = |s: &&Spec| matches!(s.layer, Layer::Send4 | Layer::Send6);
+            assert!(!all
+                .iter()
+                .filter(sent)
+                .any(|s| s.conds.contains(&Cond::Program)));
+        }
+    }
+
+    #[test]
+    fn an_answer_comes_in_on_the_adapter_of_its_connection() {
+        let all = specs(7, None, false);
+        for layer in LAYERS {
+            let answers: Vec<_> = all
+                .iter()
+                .filter(|s| s.layer == layer && s.conds.iter().any(Cond::is_answer))
+                .map(|s| (s.permit, s.conds.clone()))
+                .collect();
+            let want = [
+                (true, vec![Cond::Interface(7), Cond::ArrivesOn(7)]),
+                (
+                    true,
+                    vec![Cond::InterfaceType(VIRTUAL), Cond::ArrivesOnType(VIRTUAL)],
+                ),
+            ];
+            let connects = matches!(layer, Layer::Connect4 | Layer::Connect6);
+            assert_eq!(answers, if connects { &want[..] } else { &[] }, "{layer:?}");
+        }
     }
 
     #[test]
@@ -773,22 +1000,22 @@ mod tests {
                 ));
             }
         }
-        assert!(!all
-            .iter()
-            .any(|s| !matches!(s.layer, Layer::Connect6 | Layer::Recv6)
-                && s.conds.contains(&Cond::Protocol(ICMPV6))));
+        assert!(!all.iter().any(|s| !matches!(
+            s.layer,
+            Layer::Connect6 | Layer::Recv6 | Layer::Send6
+        ) && s.conds.contains(&Cond::Protocol(ICMPV6))));
     }
 
     #[test]
     fn the_keys_are_distinct_and_cover_every_filter() {
-        let n = specs(7, Some("203.0.113.9".parse().unwrap()), false).len();
+        let n = specs(7, Some("203.0.113.9".parse().unwrap()), true).len();
         assert!(
             n <= ETHERNET_FILTERS as usize,
             "{n} filters reach into those for the Ethernet adapter"
         );
         assert!(dns_specs(7, Some(9)).len() <= ETHERNET_FILTERS as usize);
         for set in [&KILL_SWITCH, &DNS_GUARD] {
-            let last = ETHERNET_FILTERS as usize + (set.ethernet)(8).len();
+            let last = ETHERNET_FILTERS as usize + (set.ethernet)(BOTH).len();
             assert!(last <= MAX_FILTERS as usize, "{last}");
         }
         let id = |g: GUID| (g.data1, g.data2, g.data3, g.data4);
@@ -819,16 +1046,31 @@ mod tests {
 
     #[test]
     fn the_ethernet_adapter_passes_by_its_luid_alone() {
-        let kill_switch = (KILL_SWITCH.ethernet)(8);
-        assert_eq!(kill_switch.len(), 4);
-        for spec in &kill_switch {
-            assert!(spec.permit);
-            assert_eq!(spec.conds, [Cond::Interface(8)]);
-        }
-        let guard = (DNS_GUARD.ethernet)(8);
-        assert_eq!(guard.len(), 2);
-        for spec in &guard {
-            assert!(spec.permit && spec.conds.contains(&Cond::Interface(8)));
+        let kill_switch = (KILL_SWITCH.ethernet)(BOTH);
+        assert!(kill_switch.iter().all(|s| s.permit));
+        let has: Vec<_> = kill_switch
+            .iter()
+            .map(|s| (s.layer, &s.conds[..]))
+            .collect();
+        let alone: &[Cond] = &[Cond::Interface(8)];
+        // Its answers come in on the tunnel adapter.
+        let answers: &[Cond] = &[Cond::Interface(8), Cond::ArrivesOn(7)];
+        let want = [
+            (Layer::Connect4, alone),
+            (Layer::Connect4, answers),
+            (Layer::Connect6, alone),
+            (Layer::Connect6, answers),
+            (Layer::Recv4, alone),
+            (Layer::Recv6, alone),
+            (Layer::Send4, alone),
+            (Layer::Send6, alone),
+        ];
+        assert_eq!(has, want);
+        let guard = (DNS_GUARD.ethernet)(BOTH);
+        assert_eq!(guard.len(), 4);
+        for (spec, (layer, ways)) in guard.iter().zip(&want) {
+            assert!(spec.permit && spec.layer == *layer);
+            assert_eq!(spec.conds[..ways.len()], **ways);
             assert!(spec.conds.contains(&Cond::RemotePort(DNS_PORT)));
         }
         // No permit for its type: that is every network card.
@@ -858,16 +1100,22 @@ mod tests {
                     .filter(|s| s.permit)
                     .map(|s| {
                         // Every permit is for DNS only.
-                        assert_eq!(s.conds[1..], dns);
-                        s.conds[0].clone()
+                        let (way, rest) = s.conds.split_at(s.conds.len() - dns.len());
+                        assert_eq!(rest, dns);
+                        way.to_vec()
                     })
                     .collect();
                 let mut want = vec![
-                    Cond::Loopback,
-                    Cond::Interface(7),
-                    Cond::InterfaceType(VIRTUAL),
+                    vec![Cond::Loopback],
+                    vec![Cond::Interface(7), Cond::ArrivesOn(7)],
+                    vec![Cond::Interface(7)],
+                    vec![Cond::InterfaceType(VIRTUAL), Cond::ArrivesOnType(VIRTUAL)],
+                    vec![Cond::InterfaceType(VIRTUAL)],
                 ];
-                want.extend(dial_up.map(Cond::Interface));
+                if let Some(luid) = dial_up {
+                    want.push(vec![Cond::Interface(luid), Cond::ArrivesOn(luid)]);
+                    want.push(vec![Cond::Interface(luid)]);
+                }
                 assert_eq!(ways, want);
             }
             // No network card, and no other dial-up connection (PPPoE), is let through.
@@ -882,11 +1130,15 @@ mod tests {
     fn discovery_lets_only_this_program_ask_for_the_phone() {
         let without = specs(7, None, false);
         let with = specs(7, None, true);
-        assert_eq!(with.len(), without.len() + 2);
+        assert_eq!(with.len(), without.len() + 3);
         let extra: Vec<_> = with.iter().filter(|s| !without.contains(s)).collect();
         for spec in extra {
             assert!(spec.permit);
-            assert!(spec.conds.contains(&Cond::Program));
+            // A packet does not say which program it is from, but the connect before it did.
+            assert_eq!(
+                spec.conds.contains(&Cond::Program),
+                spec.layer != Layer::Send4
+            );
             assert!(spec.conds.contains(&Cond::Protocol(UDP)));
             assert!(spec.conds.contains(&Cond::RemotePort(MDNS_PORT)));
         }

@@ -122,10 +122,10 @@ function Assert-Filters([bool]$KillSwitch) {
     if ($hard.Count -ne 0) { Fail "Kite added $($hard.Count) hard permits, which override other programs' blocks" }
     $named = { param($Name) @($filters | Where-Object { $_.SelectSingleNode('displayData/name').InnerText -eq $Name }) }
     $guard = @(& $named 'Kite DNS guard')
-    # Per IP version: one block for DNS, and permits for the loopback, kite0, virtual adapters and the
-    # Ethernet adapter.
+    # Per IP version: one block for DNS, and permits for the loopback, and one each way for kite0, virtual
+    # adapters and the Ethernet adapter.
     $blocks = @($guard | Where-Object { $_.SelectSingleNode('action/type').InnerText -eq 'FWP_ACTION_BLOCK' })
-    if ($guard.Count -ne 10 -or $blocks.Count -ne 2) { Fail "the DNS guard has $($guard.Count) filters and $($blocks.Count) blocks, not 10 and 2" }
+    if ($guard.Count -ne 16 -or $blocks.Count -ne 2) { Fail "the DNS guard has $($guard.Count) filters and $($blocks.Count) blocks, not 16 and 2" }
     $kill = @(& $named 'Kite kill switch')
     if ($KillSwitch -ne ($kill.Count -gt 0)) { Fail "kill switch filters: $($kill.Count)" }
 }
