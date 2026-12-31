@@ -27,6 +27,10 @@ pub async fn candidates(mark: Option<u32>, store: &Store) -> io::Result<Vec<Sock
             .collect();
         // Asked once each: on the phone's hotspot both are the same, and it serves few strangers at once.
         candidates.extend(store.last_wifi().filter(|at| !candidates.contains(at)));
+        #[cfg(windows)]
+        for at in &candidates {
+            let _ = kite_win::route::forget_neighbor(at.ip());
+        }
         found = kite_link::knock::knock(&candidates, mark).await;
     }
     if found.is_empty() {
@@ -71,6 +75,8 @@ async fn ask(
     known: &[[u8; KEY_LEN]],
     only_paired: bool,
 ) -> io::Result<Option<Answer>> {
+    #[cfg(windows)]
+    let _ = kite_win::route::forget_neighbor(at.ip());
     if !known.is_empty() {
         let stream = tokio::net::TcpStream::connect(at).await?;
         if let Ok((_, phone)) = pair::probe_with_key(stream, key, known, true).await {

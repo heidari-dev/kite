@@ -406,7 +406,10 @@ async fn serve_ethernet(
     let served = async {
         let luid = made.await??;
         let tap = ethernet::Tap::open(ETHERNET)?;
-        firewall::permit_ethernet(Some(luid))?;
+        firewall::permit_ethernet(Some(firewall::Ethernet {
+            luid,
+            tunnel: kite0,
+        }))?;
         route::set_weak_receive(kite0, true)?;
         // The kill switch blocks a client that takes a network card, so this one is to be the first it finds.
         if kill_switch {

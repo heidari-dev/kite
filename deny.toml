@@ -5,10 +5,6 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "workspace"
-ignore = [
-  # Remove once ksni, accesskit_unix, atspi and i-slint-backend-winit accept zbus 6.9.
-  { id = "RUSTSEC-2026-0724", reason = "No zbus 5 has the fix. Only the desktop app on Linux uses zbus, on the user's own session and accessibility buses: a program of the same user could stop the tray icon, notifications or screen reader support until the app starts again. The daemon and the tunnel do not contain it." },
-]
 
 [licenses]
 version = 2

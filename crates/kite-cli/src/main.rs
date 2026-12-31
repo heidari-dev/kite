@@ -628,7 +628,10 @@ async fn dial(
         }
         Transport::Tcp(relay) => {
             let s = dial_tcp(relay, tun).await?;
-            kite_relay::wifi::notice_a_lost_peer(&s)?;
+            kite_relay::wifi::notice_a_lost_phone(&s)?;
+            // Without it a lost phone only shows later.
+            #[cfg(windows)]
+            let _ = kite_win::give_up_after(&s, kite_relay::wifi::LOST);
             kite_link::Stream::Tcp(s)
         }
         // Over USB the stream is either in memory (direct USB / usbmuxd bridge) or on loopback
@@ -726,6 +729,9 @@ async fn dial_tcp(relay: &str, tun: bool) -> io::Result<TcpStream> {
                 #[cfg(target_os = "linux")]
                 socket2::SockRef::from(&sock).set_mark(route::TABLE)?;
             }
+            // A phone that was away for a while is found again at once. Without the rights it takes longer.
+            #[cfg(windows)]
+            let _ = kite_win::route::forget_neighbor(addr.ip());
             match sock.connect(addr).await {
                 Ok(s) => return Ok(s),
                 Err(e) => last = e,
