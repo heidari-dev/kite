@@ -38,7 +38,7 @@ the second VPN's address.
 - On Linux, a VPN from the desktop's network menu other than WireGuard (OpenConnect, OpenVPN, L2TP, SSTP) is
   bypassed. Use its own client.
 - On Windows, with Kite's kill switch on, start a dial-up VPN (IKEv2, SSTP, L2TP) after Kite. One that was
-  dialled before goes around the phone and stays blocked.
+  dialled before goes around the phone and stays blocked, and so does one that does not carry all traffic.
 - If the computer also has WiFi or a cable with Internet of its own, a program built on sing-box in TUN
   mode (v2rayN, for one) may leave through that and around the phone. Turn Kite's kill switch on, disconnect
   the other network, or set its outbound interface to `kite0`.
