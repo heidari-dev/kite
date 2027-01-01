@@ -129,6 +129,11 @@ while (`kite-relay::net`). The computer asks once per tunnel and shows it in the
 Such a stream does not begin like SOCKS5, and the computer passes nothing else on from programs, so none of them can open
 one. Phones from before it drop the stream, and nothing is shown.
 
+The system keeps the addresses of names for as long as their answers say. When the phone's VPN came or went during a
+connection in TUN mode, Kite clears them on Windows and with systemd-resolved, at most once in 10 s, so that names which
+the other way out answers differently are asked again. It does so on Windows when it connects and disconnects too;
+systemd-resolved does that by itself. Programs that keep addresses of their own, as browsers do for a minute, are not reached.
+
 A VPN counts only if it carries Kite: the app looks which address its own connections leave from
 (`PhoneNetwork`), since a VPN may leave an app out or take a few addresses only. Android's word on the
 Internet is not enough, as it goes on saying "connected" with a used-up data plan, and says "no Internet"
