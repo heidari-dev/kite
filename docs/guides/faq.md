@@ -30,6 +30,11 @@ waits for the VPN, and nothing of the computer goes out without it. Older phones
 For the whole phone, open Android's VPN settings and turn on **Always-on VPN** and **Block connections without VPN** for your VPN app. If that app chooses
 which apps use the VPN, make sure Kite is one of them.
 
+With **Block connections without VPN** on, the cable works as before. A computer on WiFi or the hotspot gets in only if
+the VPN app leaves the local network out of the VPN
+([which setting that is](troubleshooting.md#the-computer-does-not-find-the-phone)). A setting that only lets apps go
+around the VPN, as **Allow Bypass** in sing-box, does nothing while the block is on.
+
 ## Can I use a VPN or proxy on the computer too?
 
 Yes. Start it after Kite. Its connection to its server then goes through the phone, and websites see

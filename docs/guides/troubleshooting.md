@@ -63,6 +63,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
   **Allow Bypass**. In Hiddify, add `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` to
   **Excluded ranges** (from version 6.1); its **Bypass LAN** does not help here. "Share on LAN" and "Allow connections
   from LAN" in such apps do something else.
+- **Allow Bypass** in sing-box does nothing while Android's **Block connections without VPN** is on. Turn that off, or
+  use the cable.
 - If the VPN app has no such setting, use the cable. USB does not go through this block.
 - On a phone that is already rooted, Kite can take WiFi in with root: the WiFi card says **Needs root**,
   and Settings has a switch for it. Do not root a phone for this; it makes the phone less safe.
