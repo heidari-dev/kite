@@ -34,7 +34,7 @@ pub trait Vpn: Send + Sync {
     fn source(&self, v6: bool) -> Option<IpAddr>;
     /// The name of the VPN's network card.
     fn card(&self) -> &str;
-    /// The VPN's name servers.
+    /// The VPN's name servers; without any, lookups wait.
     fn servers(&self) -> &[SocketAddr];
 }
 
@@ -294,6 +294,10 @@ impl Way {
     async fn ask(&self, servers: &[SocketAddr], name: &str, kind: u16) -> io::Result<Vec<IpAddr>> {
         let id = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), name) as u16;
         let question = names::query(id, name, kind).ok_or(io::ErrorKind::InvalidInput)?;
+        if servers.is_empty() {
+            // Nobody else may be asked; Android would ask the network below. The caller gives up by its own clock.
+            return std::future::pending().await;
+        }
         let mut last = io::ErrorKind::TimedOut.into();
         // Twice round, as datagrams get lost.
         for server in servers

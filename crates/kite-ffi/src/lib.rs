@@ -314,11 +314,7 @@ impl Relay {
         let ips = |list: &[String]| -> Vec<IpAddr> {
             list.iter().filter_map(|ip| ip.parse().ok()).collect()
         };
-        let mut dns = ips(&facts.dns);
-        if dns.is_empty() {
-            // Android would ask the servers of the network below.
-            dns = vec![[1, 1, 1, 1].into(), [8, 8, 8, 8].into()];
-        }
+        let dns = ips(&facts.dns);
         let vpn = vpn.map(|network| {
             Arc::new(AppVpn {
                 network,
