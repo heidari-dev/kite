@@ -35,6 +35,7 @@ const UDP_IDLE: Duration = Duration::from_secs(60);
 
 struct Session {
     sock: UdpSocket,
+    peer: SocketAddr,
     target: Target,
     /// FLAGS, CONN_ID and the peer address: everything in a reply frame after LEN.
     head: Vec<u8>,
@@ -76,6 +77,7 @@ where
                 let frame = match (got, sessions.get_mut(&id)) {
                     (Ok(n), Some(s)) => {
                         s.last = Instant::now();
+                        cfg.net.heard(s.peer);
                         let body = s.head.len() + n;
                         out[..2].copy_from_slice(&(body as u16).to_be_bytes());
                         out[2..2 + s.head.len()].copy_from_slice(&s.head);
@@ -168,6 +170,7 @@ async fn send(
         Entry::Vacant(e) => e.insert(open(id, target, cfg).await?),
     };
     session.last = Instant::now();
+    cfg.net.asked(session.peer);
     session.sock.send(payload).await?;
     Ok(())
 }
@@ -202,6 +205,7 @@ async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
     put_address(&mut head, peer);
     Ok(Session {
         sock,
+        peer,
         target,
         head,
         last: Instant::now(),

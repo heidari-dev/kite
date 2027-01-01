@@ -654,6 +654,8 @@ impl Daemon {
                 kill_switch_setting: self.store.kill_switch(),
                 encrypted_dns: self.store.encrypted_dns(),
                 dns_error: None,
+                phone_vpn: false,
+                no_internet: false,
                 around_tunnel: false,
                 block_microsoft: self.block_microsoft(),
                 block_microsoft_error: None,
@@ -689,7 +691,9 @@ impl Daemon {
                     allow_phone_connect: self.store.allow_phone_connect(),
                     kill_switch_setting: self.store.kill_switch(),
                     encrypted_dns: self.store.encrypted_dns(),
-                    dns_error: a.shared.dns.error(),
+                    dns_error: a.shared.dns_error(),
+                    phone_vpn: s.state == State::Connected && a.shared.net.vpn(),
+                    no_internet: s.state == State::Connected && a.shared.net.no_internet(),
                     around_tunnel: a.mode == Mode::Tun
                         && s.state != State::Idle
                         // On Windows the kill switch stops it.

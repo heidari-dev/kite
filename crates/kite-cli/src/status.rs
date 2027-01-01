@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
-use crate::proxy::MAX_STREAMS;
+use crate::proxy::{PhoneNet, MAX_STREAMS};
 
 /// What `kite status` prints about a running tunnel.
 pub struct Info {
@@ -20,18 +20,27 @@ pub struct Info {
     pub mode: String,
     pub active: Arc<AtomicUsize>,
     pub started: Instant,
+    pub net: Arc<PhoneNet>,
 }
 
 impl Info {
     fn text(&self) -> String {
-        format!(
+        let mut text = format!(
             "relay: {}\nmode: {}\nstreams: {} of {}\nuptime: {}s\n",
             self.relay,
             self.mode,
             self.active.load(Ordering::Relaxed),
             MAX_STREAMS,
             self.started.elapsed().as_secs(),
-        )
+        );
+        if self.net.vpn() {
+            text += "phone VPN: detected\n";
+        }
+        if self.net.no_internet() {
+            text += crate::client::no_internet(self.net.vpn());
+            text.push('\n');
+        }
+        text
     }
 }
 
@@ -132,6 +141,7 @@ mod tests {
             mode: "SOCKS5 proxy on 127.0.0.1:1080".into(),
             active: Arc::new(AtomicUsize::new(3)),
             started: Instant::now(),
+            net: Arc::default(),
         }
     }
 

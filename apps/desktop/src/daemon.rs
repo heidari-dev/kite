@@ -218,6 +218,8 @@ pub(crate) mod tests {
                 kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
+                phone_vpn: false,
+                no_internet: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,

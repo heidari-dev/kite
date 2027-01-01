@@ -1,0 +1,233 @@
+//! What the phone knows of its own way to the Internet, and how the computer hears of it.
+//!
+//! The app says whether a VPN carries the relay's connections and whether the Internet works. For the
+//! second it needs to know whether anything comes back, which only the relay sees.
+
+use crate::Config;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
+
+/// A VPN of the phone carries the relay's connections.
+pub const VPN: u8 = 1;
+/// The phone's Internet, or the one behind that VPN, does not work, and not just for a moment.
+pub const NO_INTERNET: u8 = 2;
+
+pub struct Net {
+    /// What the computers are told; `None` until the app said something.
+    told: watch::Sender<Option<u8>>,
+    began: Instant,
+    /// When the oldest question to the Internet went out that nothing came back after, in milliseconds
+    /// since `began`; 0 if none waits.
+    asked: AtomicU64,
+    /// Data came since the app last found out by itself.
+    data: AtomicBool,
+}
+
+impl Default for Net {
+    fn default() -> Self {
+        Self {
+            told: watch::channel(None).0,
+            began: Instant::now(),
+            asked: AtomicU64::new(0),
+            data: AtomicBool::new(true),
+        }
+    }
+}
+
+impl std::fmt::Debug for Net {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Net(..)")
+    }
+}
+
+impl Net {
+    /// Tells every computer, also those that come later: [`VPN`] and [`NO_INTERNET`].
+    pub fn tell(&self, facts: u8) {
+        self.told
+            .send_if_modified(|told| told.replace(facts) != Some(facts));
+    }
+
+    /// Something goes out to `to`: a connection, or a datagram.
+    pub(crate) fn asked(&self, to: SocketAddr) {
+        if self.asked.load(Ordering::Relaxed) == 0 && is_public(to.ip()) {
+            let now = self.began.elapsed().as_millis() as u64;
+            self.asked.store(now.max(1), Ordering::Relaxed);
+        }
+    }
+
+    /// Data came from `from`. Only data counts: some VPNs accept a connection before they have made it.
+    pub(crate) fn heard(&self, from: SocketAddr) {
+        // Names, and web pages without encryption, are what a network without Internet answers itself.
+        if self.asked.load(Ordering::Relaxed) != 0
+            && is_public(from.ip())
+            && !matches!(from.port(), 53 | 80)
+        {
+            self.asked.store(0, Ordering::Relaxed);
+            self.data.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether data came from the Internet since [`Net::works`].
+    pub fn data_since(&self) -> bool {
+        self.data.load(Ordering::Relaxed)
+    }
+
+    /// For how long nothing came back although something was asked; zero if nothing is waited for.
+    pub fn silence(&self) -> Duration {
+        match self.asked.load(Ordering::Relaxed) {
+            0 => Duration::ZERO,
+            at => self
+                .began
+                .elapsed()
+                .saturating_sub(Duration::from_millis(at)),
+        }
+    }
+
+    /// From now on [`Net::data_since`] is about what comes next.
+    pub fn await_data(&self) {
+        self.data.store(false, Ordering::Relaxed);
+    }
+
+    /// The app found by itself that the Internet works.
+    pub fn works(&self) {
+        self.asked.store(0, Ordering::Relaxed);
+        self.data.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Whether `ip` is on the Internet and not in a local network.
+fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_documentation()
+                || (a, b & 0xc0) == (100, 64)
+                || a == 0
+                || a >= 224)
+        }
+        // Global unicast, and IPv4 behind NAT64.
+        IpAddr::V6(ip) => {
+            ip.segments()[0] & 0xe000 == 0x2000 || ip.segments()[..2] == [0x64, 0xff9b]
+        }
+    }
+}
+
+/// The addresses that connections of this process to the Internet would leave from now, IPv4 and IPv6 where
+/// there is a way, which tells the networks that carry them. Nothing is sent.
+pub fn source_addresses() -> Vec<IpAddr> {
+    // Any public addresses do that no VPN app treats in its own way, as some do with DNS servers.
+    let to: [SocketAddr; 2] = [
+        SocketAddr::from(([23, 45, 67, 89], 9)),
+        SocketAddr::from(([0x2600, 0, 0, 0, 0, 0, 0, 1], 9)),
+    ];
+    let from = |to| {
+        let domain = socket2::Domain::for_address(to);
+        let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None).ok()?;
+        socket.connect(&to.into()).ok()?;
+        Some(socket.local_addr().ok()?.as_socket()?.ip())
+    };
+    to.into_iter().filter_map(from).collect()
+}
+
+/// Sends one byte with what is known, and another whenever that changes. The stream ends by itself after
+/// half the idle time and the computer asks again, so that one that is gone does not keep the tunnel.
+pub(crate) async fn serve<S>(mut stream: S, cfg: &Config) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut told = cfg.net.told.subscribe();
+    let end = sleep(cfg.idle_timeout / 2);
+    tokio::pin!(end);
+    let mut nothing = [0];
+    loop {
+        let facts = *told.borrow_and_update();
+        if let Some(facts) = facts {
+            timeout(cfg.connect_timeout, async {
+                stream.write_all(&[facts]).await?;
+                stream.flush().await
+            })
+            .await??;
+        }
+        tokio::select! {
+            changed = told.changed() => if changed.is_err() {
+                return Ok(());
+            },
+            // The computer says nothing here, so this is its end.
+            _ = stream.read(&mut nothing) => return Ok(()),
+            () = &mut end => {
+                return timeout(cfg.connect_timeout, stream.shutdown()).await?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(to: &str) -> SocketAddr {
+        to.parse().unwrap()
+    }
+
+    #[test]
+    fn only_data_from_the_internet_proves_that_it_works() {
+        let net = Net::default();
+        for local in [
+            "192.168.1.1:443",
+            "100.64.0.1:443",
+            "[fd00::1]:443",
+            "127.0.0.1:443",
+        ] {
+            net.asked(at(local));
+            assert_eq!(net.silence(), Duration::ZERO, "{local}");
+        }
+        net.asked(at("1.1.1.1:53"));
+        std::thread::sleep(Duration::from_millis(5));
+        for no_proof in ["1.1.1.1:53", "25.1.1.1:80", "192.168.1.1:443"] {
+            net.heard(at(no_proof));
+            assert!(net.silence() > Duration::ZERO, "{no_proof}");
+        }
+        // The oldest one counts.
+        let before = net.silence();
+        net.asked(at("25.1.1.1:443"));
+        assert!(net.silence() >= before);
+        net.works();
+        assert!(net.silence() == Duration::ZERO && !net.data_since());
+        net.asked(at("25.1.1.1:443"));
+        net.heard(at("[2606:4700::1111]:443"));
+        assert!(net.silence() == Duration::ZERO && net.data_since());
+    }
+
+    #[tokio::test]
+    async fn computers_hear_what_is_known_and_every_change() {
+        let cfg = Config {
+            idle_timeout: Duration::from_millis(400),
+            ..Config::default()
+        };
+        let (mut computer, phone) = tokio::io::duplex(16);
+        let serving = cfg.clone();
+        let task = tokio::spawn(async move { serve(phone, &serving).await });
+        cfg.net.tell(VPN);
+        assert_eq!(computer.read_u8().await.unwrap(), VPN);
+        cfg.net.tell(VPN);
+        cfg.net.tell(VPN | NO_INTERNET);
+        assert_eq!(computer.read_u8().await.unwrap(), VPN | NO_INTERNET);
+        // Then it ends, and there was nothing else.
+        assert_eq!(computer.read(&mut [0]).await.unwrap(), 0);
+        task.await.unwrap().unwrap();
+        // One that comes later hears it at once, and its end is noticed.
+        let (mut computer, phone) = tokio::io::duplex(16);
+        let task = tokio::spawn(async move { serve(phone, &cfg).await });
+        assert_eq!(computer.read_u8().await.unwrap(), VPN | NO_INTERNET);
+        drop(computer);
+        task.await.unwrap().unwrap();
+    }
+}
