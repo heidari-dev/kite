@@ -122,6 +122,8 @@ static AROUND: AtomicBool = AtomicBool::new(false);
 /// How often the adapter's DNS server follows a second VPN coming and going. Most looks only ask for
 /// the best route, which takes microseconds.
 const FOLLOW: Duration = Duration::from_millis(250);
+/// How often the kill switch looks for a network card that came since, which takes milliseconds.
+const FOLLOW_CARDS: Duration = Duration::from_secs(2);
 /// How often a VPN that has DNS servers is asked again whether it still does, which takes milliseconds.
 const FOLLOW_SERVERS: Duration = Duration::from_secs(2);
 /// Longest wait for PowerShell: DnsClient can take over 15 s to load, and Disconnect has 30 s.
@@ -155,7 +157,7 @@ const HALVES: [(IpAddr, u8); 4] = [
 pub async fn allow(relay: Option<SocketAddr>, discovery: bool) -> io::Result<()> {
     let luid = route::luid_of_alias(NAME)?
         .ok_or_else(|| io::Error::other("the tunnel adapter is gone"))?;
-    firewall::engage(luid, relay.map(|a| a.ip().to_canonical()), discovery)
+    firewall::engage(luid, ADDR, relay.map(|a| a.ip().to_canonical()), discovery)
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
@@ -784,7 +786,7 @@ async fn setup(
 ) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
-        firewall::engage(luid, relay, false).map_err(at("turning the kill switch on"))?;
+        firewall::engage(luid, ADDR, relay, false).map_err(at("turning the kill switch on"))?;
     }
     firewall::guard_dns(luid, None).map_err(at("guarding DNS"))?;
     // The relay's way out, before the tunnel's routes change it. A more specific route (a LAN)
@@ -910,9 +912,15 @@ async fn follow_vpn(Interface { luid, guid }: Interface, kill_switch: bool) {
     // The adapter last seen to have DNS servers, and when.
     let mut served: Option<(u64, tokio::time::Instant)> = None;
     let mut said = false;
+    let mut cards = tokio::time::Instant::now();
     AROUND.store(false, Ordering::Relaxed);
     loop {
         tokio::time::sleep(FOLLOW).await;
+        if kill_switch && cards.elapsed() >= FOLLOW_CARDS {
+            cards = tokio::time::Instant::now();
+            // Tried again next time.
+            let _ = firewall::follow_cards(luid, ADDR);
+        }
         if let Ok(beside) = card_beside(luid) {
             let was = AROUND.swap(beside.is_some(), Ordering::Relaxed);
             if let (Some((probe, _)), false) = (beside, was) {

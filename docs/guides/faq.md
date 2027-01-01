@@ -175,6 +175,9 @@ on. Without it, when the link to the phone drops, the computer goes back to its 
 It does not guard against the phone's VPN going away while the phone is still there. **Phone VPN only**
 ([here](#why-does-my-vpn-address-show-up)) does, and both can be on together.
 
+On Windows, devices that share the computer's Internet, over its mobile hotspot for example, are cut off while the kill
+switch is on.
+
 ## Why must Kite stay open on an iPhone?
 
 iOS suspends apps in the background, which would end the connection. Kite runs while it is on the

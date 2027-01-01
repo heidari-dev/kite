@@ -286,9 +286,10 @@ holds for it on a rooted phone while a VPN blocks the app.
   there, and the computer then uses its own connection until the next connect. They judge every
   connection, also one that was open before the kill switch went up, by the adapter it leaves on (an
   answer by the one it comes in on), and once more every packet that goes out, by the adapter that
-  has its address. Another driver that permits traffic with a hard permit can still let it through,
-  and traffic that passes neither the ALE nor the transport layers (virtual machines on an external
-  Hyper-V switch, Internet Connection Sharing) is not covered. The DHCP and ICMPv6 link permits
+  has its address. What the computer passes on for others (Internet Connection Sharing, a mobile hotspot) is
+  blocked towards its network cards; a card that is plugged in after Kite was killed is not among them. Another
+  driver that permits traffic with a hard permit can still let it through, and a virtual machine on an external
+  Hyper-V switch is a computer of its own on the network and not covered. The DHCP and ICMPv6 link permits
   match any address, so a program that sends from UDP port 68 (546) to port 67 (547), or raw ICMPv6
   of the link types as administrator, can still get out.
 - The macOS kill switch lives in pf, which anyone with root (and any program that reloads pf, such as

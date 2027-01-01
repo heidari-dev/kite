@@ -830,6 +830,13 @@ where
     Ok(())
 }
 
+/// Copy buffer per direction for a UDP flow: most of them are quiet, and nearly every datagram is smaller. A larger
+/// one goes in parts.
+const UDP_BUF: usize = 2 * 1024;
+
+/// How a request of tun2proxy for [`kite_relay::udpgw::ADDR`] ends.
+const TO_UDPGW: [u8; 10] = [5, 1, 0, 1, 192, 0, 2, 1, 0x1c, 0x84];
+
 /// How a request of tun2proxy for [`OURS`] ends.
 const TO_OURS: [u8; 10] = [5, 1, 0, 1, 1, 1, 1, 1, 0, 53];
 
@@ -1118,7 +1125,12 @@ async fn pipe<L>(
                 stream.write_all(said).await?;
             }
             stream.flush().await?;
-            tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF)
+            let buf = if first[..n].ends_with(&TO_UDPGW) {
+                UDP_BUF
+            } else {
+                BUF
+            };
+            tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, buf, buf)
                 .await
                 .map(drop)
         };
@@ -1172,9 +1184,9 @@ where
     let mut cfg = yamux::Config::default();
     // The headroom is for what is not counted as a connection: the resolver's streams and the keepalive.
     cfg.set_max_num_streams(MAX_STREAMS + HEADROOM);
-    // Same per-tunnel limit as the relay: every stream keeps yamux's fixed 256 KiB window.
+    // Same per-tunnel limit as the relay.
     cfg.set_max_connection_receive_window(Some(
-        (MAX_STREAMS + HEADROOM) * yamux::DEFAULT_CREDIT as usize,
+        (MAX_STREAMS + HEADROOM) * yamux::DEFAULT_CREDIT as usize + kite_relay::SPARE_WINDOW,
     ));
     let mut conn = yamux::Connection::new(tunnel.compat(), cfg, yamux::Mode::Client);
     let mut waiting: Option<OpenRequest> = None;
@@ -1602,6 +1614,15 @@ pub(crate) mod tests {
         how.store(YES, Ordering::Relaxed);
         tokio::time::sleep(Duration::from_secs(20)).await;
         assert!(net.known.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_udp_flow_is_known_by_its_request() {
+        let SocketAddr::V4(to) = kite_relay::udpgw::ADDR else {
+            unreachable!()
+        };
+        assert_eq!(TO_UDPGW[4..8], to.ip().octets());
+        assert_eq!(TO_UDPGW[8..], to.port().to_be_bytes());
     }
 
     /// What Kite itself asks of the phone is out of reach for programs, a web page's included.
