@@ -48,6 +48,11 @@ DATA (0x02), CLOSE (0x04, drops the socket for CONN_ID) or ERR (0x20, sent back 
 be delivered). Each CONN_ID gets its own UDP socket on the phone, connected to the resolved target,
 so replies come back as DATA frames with the same CONN_ID. A frame body is at most 65535 bytes, which
 fits the largest IPv4 datagram (65507 bytes).
+
+A socket keeps the phone's address that it began with. When the phone's VPN comes back, what an older socket sends goes
+into the VPN with the address of the network below, and most VPNs give that no answer. So after the VPN changed, a socket
+whose address is not the one that a new socket would get is replaced once a datagram had no answer for 2 s. One that
+still gets answers stays.
 - A proxy-only mode stops at the local SOCKS5 listener and needs no administrator rights.
 
 ## A program's connect
