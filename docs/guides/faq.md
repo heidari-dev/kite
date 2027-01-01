@@ -25,9 +25,9 @@ If you do not want that, turn the VPN off on the phone. Kite then uses the mobil
 
 The same happens when the VPN drops by itself: until it is back, the computer's traffic leaves through
 the plain mobile network, and the Kite window only stops saying "Phone VPN detected". To prevent that, turn on
-**Steady connection** in the window's Settings (or [`kite steady on`](../cli.md#kite-steady)): Kite then waits for the
-VPN, and nothing of the computer goes out without it. For the whole phone, open Android's VPN settings and
-turn on **Always-on VPN** and **Block connections without VPN** for your VPN app. If that app chooses
+**Phone VPN only** in the window's Settings (or [`kite phone-vpn-only on`](../cli.md#kite-phone-vpn-only)): Kite then
+waits for the VPN, and nothing of the computer goes out without it. Older phones cannot do that; the window says so.
+For the whole phone, open Android's VPN settings and turn on **Always-on VPN** and **Block connections without VPN** for your VPN app. If that app chooses
 which apps use the VPN, make sure Kite is one of them.
 
 ## Can I use a VPN or proxy on the computer too?
@@ -172,7 +172,7 @@ computer** in Settings (**Pair a computer** on iPhone).
 Yes, on Linux, Windows and macOS: **Kill switch** in the window's Settings, off until you turn it
 on. Without it, when the link to the phone drops, the computer goes back to its own connection.
 
-It does not guard against the phone's VPN going away while the phone is still there. **Steady connection**
+It does not guard against the phone's VPN going away while the phone is still there. **Phone VPN only**
 ([here](#why-does-my-vpn-address-show-up)) does, and both can be on together.
 
 ## Why must Kite stay open on an iPhone?

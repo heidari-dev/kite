@@ -192,7 +192,7 @@ pub struct Config {
     pub max_streams: usize,
     /// What the computers are told of the phone's Internet; shared by every tunnel.
     pub net: Arc<net::Net>,
-    /// "Steady connection" of this tunnel.
+    /// "Phone VPN only" of this tunnel.
     pub steady: Arc<steady::Steady>,
 }
 

@@ -223,6 +223,7 @@ pub(crate) mod tests {
                 steady: false,
                 waits_for_vpn: false,
                 steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,

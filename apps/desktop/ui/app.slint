@@ -1289,6 +1289,8 @@ export component AppWindow inherits Window {
     in property <bool> allow-phone-connect;
     in property <bool> encrypted-dns;
     in property <bool> steady;
+    /// The connected phone is too old for it.
+    in property <bool> steady-cannot;
     in property <bool> can-block-microsoft;
     in property <bool> block-microsoft;
     /// It is on, and Windows did not let it go up for this connection.
@@ -2036,10 +2038,10 @@ export component AppWindow inherits Window {
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
-                        text: "Steady connection";
-                        subtitle: "Wait when the phone's VPN drops, instead of breaking connections";
-                        checked: root.steady;
-                        enabled: root.blocker == "";
+                        text: "Phone VPN only";
+                        subtitle: root.steady-cannot ? "Your phone is too old for this, so it stays off" : "Nothing goes out while the phone's VPN is off";
+                        checked: root.steady && !root.steady-cannot;
+                        enabled: root.blocker == "" && !root.steady-cannot;
                         toggled(on) => { root.set-steady(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }

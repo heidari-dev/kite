@@ -3,7 +3,7 @@
 //! On Android the relay listens on the abstract Unix socket that `kite connect --usb` opens through
 //! adb; on both phones it listens on TCP on the addresses the app gives it. It runs on its own thread with a single-threaded tokio runtime, and opens every outbound socket in
 //! the app's process, so the phone's VPN applies to them. A file descriptor crosses the FFI only to be
-//! tied to the VPN's network, while "Steady connection" is on.
+//! tied to the VPN's network, while "Phone VPN only" is on.
 //! Every computer runs the Noise handshake and must be paired (see `kite_relay::pair`).
 
 // uniffi's generated scaffolding needs `allow`, which `forbid` would refuse.

@@ -64,7 +64,7 @@ const USAGE: &str = "usage:
   kite connect (--tcp HOST:PORT | --wifi [ADDR[:PORT]] | --usb [--serial SERIAL]) --tun [--kill-switch]
       Send all traffic and DNS of this computer through the relay (Linux, needs
       CAP_NET_ADMIN; macOS, needs root; Windows, needs an administrator). With --kill-switch, block everything while the link is down and reconnect when the phone
-      is back, until kite disconnect. That does not guard against the phone's VPN going away; kite steady does.
+      is back, until kite disconnect. That does not guard against the phone's VPN going away; kite phone-vpn-only does.
   kite disconnect
       Close the tunnel and lift the kill switch.
   kite devices
@@ -76,10 +76,10 @@ const USAGE: &str = "usage:
   kite encrypted-dns [on|off]
       With --tun, look names up in DNS over TLS or HTTPS, through the phone like everything else. Off until
       turned on; a change applies at once. Without an argument, show the setting.
-  kite steady [on|off|go-on]
-      When the phone's VPN drops during a connection, wait for it instead of breaking connections; nothing goes
-      out without it meanwhile. go-on: stop waiting, for this connection only. Off until turned on; a change
-      applies at once. Without an argument, show the setting.
+  kite phone-vpn-only [on|off|go-on]
+      Once a VPN of the phone carried the connection, nothing goes out while that VPN is off: Kite waits for it.
+      go-on: stop waiting, for this connection only. Off until turned on; a change applies at once. A phone that is
+      too old for it goes on as without. Without an argument, show the setting.
   kite block-microsoft [on|off]
       Windows: while connected, keep Windows Update, the Store, Defender updates, OneDrive, Office,
       Outlook, Teams and the like offline. Security updates stop too. Edge and websites keep
@@ -180,7 +180,7 @@ fn run(args: &[String], socket: &Path, foreground: bool) -> io::Result<()> {
         Some("disconnect" | "devices") => daemon_only(args, socket),
         Some("auto-connect") => auto_connect(&args[1..], socket),
         Some("encrypted-dns") => encrypted_dns(&args[1..], socket),
-        Some("steady") => steady(&args[1..], socket),
+        Some("phone-vpn-only") => steady(&args[1..], socket),
         Some("block-microsoft") => block_microsoft(&args[1..], socket),
         Some("data") => data_command(&args[1..], socket),
         Some("status") => block_on(status(socket), false),
@@ -337,13 +337,16 @@ fn encrypted_dns(args: &[String], socket: &Path) -> io::Result<()> {
     )
 }
 
-/// `steady [on|off|go-on]`, which the daemon keeps, but for `go-on`.
+/// `phone-vpn-only [on|off|go-on]`, which the daemon keeps, but for `go-on`.
 #[cfg(any(unix, windows))]
 fn steady(args: &[String], socket: &Path) -> io::Result<()> {
     if matches!(args, [a] if a == "go-on") {
         return block_on(client::go_on(socket), false);
     }
-    block_on(client::steady(socket, on_off("steady", args)?), false)
+    block_on(
+        client::steady(socket, on_off("phone-vpn-only", args)?),
+        false,
+    )
 }
 
 /// `block-microsoft [on|off]`, which the daemon keeps.

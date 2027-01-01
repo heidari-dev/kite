@@ -1564,6 +1564,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             s.steady
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.steady)),
         );
+        ui.set_steady_cannot(v.status.as_ref().is_some_and(|st| st.steady_cannot));
         let block = v.status.as_ref().and_then(|st| st.block_microsoft);
         ui.set_can_block_microsoft(block.is_some());
         ui.set_block_microsoft(s.block_microsoft.or(block).unwrap_or(false));

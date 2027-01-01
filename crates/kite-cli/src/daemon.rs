@@ -529,6 +529,10 @@ impl Daemon {
             }
             Request::SetSteady { on } => {
                 let inner = self.inner();
+                let session = inner.session.as_ref();
+                if on && session.is_some_and(|s| s.shared.net.cannot_hold()) {
+                    return Response::err(crate::client::CANNOT_HOLD);
+                }
                 match self.store.set_steady(on) {
                     Ok(()) => {
                         if let Some(session) = &inner.session {
@@ -690,6 +694,7 @@ impl Daemon {
                 steady: self.store.steady(),
                 waits_for_vpn: false,
                 steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: self.block_microsoft(),
                 block_microsoft_error: None,
@@ -730,7 +735,8 @@ impl Daemon {
                     no_internet: s.state == State::Connected && a.shared.net.no_internet(),
                     steady: self.store.steady(),
                     waits_for_vpn: s.state == State::Connected && a.shared.net.waits(),
-                    steady_unknown: s.state == State::Connected && a.shared.net.old_phone(),
+                    steady_unknown: s.state == State::Connected && a.shared.net.old_app(),
+                    steady_cannot: s.state == State::Connected && a.shared.net.cannot_hold(),
                     around_tunnel: a.mode == Mode::Tun
                         && s.state != State::Idle
                         // On Windows the kill switch stops it.

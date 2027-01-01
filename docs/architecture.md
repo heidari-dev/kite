@@ -138,11 +138,11 @@ nothing came back for 6 s, the phone asks three well-known sites over HTTPS, whi
 a dead server is not taken for a dead Internet. It does not do so while anything arrives, and not more often than
 every 10 s. A phone without any network says so after 10 s.
 
-### Steady connection
+### Phone VPN only
 
-Off by default (`kite steady on`). Noticing that the phone's VPN is gone always comes a moment late, so nothing
+Off by default (`kite phone-vpn-only on`). Noticing that the phone's VPN is gone always comes a moment late, so nothing
 depends on it. With the option on, the relay ties every socket of the computer's tunnel to the VPN's own network
-(`Network.bindSocket`) before it connects, and to its interface where the kernel lets apps do that (from 5.7 on).
+(`Network.bindSocket`) before it connects, and to its interface.
 It asks the VPN's name servers itself over such sockets: Android's resolver goes to the network below for a moment while
 a VPN comes or goes. When the
 VPN goes away the network does too, and what is tied to it fails; Android gives it no other way. A VPN that comes back is a new
@@ -156,6 +156,14 @@ network, so sockets have to be made anew (`kite-relay::steady`):
 The socket is also bound to the phone's address in the VPN. Android has a rule that lets what a VPN does not carry
 take the network below, and while a VPN is being taken down that could catch a new connection; without its address
 the kernel finds no way for it at all.
+
+Linux lets apps bind to an interface from 5.7 on. Without that some packets of the connections that break can still leave
+over the network below, so the relay tries it on each start (`steady::can_hold`) instead of trusting a version. A phone
+where it fails takes no such wish from the computer and says so in what it tells of itself (see above). The option is
+then off and locked while that phone is connected, and everything is as without it.
+
+When a VPN comes back, Android resets connections of every app that are left from before. Such resets hold no data,
+and can leave over the network below.
 
 It begins when a VPN carries the tunnel for the first time. What was opened before that ends then. The computer
 says what it wants on a stream of its own (see above): on, on again after a lost link, the same with a VPN seen, and

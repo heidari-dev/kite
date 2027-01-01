@@ -209,7 +209,7 @@ impl Store {
         }
     }
 
-    /// Whether "Steady connection" is on, kept like encrypted DNS.
+    /// Whether "Phone VPN only" is on, kept like encrypted DNS.
     pub fn steady(&self) -> bool {
         !matches!(
             open_private(&self.dir.join("steady")),

@@ -1,4 +1,4 @@
-//! "Steady connection": once a VPN of the phone carried a computer's tunnel, nothing of that tunnel goes out
+//! "Phone VPN only": once a VPN of the phone carried a computer's tunnel, nothing of that tunnel goes out
 //! without one until the user says so.
 //!
 //! Every socket and every lookup is tied to the VPN's own network, so when the VPN goes away they fail
@@ -36,6 +36,18 @@ pub trait Vpn: Send + Sync {
     fn card(&self) -> &str;
     /// The VPN's name servers; without any, lookups wait.
     fn servers(&self) -> &[SocketAddr];
+}
+
+/// Whether the system lets this app tie a socket to a network card, which Linux does from 5.7 on. Without it some packets
+/// of a connection that breaks can still leave outside the VPN. It is tried, since the number of the version does
+/// not tell what a phone's maker changed.
+pub(crate) fn can_hold() -> bool {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    return Socket::new(Domain::IPV4, Type::DGRAM, None)
+        .and_then(|socket| socket.bind_device(Some(b"lo")))
+        .is_ok();
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    cfg!(test)
 }
 
 /// What a computer wants of its tunnel, said after [`crate::OWN`].
@@ -252,13 +264,13 @@ impl Way {
         // While a VPN is being taken down, Android may for a moment send what was meant for it over the network
         // below (the rule for VPNs that carry a part only). The address goes with the VPN's card, and without it the
         // system finds no way for this socket.
-        // The card itself does the same for what the system still sends when the connections break. Linux allows that to
-        // apps from 5.7 on. Any other error means that the card is gone.
-        #[cfg(any(target_os = "android", target_os = "linux"))]
-        match socket.bind_device(Some(vpn.card().as_bytes())) {
-            Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
-            _ => {}
+        // The card itself does the same for what the system still sends when the connections break.
+        if vpn.card().is_empty() {
+            // It would mean any card.
+            return Err(io::ErrorKind::NetworkDown.into());
         }
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        socket.bind_device(Some(vpn.card().as_bytes()))?;
         let source = vpn.source(to.is_ipv6());
         let source = source.ok_or(io::ErrorKind::NetworkUnreachable)?;
         socket.bind(&SocketAddr::new(source, 0).into())
@@ -565,6 +577,34 @@ mod tests {
         let cfg = again(&cfg);
         say(&cfg, Wish::On).await;
         assert!(!waits(&cfg));
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_cannot_hold_says_so_and_goes_on_as_always() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = Config {
+            net: Arc::new(net::Net {
+                can_hold: false,
+                ..net::Net::default()
+            }),
+            ..config()
+        };
+        cfg.net.tell(net::VPN);
+        let mut told = own(&cfg, crate::TELL_NET).await;
+        let facts = told.read_u8().await.unwrap();
+        assert_eq!(facts, net::VPN | net::CANNOT_HOLD);
+        for wish in Wish::ALL {
+            let (mut client, server) = duplex(64);
+            let asked = [crate::OWN, wish.code()];
+            client.write_all(&asked).await.unwrap();
+            assert!(socks5::serve(server, &cfg).await.is_err());
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        }
+        let vpn = up(&cfg);
+        cfg.net.set_vpn(None);
+        let mut open = ask(&cfg, listener.local_addr().unwrap()).await;
+        assert_eq!(answer(&mut open).await, 0);
+        assert_eq!(vpn.tied.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

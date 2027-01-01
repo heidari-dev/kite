@@ -68,6 +68,9 @@ where
     }
     if let Target::Own(what) = target {
         let wish = Wish::of(what);
+        if wish.is_some() && !cfg.net.can_hold {
+            return Err(invalid("this phone cannot hold"));
+        }
         if let Some(wish) = wish {
             cfg.steady.wish(wish, &cfg.net);
         } else if what != crate::TELL_NET {

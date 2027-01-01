@@ -118,17 +118,17 @@ impl Dns {
     }
 }
 
-/// What the phone last said of its Internet on this tunnel, see `kite_relay::net`, and "Steady connection",
+/// What the phone last said of its Internet on this tunnel, see `kite_relay::net`, and "Phone VPN only",
 /// which the whole session has in common.
 pub struct PhoneNet {
     facts: AtomicU8,
-    /// "Steady connection" is on, and the user did not go on without the VPN.
+    /// "Phone VPN only" is on, and the user did not go on without the VPN.
     steady: watch::Sender<bool>,
     /// The phone of this session knows of it, and a VPN carried the session since.
     known: AtomicBool,
     seen: AtomicBool,
-    /// The phone's app is older than the option.
-    old: AtomicBool,
+    /// The phone does not take that wish: its app is older than the option, or it cannot.
+    refuses: AtomicBool,
 }
 
 impl Default for PhoneNet {
@@ -138,7 +138,7 @@ impl Default for PhoneNet {
             steady: watch::channel(false).0,
             known: AtomicBool::new(false),
             seen: AtomicBool::new(false),
-            old: AtomicBool::new(false),
+            refuses: AtomicBool::new(false),
         }
     }
 }
@@ -149,7 +149,8 @@ impl PhoneNet {
 
     /// `None` once nothing is known any more.
     pub fn hear(&self, facts: Option<u8>) {
-        if facts.is_some_and(|f| f & net::VPN != 0) && *self.steady.borrow() {
+        let refuses = self.refuses.load(Ordering::Relaxed);
+        if facts.is_some_and(|f| f & net::VPN != 0) && *self.steady.borrow() && !refuses {
             self.seen.store(true, Ordering::Relaxed);
         }
         let facts = facts.map_or(0, |facts| facts | Self::TOLD);
@@ -210,8 +211,15 @@ impl PhoneNet {
         self.seen.store(false, Ordering::Relaxed);
     }
 
-    pub fn old_phone(&self) -> bool {
-        *self.steady.borrow() && self.old.load(Ordering::Relaxed)
+    /// The phone is too old for the option.
+    pub fn cannot_hold(&self) -> bool {
+        self.has(net::CANNOT_HOLD)
+    }
+
+    /// The option is on, and the phone's app does not know it.
+    pub fn old_app(&self) -> bool {
+        let refuses = self.refuses.load(Ordering::Relaxed);
+        *self.steady.borrow() && refuses && !self.cannot_hold()
     }
 
     fn wish(&self) -> Wish {
@@ -627,7 +635,7 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
     }
 }
 
-/// Tells the phone of "Steady connection" before anything goes out, and whenever it changes. Drops `settled` if
+/// Tells the phone of "Phone VPN only" before anything goes out, and whenever it changes. Drops `settled` if
 /// the phone does not confirm that it still keeps this session to its VPN: then nothing may go out.
 async fn keep_steady(
     opener: mpsc::Sender<OpenRequest>,
@@ -636,7 +644,6 @@ async fn keep_steady(
 ) {
     let mut steady = net.steady.subscribe();
     let mut settled = Some(settled);
-    let mut settle = || settled.take().map(|settled| settled.send(()));
     let mut told = false;
     loop {
         steady.mark_unchanged();
@@ -644,18 +651,24 @@ async fn keep_steady(
         if told || wish != Wish::Off {
             let asked = Instant::now();
             let said = ask_phone(&opener, wish.code()).await.is_some();
-            net.old.store(!said, Ordering::Relaxed);
+            net.refuses.store(!said, Ordering::Relaxed);
             if said {
                 told = true;
                 net.known.store(wish != Wish::Off, Ordering::Relaxed);
-            } else if wish == Wish::AgainInVpn
-                || wish == Wish::Again && asked.elapsed() > Duration::from_secs(5)
+            } else if settled.is_some()
+                && (wish == Wish::AgainInVpn
+                    || wish == Wish::Again && asked.elapsed() > Duration::from_secs(5))
             {
-                // A phone that does not know the option says no at once. This one does, or says nothing.
+                // A phone that refuses says so at once. This one took the wish before, or says nothing.
                 return;
+            } else {
+                // Nothing to go on waiting for after a lost link.
+                net.seen.store(false, Ordering::Relaxed);
             }
         }
-        settle();
+        if let Some(settled) = settled.take() {
+            let _ = settled.send(());
+        }
         if steady.changed().await.is_err() {
             return;
         }
@@ -1490,6 +1503,32 @@ pub(crate) mod tests {
         net.hear(Some(net::VPN));
         net.set_steady(true);
         assert_eq!(net.wish(), Wish::AgainInVpn);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_refuses_is_not_waited_for() {
+        let net = Arc::new(PhoneNet::default());
+        net.set_steady(true);
+        net.hear(Some(net::VPN | net::CANNOT_HOLD));
+        // Nobody answers on this one.
+        let (opener, _) = mpsc::channel(1);
+        let (settled, is_settled) = oneshot::channel();
+        net.forget();
+        let telling = tokio::spawn(keep_steady(opener, net.clone(), settled));
+        is_settled.await.unwrap();
+        assert!(net.cannot_hold() && !net.old_app());
+        net.hear(Some(net::VPN));
+        assert!(net.old_app());
+        // Turned off and on again while it runs.
+        for on in [false, true] {
+            net.set_steady(on);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!telling.is_finished());
+        let next = PhoneNet::default();
+        next.set_steady(true);
+        next.follow(Some(&net));
+        assert_eq!(next.wish(), Wish::Again, "would end the next connection");
     }
 
     /// What Kite itself asks of the phone is out of reach for programs, a web page's included.

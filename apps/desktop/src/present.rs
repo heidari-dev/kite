@@ -436,6 +436,11 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         });
     let status = v.status.as_ref();
     let vpn = status.is_some_and(|s| s.phone_vpn);
+    let too_old = status.is_some_and(|s| s.steady && s.steady_cannot);
+    let proxy = match too_old {
+        true => format!("{proxy} {TOO_OLD}"),
+        false => proxy,
+    };
     match v.state() {
         Some(State::Connected) if status.is_some_and(|s| s.no_internet) => {
             if vpn {
@@ -457,6 +462,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 "Connected",
                 // What runs is what the daemon says, which may have been started from the command line.
                 match status.and_then(|s| s.mode).unwrap_or(mode) {
+                    Mode::Tun if too_old => TOO_OLD,
                     Mode::Tun if vpn => "",
                     Mode::Tun => "All traffic goes through the phone.",
                     Mode::Proxy => &proxy,
@@ -557,6 +563,7 @@ pub fn ask_to_open_kite(wifi: bool, found: Option<&Discovery>) -> bool {
     wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
 }
 
+const TOO_OLD: &str = "This phone is too old for Phone VPN only.";
 pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone.";
 
 /// A paired phone's name in Settings, or its USB serial, when the daemon knows one of them.
@@ -685,6 +692,7 @@ mod tests {
                 steady: false,
                 waits_for_vpn: false,
                 steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
@@ -857,6 +865,18 @@ mod tests {
                 false
             )
         );
+    }
+
+    #[test]
+    fn a_phone_too_old_for_the_option_is_said_only_if_that_is_on() {
+        let mut v = view(Some(State::Connected), None);
+        let status = v.status.as_mut().unwrap();
+        (status.phone_vpn, status.steady_cannot) = (true, true);
+        assert_eq!(card(&v, Mode::Tun, USB).detail, "");
+        v.status.as_mut().unwrap().steady = true;
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!((c.detail.as_str(), c.vpn), (TOO_OLD, true));
+        assert!(card(&v, Mode::Proxy, USB).detail.ends_with(TOO_OLD));
     }
 
     #[test]

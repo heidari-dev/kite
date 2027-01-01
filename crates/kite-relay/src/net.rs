@@ -4,7 +4,7 @@
 //! second it needs to know whether anything comes back, which only the relay sees.
 
 use crate::noise::KEY_LEN;
-use crate::steady::Vpn;
+use crate::steady::{self, Vpn};
 use crate::Config;
 use std::collections::HashSet;
 use std::io;
@@ -24,6 +24,8 @@ pub const WAITS: u8 = 4;
 pub const HOLDS: u8 = 8;
 /// The phone's Internet, or the one behind that VPN, does not work, and not just for a moment.
 pub const NO_INTERNET: u8 = 2;
+/// The phone is too old to keep a tunnel to its VPN (see `steady`), so it does not take that wish.
+pub const CANNOT_HOLD: u8 = 16;
 
 pub struct Net {
     /// What the computers are told; `None` until the app said something.
@@ -35,10 +37,11 @@ pub struct Net {
     /// Data came since the app last found out by itself.
     data: AtomicBool,
     pub(crate) vpn: watch::Sender<VpnNow>,
-    /// The computers whose last tunnel a VPN carried, with "Steady connection" on. At most the paired ones.
+    /// The computers whose last tunnel a VPN carried, with "Phone VPN only" on. At most the paired ones.
     pub(crate) held: Mutex<HashSet<[u8; KEY_LEN]>>,
     /// The tunnels that go out through a VPN or not at all.
     pub(crate) holding: AtomicUsize,
+    pub(crate) can_hold: bool,
 }
 
 /// The VPN that carries the app, and since when that is so.
@@ -69,6 +72,7 @@ impl Default for Net {
             }),
             held: Mutex::default(),
             holding: AtomicUsize::new(0),
+            can_hold: steady::can_hold(),
         }
     }
 }
@@ -104,7 +108,8 @@ impl Net {
         cfg.steady.look(self);
         let vpn = self.vpn.borrow();
         if !cfg.steady.holds() {
-            return (told, None);
+            let cannot = if self.can_hold { 0 } else { CANNOT_HOLD };
+            return (told.map(|told| told | cannot), None);
         }
         if vpn.now.is_some() {
             return (Some(told.unwrap_or(0) | VPN), None);

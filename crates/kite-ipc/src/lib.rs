@@ -138,7 +138,7 @@ pub enum Request {
     SetEncryptedDns {
         on: bool,
     },
-    /// Turns "Steady connection" on or off, for the running tunnel too: once a VPN of the phone carried a
+    /// Turns "Phone VPN only" on or off, for the running tunnel too: once a VPN of the phone carried a
     /// connection, nothing of it goes out without one.
     SetSteady {
         on: bool,
@@ -371,6 +371,9 @@ pub struct Status {
     /// `steady` is on, and the phone's app is older than it.
     #[serde(default)]
     pub steady_unknown: bool,
+    /// The phone is too old to keep what `steady` promises, so this connection runs as without it.
+    #[serde(default)]
+    pub steady_cannot: bool,
     /// All traffic should go through the tunnel, and a network card carries some of it.
     #[serde(default)]
     pub around_tunnel: bool,
@@ -729,6 +732,7 @@ mod tests {
                 steady: true,
                 waits_for_vpn: false,
                 steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),
