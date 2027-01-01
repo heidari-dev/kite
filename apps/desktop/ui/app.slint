@@ -2295,7 +2295,9 @@ export component AppWindow inherits Window {
         y: root.height - self.height - 16px;
         width: root.width - 32px;
         height: self.preferred-height;
-        if root.main-row: HorizontalLayout {
+        // Hidden rather than made anew, so that the page knows the height left for it from the start.
+        visible: root.main-row;
+        HorizontalLayout {
             spacing: 8px;
             Btn {
                 least: 48px;
@@ -2312,7 +2314,7 @@ export component AppWindow inherits Window {
                 property <bool> choosing: root.choosing;
                 changed choosing => { if !self.choosing { self.take-focus(); } }
                 text: root.primary-label;
-                enabled: root.can-act;
+                enabled: root.can-act && root.main-row;
                 description: root.pairing ? "Ends this pairing" : root.choosing ? "Connects to none of them" : root.headline + ". " + root.detail;
                 clicked => { root.primary-action(); }
             }
