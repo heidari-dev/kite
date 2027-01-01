@@ -589,6 +589,13 @@ where
     Ok(())
 }
 
+/// Copy buffer per direction for a UDP flow: most of them are quiet, and nearly every datagram is smaller. A larger
+/// one goes in parts.
+const UDP_BUF: usize = 2 * 1024;
+
+/// How a request of tun2proxy for [`kite_relay::udpgw::ADDR`] ends.
+const TO_UDPGW: [u8; 10] = [5, 1, 0, 1, 192, 0, 2, 1, 0x1c, 0x84];
+
 /// How a request of tun2proxy for [`OURS`] ends.
 const TO_OURS: [u8; 10] = [5, 1, 0, 1, 1, 1, 1, 1, 0, 53];
 
@@ -866,7 +873,12 @@ async fn pipe<L>(
                 stream.write_all(said).await?;
             }
             stream.flush().await?;
-            tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, BUF, BUF)
+            let buf = if first[..n].ends_with(&TO_UDPGW) {
+                UDP_BUF
+            } else {
+                BUF
+            };
+            tokio::io::copy_bidirectional_with_sizes(&mut local, &mut stream, buf, buf)
                 .await
                 .map(drop)
         };
@@ -1239,6 +1251,15 @@ pub(crate) mod tests {
             }
         });
         asked
+    }
+
+    #[test]
+    fn a_udp_flow_is_known_by_its_request() {
+        let SocketAddr::V4(to) = kite_relay::udpgw::ADDR else {
+            unreachable!()
+        };
+        assert_eq!(TO_UDPGW[4..8], to.ip().octets());
+        assert_eq!(TO_UDPGW[8..], to.port().to_be_bytes());
     }
 
     #[tokio::test]

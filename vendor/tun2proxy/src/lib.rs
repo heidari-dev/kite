@@ -645,6 +645,24 @@ async fn handle_virtual_dns_session(mut udp: IpStackUdpStream, dns: Arc<Mutex<Vi
     Ok(())
 }
 
+/// The next datagram of a UDP session; empty at its end. All sessions read into one buffer per thread: one of
+/// its own in each would be 64 KiB for as long as the session is idle.
+async fn read_datagram<R>(reader: &mut R, mtu: u16) -> std::io::Result<Vec<u8>>
+where
+    R: tokio::io::AsyncRead + Unpin + ?Sized,
+{
+    thread_local!(static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) });
+    std::future::poll_fn(|cx| {
+        SCRATCH.with_borrow_mut(|scratch| {
+            scratch.resize(mtu.into(), 0);
+            let mut buf = tokio::io::ReadBuf::new(scratch);
+            std::task::ready!(std::pin::Pin::new(&mut *reader).poll_read(cx, &mut buf))?;
+            std::task::Poll::Ready(Ok(buf.filled().to_vec()))
+        })
+    })
+    .await
+}
+
 async fn copy_and_record_traffic<R, W>(reader: &mut R, writer: &mut W, is_tx: bool) -> tokio::io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin + ?Sized,
@@ -815,7 +833,6 @@ async fn handle_udp_gateway_session(
         return Err("get writer failed".into());
     };
 
-    let mut tmp_buf = vec![0; udp_mtu.into()];
     // Partial inbound frame kept outside any future: makes the recv branch
     // cancellation-safe under tokio::select! (see recv_udpgw_packet_csafe).
     let mut recv_acc: Vec<u8> = Vec::with_capacity(4096);
@@ -825,23 +842,24 @@ async fn handle_udp_gateway_session(
 
     loop {
         tokio::select! {
-            len = udp_stack.read(&mut tmp_buf) => {
-                let read_len = match len {
-                    Ok(0) => {
+            read = read_datagram(&mut udp_stack, udp_mtu) => {
+                let datagram = match read {
+                    Ok(datagram) if datagram.is_empty() => {
                         log::info!("[UdpGw] Ending stream {} {} <> {}", sn, tcp_local_addr, udp_dst);
                         reusable = true;
                         break;
                     }
-                    Ok(n) => n,
+                    Ok(datagram) => datagram,
                     Err(e) => {
                         log::info!("[UdpGw] Ending stream {} {} <> {} with udp stack \"{}\"", sn, tcp_local_addr, udp_dst, e);
                         reusable = true;
                         break;
                     }
                 };
+                let read_len = datagram.len();
                 crate::traffic_status::traffic_status_update(read_len, 0)?;
                 let sn = stream.serial_number();
-                if let Err(e) = UdpGwClient::send_udpgw_packet(ipv6_enabled, &tmp_buf[0..read_len], udp_dst, sn, &mut writer).await {
+                if let Err(e) = UdpGwClient::send_udpgw_packet(ipv6_enabled, &datagram, udp_dst, sn, &mut writer).await {
                     log::info!("[UdpGw] Ending stream {} {} <> {} with send_udpgw_packet {}", sn, tcp_local_addr, udp_dst, e);
                     break;
                 }

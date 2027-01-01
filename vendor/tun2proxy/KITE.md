@@ -21,6 +21,7 @@ What Kite changed:
   proxy for each connection.
 - A pooled udpgw stream is only used again if it is still open and has nothing left to read. Before, a UDP
   session that got one the server had closed lost its first datagrams.
+- UDP sessions through udpgw share one read buffer per thread. Before, each held 64 KiB for as long as it lasted.
 - The version text no longer needs the build script.
 
 To update: replace the sources with the new crate's and apply the same change again
