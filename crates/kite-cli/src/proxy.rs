@@ -920,9 +920,9 @@ where
     let mut cfg = yamux::Config::default();
     // The headroom is for what is not counted as a connection: the resolver's streams and the keepalive.
     cfg.set_max_num_streams(MAX_STREAMS + HEADROOM);
-    // Same per-tunnel limit as the relay: every stream keeps yamux's fixed 256 KiB window.
+    // Same per-tunnel limit as the relay.
     cfg.set_max_connection_receive_window(Some(
-        (MAX_STREAMS + HEADROOM) * yamux::DEFAULT_CREDIT as usize,
+        (MAX_STREAMS + HEADROOM) * yamux::DEFAULT_CREDIT as usize + kite_relay::SPARE_WINDOW,
     ));
     let mut conn = yamux::Connection::new(tunnel.compat(), cfg, yamux::Mode::Client);
     let mut waiting: Option<OpenRequest> = None;
