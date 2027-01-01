@@ -9,6 +9,8 @@ Windows 10 or 11 (64-bit) and an Android phone with Android 8 or newer.
    the file ending in `.apk`.
 2. Open it. Android asks whether your browser may install apps. Allow it for this one install, then
    tap Install.
+3. Play Protect may ask to scan the app first, because it has not seen it before. Let it scan, or open
+   **More details** there and install without the scan.
 
 **On a Samsung**, Auto Blocker stops this, and it also switches USB debugging off and greys it out. If the
 install is refused, open Settings, Security and privacy, Auto Blocker, and turn it off. It protects the

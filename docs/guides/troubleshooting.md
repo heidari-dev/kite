@@ -129,6 +129,16 @@ To keep the real address from getting out when the VPN stops, see
   own connection by itself. Over WiFi Kite then goes on looking for the phone and connects again when it is
   back; Stop ends that.
 
+## One program loses its connection when it does nothing
+
+A connection on which nothing is sent for five minutes, in either direction, is closed. Most programs open a new one by
+themselves. For a remote shell or the like, turn on its own keepalive (`ServerAliveInterval 60` in SSH).
+
+## `ping` gets no answer
+
+Kite carries TCP and UDP, which is what programs use. `ping` uses neither, so it gets no answer while all traffic goes
+through the phone. To see whether the connection works, open a site or run `curl https://ifconfig.me`.
+
 ## Your phone has no Internet
 
 Kite says so when nothing has come back for 10 to 15 seconds. Turn on the phone's mobile data or WiFi, and check whether

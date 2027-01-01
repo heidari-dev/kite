@@ -98,6 +98,12 @@ it. WiFi and the hotspot are for when a cable is not practical, and the phone's 
 has to allow the local network (see
 [Troubleshooting](troubleshooting.md#the-computer-does-not-find-the-phone)).
 
+## My computer has no Internet yet. How does Kite get on it?
+
+Download the computer's file on the phone, from the [releases page](https://github.com/heidari-dev/kite/releases).
+Connect the phone by cable, tap the USB notification on the phone and pick **File transfer**. Then copy the file from
+the phone's Download folder to the computer and open it there.
+
 ## Why is the installer not signed?
 
 A Windows code signing certificate and an Apple developer account cost money, and Kite is a free
