@@ -157,7 +157,7 @@ const HALVES: [(IpAddr, u8); 4] = [
 pub async fn allow(relay: Option<SocketAddr>, discovery: bool) -> io::Result<()> {
     let luid = route::luid_of_alias(NAME)?
         .ok_or_else(|| io::Error::other("the tunnel adapter is gone"))?;
-    firewall::engage(luid, relay.map(|a| a.ip().to_canonical()), discovery)
+    firewall::engage(luid, ADDR, relay.map(|a| a.ip().to_canonical()), discovery)
 }
 
 /// Runs TUN mode until `shutdown` completes or tun2proxy fails. `serve_link` carries the traffic
@@ -786,7 +786,7 @@ async fn setup(
 ) -> io::Result<()> {
     // Before the routes change, so nothing leaks between the two.
     if kill_switch {
-        firewall::engage(luid, relay, false).map_err(at("turning the kill switch on"))?;
+        firewall::engage(luid, ADDR, relay, false).map_err(at("turning the kill switch on"))?;
     }
     firewall::guard_dns(luid, None).map_err(at("guarding DNS"))?;
     // The relay's way out, before the tunnel's routes change it. A more specific route (a LAN)
@@ -919,7 +919,7 @@ async fn follow_vpn(Interface { luid, guid }: Interface, kill_switch: bool) {
         if kill_switch && cards.elapsed() >= FOLLOW_CARDS {
             cards = tokio::time::Instant::now();
             // Tried again next time.
-            let _ = firewall::follow_cards(luid);
+            let _ = firewall::follow_cards(luid, ADDR);
         }
         if let Ok(beside) = card_beside(luid) {
             let was = AROUND.swap(beside.is_some(), Ordering::Relaxed);

@@ -44,7 +44,7 @@ pub mod microsoft;
 use crate::{check, wide};
 use std::ffi::c_void;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::core::GUID;
@@ -118,7 +118,8 @@ const MAX_CARDS: usize = 32;
 
 static ETHERNET: Mutex<Option<Ethernet>> = Mutex::new(None);
 
-/// The network cards that the kill switch names. One that was there stays until the switch is lifted.
+/// The network cards that the kill switch names. One that was there stays until the switch is lifted, a dialled
+/// connection until it ends.
 static CARDS_NAMED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// The LUIDs of Kite's Ethernet adapter and of the tunnel adapter, which brings its answers.
@@ -616,17 +617,25 @@ impl Drop for Engine {
 }
 
 /// Blocks everything except what the tunnel needs, until [`lift`] runs. `tunnel` is the LUID of the
-/// tunnel adapter, `relay` the address this program reaches the relay at (none for a phone on a
-/// direct USB link). Any filters of an earlier run are replaced, all at once, so calling this again
+/// tunnel adapter and `ours` its address, `relay` the address this program reaches the relay at (none for a
+/// phone on a direct USB link). Any filters of an earlier run are replaced, all at once, so calling this again
 /// with another relay address never opens a gap. With `discovery` the program may also ask the
 /// network for the phone with mDNS.
-pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result<()> {
+pub fn engage(
+    tunnel: u64,
+    ours: Ipv4Addr,
+    relay: Option<IpAddr>,
+    discovery: bool,
+) -> io::Result<()> {
     let mut dial_up = dial_up();
     let luid = dial_up.take().map(|(luid, _)| luid);
     // Without a list now, `follow_cards` comes back to it.
-    let _ = name_cards();
-    let forward = forward_specs(tunnel, &cards_named());
-    KILL_SWITCH.install(&specs(tunnel, relay, discovery), &forward)?;
+    let cards = cards(ours).unwrap_or_else(|_| cards_named().clone());
+    KILL_SWITCH.install(
+        &specs(tunnel, relay, discovery),
+        &forward_specs(tunnel, &cards),
+    )?;
+    *cards_named() = cards;
     // Without it the VPN is blocked, and the next `permit_dial_up` tries again.
     *dial_up = luid.and_then(|luid| let_dial_up_pass(luid).ok());
     Ok(())
@@ -636,30 +645,34 @@ fn cards_named() -> MutexGuard<'static, Vec<u64>> {
     CARDS_NAMED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Adds the computer's network cards to those that are named. True if there is a new one.
-fn name_cards() -> io::Result<bool> {
-    let own = ETHERNET.lock().unwrap_or_else(PoisonError::into_inner);
-    let own = own.map(|e| e.luid);
-    let now = crate::route::ways_out()?;
-    let mut named = cards_named();
-    let before = named.len();
-    for luid in now {
-        if Some(luid) != own && !named.contains(&luid) && named.len() < MAX_CARDS {
-            named.push(luid);
+/// What the kill switch has to name now: the ways out, and those that were named and may come back.
+fn cards(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
+    let mut cards = crate::route::ways_out(ours)?;
+    let own = *ETHERNET.lock().unwrap_or_else(PoisonError::into_inner);
+    cards.retain(|&luid| own.is_none_or(|own| own.luid != luid));
+    for &luid in cards_named().iter() {
+        // The LUID of a dialled connection may be a VPN's the next time.
+        let dialled = crate::route::if_type(luid)? == Some(crate::route::DIAL_UP);
+        if !dialled && !cards.contains(&luid) {
+            cards.push(luid);
         }
     }
-    Ok(named.len() > before)
+    cards.truncate(MAX_CARDS);
+    Ok(cards)
 }
 
-/// While the kill switch is up: a network card that came since is named too, so that nothing is passed on to it.
-pub fn follow_cards(tunnel: u64) -> io::Result<()> {
-    if !name_cards()? {
+/// While the kill switch is up: names a network card that came since too, so that nothing is passed on to it.
+pub fn follow_cards(tunnel: u64, ours: Ipv4Addr) -> io::Result<()> {
+    let cards = cards(ours)?;
+    if *cards_named() == cards {
         return Ok(());
     }
-    let specs = forward_specs(tunnel, &cards_named());
+    let specs = forward_specs(tunnel, &cards);
     KILL_SWITCH.renew(FORWARD_FILTERS..ETHERNET_FILTERS, |engine, name| {
         KILL_SWITCH.add_forward(engine, name, &specs)
-    })
+    })?;
+    *cards_named() = cards;
+    Ok(())
 }
 
 fn dial_up() -> MutexGuard<'static, Option<(u64, Engine)>> {
@@ -970,7 +983,7 @@ mod tests {
         }
         // Without a card nothing is named, and a block that names nothing would stop everything.
         assert!(forward_specs(7, &[]).is_empty());
-        assert!(crate::route::ways_out().is_ok());
+        assert!(crate::route::ways_out([198, 18, 0, 1].into()).is_ok());
     }
 
     #[test]

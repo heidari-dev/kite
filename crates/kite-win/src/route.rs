@@ -154,8 +154,9 @@ pub fn if_type(luid: u64) -> io::Result<Option<u32>> {
 }
 
 /// The LUIDs of what leads to the Internet beside the tunnel, or may: the network cards, connected or not, and
-/// whatever adapter of their kind has a default route, as the one of a Hyper-V switch that took a card over.
-pub fn ways_out() -> io::Result<Vec<u64>> {
+/// whatever adapter of their kind has a default route, as the one of a Hyper-V switch that took a card over. Also a
+/// dialled connection that has one (PPPoE), unless it is a VPN whose own connection starts at `ours`.
+pub fn ways_out(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
     let mut found = Vec::new();
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     // SAFETY: a writable out value; the table is freed below.
@@ -190,7 +191,13 @@ pub fn ways_out() -> io::Result<Vec<u64>> {
     // SAFETY: as above.
     unsafe { FreeMibTable(table.cast()) };
     for luid in defaults {
-        if if_type(luid)?.is_some_and(|t| CARDS.contains(&t)) {
+        let leads_out = match if_type(luid)? {
+            // One that cannot be told counts as a way out until it can.
+            Some(DIAL_UP) => !crate::dialup::is_vpn_from(luid, ours).unwrap_or(false),
+            Some(t) => CARDS.contains(&t),
+            None => false,
+        };
+        if leads_out {
             found.push(luid);
         }
     }
