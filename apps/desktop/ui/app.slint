@@ -1659,6 +1659,7 @@ export component AppWindow inherits Window {
                         font-size: 13px * Theme.text-scale;
                         font-weight: 700;
                         color: root.waits-for-vpn ? Theme.warning : Theme.good;
+                        wrap: word-wrap;
                     }
                 }
                 if (!root.pairing || root.pair-step == 2) && !((root.phone-vpn || root.waits-for-vpn) && root.detail == "" && root.blocker == ""): Note {
