@@ -28,6 +28,8 @@ pub trait Vpn: Send + Sync {
     fn tie(&self, fd: i32) -> bool;
     /// The phone's IPv4 or IPv6 address in the VPN.
     fn source(&self, v6: bool) -> Option<IpAddr>;
+    /// The name of the VPN's network card.
+    fn card(&self) -> &str;
     /// Looks a name up on this network and no other, waiting for the answer. Empty if there is none.
     fn look_up(&self, name: String) -> Vec<IpAddr>;
 }
@@ -246,6 +248,10 @@ impl Way {
         // While a VPN is being taken down, Android may for a moment send what was meant for it over the network
         // below (the rule for VPNs that carry a part only). The address goes with the VPN's card, and without it the
         // system finds no way for this socket.
+        // The card itself does the same for what the system still sends when the connections break. Linux allows that to
+        // apps from 5.7 on.
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let _ = socket.bind_device(Some(vpn.card().as_bytes()));
         let source = vpn.source(to.is_ipv6());
         let source = source.ok_or(io::ErrorKind::NetworkUnreachable)?;
         socket.bind(&SocketAddr::new(source, 0).into())
@@ -304,6 +310,10 @@ mod tests {
 
         fn source(&self, v6: bool) -> Option<IpAddr> {
             (!v6).then_some([127, 0, 0, 1].into())
+        }
+
+        fn card(&self) -> &str {
+            "lo"
         }
 
         fn look_up(&self, name: String) -> Vec<IpAddr> {

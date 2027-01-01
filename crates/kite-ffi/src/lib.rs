@@ -112,6 +112,7 @@ pub trait VpnNetwork: Send + Sync {
 struct AppVpn {
     network: Arc<dyn VpnNetwork>,
     addresses: Vec<IpAddr>,
+    card: String,
 }
 
 impl kite_relay::steady::Vpn for AppVpn {
@@ -121,6 +122,10 @@ impl kite_relay::steady::Vpn for AppVpn {
 
     fn source(&self, v6: bool) -> Option<IpAddr> {
         self.addresses.iter().copied().find(|ip| ip.is_ipv6() == v6)
+    }
+
+    fn card(&self) -> &str {
+        &self.card
     }
 
     fn look_up(&self, name: String) -> Vec<IpAddr> {
@@ -290,11 +295,16 @@ impl Relay {
     }
 
     /// The VPN that carries the relay's connections from now on, or none. To be told right when it
-    /// changes; one that comes back is a new one. `addresses` are [`Relay::source_addresses`] with it.
-    pub fn set_vpn(&self, vpn: Option<Arc<dyn VpnNetwork>>, addresses: Vec<String>) {
+    /// changes; one that comes back is a new one. `addresses` are [`Relay::source_addresses`] with it,
+    /// and `card` is the name of its network interface.
+    pub fn set_vpn(&self, vpn: Option<Arc<dyn VpnNetwork>>, addresses: Vec<String>, card: String) {
         let addresses = addresses.iter().filter_map(|ip| ip.parse().ok()).collect();
         let vpn = vpn.map(|network| {
-            Arc::new(AppVpn { network, addresses }) as Arc<dyn kite_relay::steady::Vpn>
+            Arc::new(AppVpn {
+                network,
+                addresses,
+                card,
+            }) as Arc<dyn kite_relay::steady::Vpn>
         });
         self.shared.net.set_vpn(vpn);
     }
