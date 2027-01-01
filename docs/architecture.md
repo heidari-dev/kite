@@ -167,10 +167,10 @@ and can leave over the network below.
 
 It begins when a VPN carries the tunnel for the first time. What was opened before that ends then. The computer
 says what it wants on a stream of its own (see above): on, on again after a lost link, the same with a VPN seen, and
-off. It does so before anything else goes through a new tunnel, and after a lost
-link a phone that does not confirm gets no traffic. Both sides remember that a VPN was seen, so a lost link or a restart of
-either app does not end it. What the phone says of itself (see above) has two more bits: nothing goes out, and that
-this has lasted for 30 s. "Go on without VPN" turns the option off for the running connection.
+off. It does so before anything else goes through a new tunnel, and a phone that gives no answer gets no traffic.
+One that refuses is used as without the option. Both sides remember that a VPN was seen, so a lost link or a restart of
+either app does not end it. What the phone says of itself (see above) has bits for it too: nothing goes out, that
+this has lasted for 30 s, and that the phone cannot do it. "Go on without VPN" turns the option off for the running connection.
 
 ### Encrypted DNS
 

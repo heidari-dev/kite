@@ -619,7 +619,7 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
     loop {
         let next = Instant::now() + Duration::from_secs(10);
         match ask_phone(&opener, kite_relay::TELL_NET).await {
-            Some(mut s) => {
+            Answer::Yes(mut s) => {
                 knows = true;
                 let mut said = [0; 64];
                 // Only the last byte counts, however many it sends.
@@ -636,7 +636,7 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
 }
 
 /// Tells the phone of "Phone VPN only" before anything goes out, and whenever it changes. Drops `settled` if
-/// the phone does not confirm that it still keeps this session to its VPN: then nothing may go out.
+/// the phone does not answer: then nothing may go out. One that refuses is used as without the option.
 async fn keep_steady(
     opener: mpsc::Sender<OpenRequest>,
     net: Arc<PhoneNet>,
@@ -649,21 +649,26 @@ async fn keep_steady(
         steady.mark_unchanged();
         let wish = net.wish();
         if told || wish != Wish::Off {
-            let asked = Instant::now();
-            let said = ask_phone(&opener, wish.code()).await.is_some();
-            net.refuses.store(!said, Ordering::Relaxed);
-            if said {
-                told = true;
-                net.known.store(wish != Wish::Off, Ordering::Relaxed);
-            } else if settled.is_some()
-                && (wish == Wish::AgainInVpn
-                    || wish == Wish::Again && asked.elapsed() > Duration::from_secs(5))
-            {
-                // A phone that refuses says so at once. This one took the wish before, or says nothing.
-                return;
-            } else {
-                // Nothing to go on waiting for after a lost link.
-                net.seen.store(false, Ordering::Relaxed);
+            match ask_phone(&opener, wish.code()).await {
+                Answer::Yes(_) => {
+                    told = true;
+                    net.refuses.store(false, Ordering::Relaxed);
+                    net.known.store(wish != Wish::Off, Ordering::Relaxed);
+                    if wish != Wish::Off && net.vpn() {
+                        // It may have said so before this.
+                        net.seen.store(true, Ordering::Relaxed);
+                    }
+                }
+                Answer::No => {
+                    // Nothing that it would go on waiting for after a lost link.
+                    net.refuses.store(true, Ordering::Relaxed);
+                    net.seen.store(false, Ordering::Relaxed);
+                }
+                Answer::Nothing if settled.is_some() => return,
+                Answer::Nothing => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
             }
         }
         if let Some(settled) = settled.take() {
@@ -675,20 +680,35 @@ async fn keep_steady(
     }
 }
 
-/// Opens a stream for Kite itself, see [`kite_relay::OWN`]. `None` from a phone that does not know `what`.
-async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, what: u8) -> Option<Muxed> {
+/// What comes back to a question of Kite itself.
+enum Answer {
+    Yes(Muxed),
+    /// The phone does not know it, or refuses.
+    No,
+    /// Nothing in time, or the tunnel is gone.
+    Nothing,
+}
+
+/// Opens a stream for Kite itself, see [`kite_relay::OWN`].
+async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, what: u8) -> Answer {
+    let request = [kite_relay::OWN, what];
     let ask = async {
         let mut s = open(opener).await?;
-        let request = [kite_relay::OWN, what];
-        s.write_all(&request).await.ok()?;
-        s.flush().await.ok()?;
-        let mut reply = [0; 2];
-        s.read_exact(&mut reply).await.ok()?;
-        (reply == request).then_some(s)
+        let answer = async {
+            s.write_all(&request).await?;
+            s.flush().await?;
+            let mut reply = [0; 2];
+            s.read_exact(&mut reply).await?;
+            io::Result::Ok(reply)
+        };
+        if answer.await.is_ok_and(|reply| reply == request) {
+            return Some(Answer::Yes(s));
+        }
+        // The phone ended the stream, unless they all ended with the tunnel.
+        open(opener).await.map(|_| Answer::No)
     };
-    tokio::time::timeout(Duration::from_secs(15), ask)
-        .await
-        .ok()?
+    let answer = tokio::time::timeout(Duration::from_secs(15), ask).await;
+    answer.ok().flatten().unwrap_or(Answer::Nothing)
 }
 
 /// The server of `kite0`, which gets the lookups of programs that name none.
@@ -1505,30 +1525,83 @@ pub(crate) mod tests {
         assert_eq!(net.wish(), Wish::AgainInVpn);
     }
 
-    #[tokio::test]
-    async fn a_phone_that_refuses_is_not_waited_for() {
+    /// A phone that says yes to what Kite itself asks, says no, or nothing, as `how` says.
+    fn asked_phone(how: &Arc<AtomicUsize>) -> mpsc::Sender<OpenRequest> {
+        let (client, phone) = duplex(64 * 1024);
+        let (opener, requests) = mpsc::channel(1);
+        tokio::spawn(drive(client, requests));
+        let how = how.clone();
+        tokio::spawn(async move {
+            let cfg = yamux::Config::default();
+            let mut conn = yamux::Connection::new(phone.compat(), cfg, yamux::Mode::Server);
+            while let Some(Ok(stream)) = poll_fn(|cx| conn.poll_next_inbound(cx)).await {
+                let how = how.clone();
+                tokio::spawn(async move {
+                    let (mut s, mut asked) = (stream.compat(), [0; 2]);
+                    if s.read_exact(&mut asked).await.is_err() {
+                        return;
+                    }
+                    match how.load(Ordering::Relaxed) {
+                        YES => s.write_all(&asked).await.unwrap(),
+                        NO => {}
+                        _ => std::future::pending().await,
+                    }
+                });
+            }
+        });
+        opener
+    }
+    const YES: usize = 0;
+    const NO: usize = 1;
+    const SILENT: usize = 2;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_phone_that_refuses_is_not_held_to_its_vpn() {
+        let how = Arc::new(AtomicUsize::new(NO));
+        let wait = || tokio::time::sleep(Duration::from_secs(1));
+        let start = |net: &Arc<PhoneNet>| {
+            let (settled, settles) = oneshot::channel();
+            let task = tokio::spawn(keep_steady(asked_phone(&how), net.clone(), settled));
+            (task, settles)
+        };
+        // It said that it has a VPN, and then refuses.
         let net = Arc::new(PhoneNet::default());
         net.set_steady(true);
-        net.hear(Some(net::VPN | net::CANNOT_HOLD));
-        // Nobody answers on this one.
-        let (opener, _) = mpsc::channel(1);
-        let (settled, is_settled) = oneshot::channel();
-        net.forget();
-        let telling = tokio::spawn(keep_steady(opener, net.clone(), settled));
-        is_settled.await.unwrap();
-        assert!(net.cannot_hold() && !net.old_app());
         net.hear(Some(net::VPN));
+        let (_running, settles) = start(&net);
+        settles.await.unwrap();
         assert!(net.old_app());
-        // Turned off and on again while it runs.
+        net.hear(Some(net::VPN | net::CANNOT_HOLD));
+        assert!(net.cannot_hold() && !net.old_app());
         for on in [false, true] {
             net.set_steady(on);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            wait().await;
         }
-        assert!(!telling.is_finished());
-        let next = PhoneNet::default();
-        next.set_steady(true);
-        next.follow(Some(&net));
-        assert_eq!(next.wish(), Wish::Again, "would end the next connection");
+        assert!(!net.seen.load(Ordering::Relaxed), "would be waited for");
+
+        // Another one took the wish, and the link is lost. Without an answer nothing may go out.
+        how.store(YES, Ordering::Relaxed);
+        let (_running, settles) = start(&net);
+        settles.await.unwrap();
+        assert!(net.seen.load(Ordering::Relaxed) && !net.old_app());
+        net.hear(None);
+        how.store(SILENT, Ordering::Relaxed);
+        let (_running, settles) = start(&net);
+        assert!(settles.await.is_err());
+        assert_eq!(net.wish(), Wish::AgainInVpn);
+
+        // Turned on while it runs, and the answer comes late.
+        let net = Arc::new(PhoneNet::default());
+        net.hear(Some(net::VPN));
+        let (_running, settles) = start(&net);
+        settles.await.unwrap();
+        net.set_steady(true);
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        assert_eq!(net.wish(), Wish::AgainInVpn);
+        assert!(!net.known.load(Ordering::Relaxed));
+        how.store(YES, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(net.known.load(Ordering::Relaxed));
     }
 
     /// What Kite itself asks of the phone is out of reach for programs, a web page's included.
