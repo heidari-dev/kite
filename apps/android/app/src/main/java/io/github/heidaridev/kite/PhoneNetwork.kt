@@ -43,6 +43,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     private var network: Network? = null
     private var offlineSince = 0L
     private var down = false
+    private var throughVpn = false
     private var checking = false
     private var nextCheck = 0L
 
@@ -97,23 +98,27 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         if (active != network) {
             // What did not come back through the old one says nothing about this one.
             network = active
-            down = false
             nextCheck = 0L
             relay.internetWorks()
         }
+        // One without Internet often makes the phone try another, which then has to prove itself. With a VPN
+        // coming or going it is another question.
+        val vpn = carriedByVpn(relay)
+        if (vpn != throughVpn) down = false
+        throughVpn = vpn
         if (!online()) {
             if (offlineSince == 0L) offlineSince = now
             val lasts = now - offlineSince >= OFFLINE_MS
             // A VPN without a network under it carries nothing.
-            relay.tellNetwork(!lasts && carriedByVpn(relay), lasts)
+            relay.tellNetwork(!lasts && vpn, lasts)
             return
         }
         offlineSince = 0L
         val silence = relay.silence().toLong()
-        if (silence == 0L) down = false
+        if (down && relay.dataSince()) down = false
         // The pause is for one dead server that is asked again and again while nothing else is.
-        if (silence >= SILENCE_MS && (now >= nextCheck || !down && relay.dataSince()) && !checking) check(relay)
-        relay.tellNetwork(carriedByVpn(relay), down)
+        if ((down || silence >= SILENCE_MS) && (now >= nextCheck || !down && relay.dataSince()) && !checking) check(relay)
+        relay.tellNetwork(vpn, down)
     }
 
     /** Whether the phone has any network to the Internet, other than a VPN that needs one itself. */
@@ -155,8 +160,13 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
                 if (about != network) return@post
                 nextCheck = SystemClock.elapsedRealtime() + if (works) WORKS_MS else DOWN_MS
                 try {
-                    if (works) relay.internetWorks()
-                    down = !works && relay.silence() > 0uL
+                    if (works) {
+                        relay.internetWorks()
+                        down = false
+                    } else if (!down && relay.silence() > 0uL) {
+                        down = true
+                        relay.awaitData()
+                    }
                 } catch (e: IllegalStateException) {
                     return@post // the relay stopped meanwhile
                 }

@@ -242,9 +242,13 @@ impl Relay {
         self.shared.net.works();
     }
 
-    /// Whether data came from the Internet since [`Relay::internet_works`].
+    /// Whether data came from the Internet since [`Relay::internet_works`] or [`Relay::await_data`].
     pub fn data_since(&self) -> bool {
         self.shared.net.data_since()
+    }
+
+    pub fn await_data(&self) {
+        self.shared.net.await_data();
     }
 
     /// Tells the computers whether the phone's VPN carries their connections, and that the Internet, or
