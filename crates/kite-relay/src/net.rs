@@ -105,20 +105,21 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// The address that a connection of this process to the Internet would leave from now, which tells the
-/// network that carries it. Nothing is sent.
-pub fn source_address() -> Option<IpAddr> {
+/// The addresses that connections of this process to the Internet would leave from now, IPv4 and IPv6 where
+/// there is a way, which tells the networks that carry them. Nothing is sent.
+pub fn source_addresses() -> Vec<IpAddr> {
     // Any public addresses do that no VPN app treats in its own way, as some do with DNS servers.
     let to: [SocketAddr; 2] = [
         SocketAddr::from(([23, 45, 67, 89], 9)),
         SocketAddr::from(([0x2600, 0, 0, 0, 0, 0, 0, 1], 9)),
     ];
-    to.into_iter().find_map(|to| {
+    let from = |to| {
         let domain = socket2::Domain::for_address(to);
         let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None).ok()?;
         socket.connect(&to.into()).ok()?;
         Some(socket.local_addr().ok()?.as_socket()?.ip())
-    })
+    };
+    to.into_iter().filter_map(from).collect()
 }
 
 /// Sends one byte with what is known, and another whenever that changes. The stream ends by itself after

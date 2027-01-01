@@ -250,7 +250,9 @@ fn is_local(ip: IpAddr) -> bool {
 /// A non-loopback address of this machine, for tests.
 #[cfg(test)]
 pub(crate) fn own_address() -> Option<IpAddr> {
-    net::source_address().filter(|ip| !ip.is_loopback())
+    net::source_addresses()
+        .into_iter()
+        .find(|ip| !ip.is_loopback())
 }
 
 #[cfg(test)]

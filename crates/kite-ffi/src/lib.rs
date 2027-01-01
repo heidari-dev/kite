@@ -224,10 +224,11 @@ impl Relay {
         self.pairing.answer_usb(id, code.as_deref())
     }
 
-    /// The address that the relay's connections to the Internet leave from now, to tell which of the
-    /// phone's networks carries them.
-    pub fn source_address(&self) -> Option<String> {
-        kite_relay::net::source_address().map(|ip| ip.to_string())
+    /// The addresses, IPv4 and IPv6, that the relay's connections to the Internet leave from now, to tell
+    /// which of the phone's networks carry them.
+    pub fn source_addresses(&self) -> Vec<String> {
+        let addresses = kite_relay::net::source_addresses();
+        addresses.iter().map(ToString::to_string).collect()
     }
 
     /// For how many milliseconds nothing came back from the Internet although a computer asked for

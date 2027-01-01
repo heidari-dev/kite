@@ -11,10 +11,12 @@ import android.os.SystemClock
 import io.github.heidaridev.kite.ffi.Relay
 import java.io.IOException
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.HttpsURLConnection
@@ -51,6 +53,10 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
                 relay()?.let { look(it) }
             } catch (e: IllegalStateException) {
                 // the relay stopped meanwhile
+            } catch (e: RejectedExecutionException) {
+                // closed meanwhile
+            } catch (e: SecurityException) {
+                // some Android 11 phones refuse to tell of their networks now and then; the next look tries again
             }
             handler.postDelayed(this, LOOK_MS)
         }
@@ -82,6 +88,10 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     }
 
     private fun look(relay: Relay) {
+        if (relay.stats().tunnels == 0u) {
+            offlineSince = 0L
+            return // nobody to tell
+        }
         val now = SystemClock.elapsedRealtime()
         val active = connectivity.activeNetwork
         if (active != network) {
@@ -116,11 +126,11 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
      * only a few addresses. So it is the address they leave from that counts.
      */
     private fun carriedByVpn(relay: Relay): Boolean {
-        val from = InetAddress.getByName(relay.sourceAddress() ?: return false)
-        return networks().any { (network, capabilities) ->
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().any { it.address == from }
-        }
+        val from = relay.sourceAddresses().map { InetAddress.getByName(it) }
+        val vpn = networks().filter { (_, capabilities) -> capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
+            .flatMap { (network, _) -> connectivity.getLinkProperties(network)?.linkAddresses.orEmpty() }
+            .map { it.address }
+        return from.isNotEmpty() && vpn.containsAll(from)
     }
 
     private fun networks(): List<Pair<Network, NetworkCapabilities>> {
@@ -134,7 +144,11 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         checking = true
         val about = network
         checker.execute {
-            val works = anySiteAnswers()
+            val works = try {
+                anySiteAnswers()
+            } catch (e: RejectedExecutionException) {
+                return@execute // closed meanwhile
+            }
             handler.post {
                 checking = false
                 if (about != network) return@post
@@ -163,9 +177,11 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     /** Throws unless the site itself answers. It proves who it is, so an operator's page in its place does not count. */
     private fun answers(site: String) {
-        val connection = URL(site).openConnection() as HttpsURLConnection
+        val connection = URL(site).openConnection(Proxy.NO_PROXY) as HttpsURLConnection
         try {
             connection.requestMethod = "HEAD"
+            // Android's own names the phone's model.
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0")
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.connectTimeout = CHECK_MS.toInt()

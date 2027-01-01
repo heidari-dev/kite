@@ -125,7 +125,8 @@ impl PhoneNet {
     /// Set once the phone said something; one from before it never does.
     const TOLD: u8 = 0x80;
 
-    fn hear(&self, facts: Option<u8>) {
+    /// `None` once nothing is known any more.
+    pub fn hear(&self, facts: Option<u8>) {
         let facts = facts.map_or(0, |facts| facts | Self::TOLD);
         self.0.store(facts, Ordering::Relaxed);
     }

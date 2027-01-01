@@ -550,6 +550,7 @@ async fn keep_until(
                 "the phone was unpaired",
             )),
         };
+        shared.net.hear(None);
         let Err(lost) = ended else {
             return Ok(());
         };
