@@ -253,9 +253,12 @@ impl Way {
         // below (the rule for VPNs that carry a part only). The address goes with the VPN's card, and without it the
         // system finds no way for this socket.
         // The card itself does the same for what the system still sends when the connections break. Linux allows that to
-        // apps from 5.7 on.
+        // apps from 5.7 on. Any other error means that the card is gone.
         #[cfg(any(target_os = "android", target_os = "linux"))]
-        let _ = socket.bind_device(Some(vpn.card().as_bytes()));
+        match socket.bind_device(Some(vpn.card().as_bytes())) {
+            Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
+            _ => {}
+        }
         let source = vpn.source(to.is_ipv6());
         let source = source.ok_or(io::ErrorKind::NetworkUnreachable)?;
         socket.bind(&SocketAddr::new(source, 0).into())
