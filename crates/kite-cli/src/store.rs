@@ -209,6 +209,25 @@ impl Store {
         }
     }
 
+    /// Whether "Phone VPN only" is on, kept like encrypted DNS.
+    pub fn steady(&self) -> bool {
+        !matches!(
+            open_private(&self.dir.join("steady")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+        )
+    }
+
+    pub fn set_steady(&self, on: bool) -> io::Result<()> {
+        let path = self.dir.join("steady");
+        if on {
+            return write_private(&path, b"on\n");
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether "block Microsoft connections" is on: the file `block-microsoft` is there. It holds
     /// back security updates, so on Unix one that other users can write counts as off; on Windows the
     /// directory is closed to them.

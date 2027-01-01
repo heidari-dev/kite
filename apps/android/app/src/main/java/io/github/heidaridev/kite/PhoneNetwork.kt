@@ -7,8 +7,11 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.github.heidaridev.kite.ffi.Relay
+import io.github.heidaridev.kite.ffi.VpnFacts
+import io.github.heidaridev.kite.ffi.VpnNetwork
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Proxy
@@ -41,6 +44,9 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     // The ones below belong to `thread`.
     private var network: Network? = null
+
+    private var vpn: Carrier? = null
+    private var stale = false
     private var offlineSince = 0L
     private var down = false
     private var throughVpn = false
@@ -65,9 +71,9 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     /** Follows the network of this app, which is the VPN's only if the VPN covers the app. */
     private val changes = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = tick.run()
-        override fun onLost(network: Network) = tick.run()
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = tick.run()
+        override fun onAvailable(network: Network) = changed()
+        override fun onLost(network: Network) = changed()
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed()
     }
 
     init {
@@ -77,7 +83,12 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     /** Looks now: the relay has started. */
     fun look() {
-        handler.post(tick)
+        handler.post { changed() }
+    }
+
+    private fun changed() {
+        stale = true
+        tick.run()
     }
 
     override fun close() {
@@ -89,10 +100,17 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     }
 
     private fun look(relay: Relay) {
-        if (relay.stats().tunnels == 0u) {
-            offlineSince = 0L
-            return // nobody to tell
+        val alone = relay.stats().tunnels == 0u
+        if (alone) offlineSince = 0L
+        if (alone && !stale) return // nobody to tell
+        // First: a tunnel that goes out through the VPN only has to know which one that is.
+        val carrier = carrier(relay)
+        if (carrier != vpn) {
+            relay.setVpn(carrier?.let { Path(it.network) }, VpnFacts(carrier?.addresses.orEmpty(), carrier?.card.orEmpty(), carrier?.dns.orEmpty()))
+            vpn = carrier
         }
+        stale = false
+        if (alone) return
         val now = SystemClock.elapsedRealtime()
         val active = connectivity.activeNetwork
         if (active != network) {
@@ -103,14 +121,14 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         }
         // One without Internet often makes the phone try another, which then has to prove itself. With a VPN
         // coming or going it is another question.
-        val vpn = carriedByVpn(relay)
-        if (vpn != throughVpn) down = false
-        throughVpn = vpn
+        val through = carrier != null
+        if (through != throughVpn) down = false
+        throughVpn = through
         if (!online()) {
             if (offlineSince == 0L) offlineSince = now
             val lasts = now - offlineSince >= OFFLINE_MS
             // A VPN without a network under it carries nothing.
-            relay.tellNetwork(!lasts && vpn, lasts)
+            relay.tellNetwork(!lasts && through, lasts)
             return
         }
         offlineSince = 0L
@@ -118,7 +136,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         if (down && relay.dataSince()) down = false
         // The pause is for one dead server that is asked again and again while nothing else is.
         if ((down || silence >= SILENCE_MS) && (now >= nextCheck || !down && relay.dataSince()) && !checking) check(relay)
-        relay.tellNetwork(vpn, down)
+        relay.tellNetwork(through, down)
     }
 
     /** Whether the phone has any network to the Internet, other than a VPN that needs one itself. */
@@ -128,15 +146,35 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     }
 
     /**
-     * Whether the relay's connections leave through a VPN: one may be on and leave this app out, or take
+     * The VPN that the relay's connections leave through: one may be on and leave this app out, or take
      * only a few addresses. So it is the address they leave from that counts.
      */
-    private fun carriedByVpn(relay: Relay): Boolean {
-        val from = relay.sourceAddresses().map { InetAddress.getByName(it) }
-        val vpn = networks().filter { (_, capabilities) -> capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
-            .flatMap { (network, _) -> connectivity.getLinkProperties(network)?.linkAddresses.orEmpty() }
-            .map { it.address }
-        return from.isNotEmpty() && vpn.containsAll(from)
+    private fun carrier(relay: Relay): Carrier? {
+        val sources = relay.sourceAddresses()
+        if (sources.isEmpty()) return null
+        val from = sources.map { InetAddress.getByName(it) }
+        val network = networks().firstOrNull { (network, capabilities) ->
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }.containsAll(from)
+        }?.first
+        return network?.let {
+            val link = connectivity.getLinkProperties(it)
+            Carrier(it, sources, link?.interfaceName.orEmpty(), link?.dnsServers.orEmpty().mapNotNull { server -> server.hostAddress })
+        }
+    }
+
+    /** A VPN that carries the relay, the relay's addresses in it, its interface and its name servers. */
+    private data class Carrier(val network: Network, val addresses: List<String>, val card: String, val dns: List<String>)
+
+    /** The network of a VPN, for the relay: once it is gone nothing on it works, and nothing takes another way. */
+    private class Path(private val network: Network) : VpnNetwork {
+        override fun tie(fd: Int): Boolean = try {
+            // A copy of the descriptor is the same socket.
+            ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun networks(): List<Pair<Network, NetworkCapabilities>> {
@@ -151,7 +189,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         val about = network
         checker.execute {
             val works = try {
-                anySiteAnswers()
+                about != null && anySiteAnswers(about)
             } catch (e: RejectedExecutionException) {
                 return@execute // closed meanwhile
             }
@@ -175,8 +213,8 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         }
     }
 
-    private fun anySiteAnswers(): Boolean = try {
-        sites.invokeAny(SITES.map { Callable { answers(it) } }, CHECK_MS, TimeUnit.MILLISECONDS)
+    private fun anySiteAnswers(network: Network): Boolean = try {
+        sites.invokeAny(SITES.map { Callable { answers(network, it) } }, CHECK_MS, TimeUnit.MILLISECONDS)
         true
     } catch (e: ExecutionException) {
         false
@@ -187,8 +225,9 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     }
 
     /** Throws unless the site itself answers. It proves who it is, so an operator's page in its place does not count. */
-    private fun answers(site: String) {
-        val connection = URL(site).openConnection(Proxy.NO_PROXY) as HttpsURLConnection
+    private fun answers(network: Network, site: String) {
+        // On this network and no other, also when it goes away meanwhile.
+        val connection = network.openConnection(URL(site), Proxy.NO_PROXY) as HttpsURLConnection
         try {
             connection.requestMethod = "HEAD"
             // Android's own names the phone's model.

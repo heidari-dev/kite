@@ -558,6 +558,15 @@ component PairDone inherits Btn {
     init => { self.step = 1; }
 }
 
+/// Beside Disconnect while the phone's VPN is waited for. Disconnect comes to its place.
+component GoOn inherits Btn {
+    least: 48px;
+    horizontal-stretch: 1;
+    accent: true;
+    text: "Go on without VPN";
+    description: "For this connection only";
+}
+
 /// A number with its unit under the kite.
 component Stat inherits Rectangle {
     in property <string> text;
@@ -1254,6 +1263,8 @@ export component AppWindow inherits Window {
     in property <string> detail;
     /// The phone's VPN carries this connection.
     in property <bool> phone-vpn;
+    /// Nothing goes out until the phone's VPN is back.
+    in property <bool> waits-for-vpn;
     in property <string> details;
     in property <string> action-label;
     in property <bool> action-enabled;
@@ -1277,6 +1288,9 @@ export component AppWindow inherits Window {
     in property <bool> auto-connect;
     in property <bool> allow-phone-connect;
     in property <bool> encrypted-dns;
+    in property <bool> steady;
+    /// The connected phone is too old for it.
+    in property <bool> steady-cannot;
     in property <bool> can-block-microsoft;
     in property <bool> block-microsoft;
     /// It is on, and Windows did not let it go up for this connection.
@@ -1336,6 +1350,8 @@ export component AppWindow inherits Window {
     callback set-auto-connect(bool);
     callback set-allow-phone-connect(bool);
     callback set-encrypted-dns(bool);
+    callback set-steady(bool);
+    callback go-on-without-vpn();
     callback set-block-microsoft(bool);
     callback reset-data();
     callback toggle-data-limit(bool);
@@ -1380,6 +1396,7 @@ export component AppWindow inherits Window {
     property <bool> show-details: false;
     /// The row with the big button, below the page.
     property <bool> main-row: !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing) && !root.unblock-card;
+    property <bool> may-go-on: root.waits-for-vpn && root.main-row && !root.pairing && root.action-pending == "";
     /// With the spacing before `end`, which has no height, as much as at the top, or as above the big button.
     property <length> end-room: root.main-row ? 0px : 8px;
     property <bool> copied: false;
@@ -1603,16 +1620,28 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.phone-vpn && root.blocker == "" && !root.pairing: HorizontalLayout {
+                if (root.phone-vpn || root.waits-for-vpn) && root.blocker == "" && !root.pairing: HorizontalLayout {
+                    property <string> says: root.waits-for-vpn ? "The VPN is off. Nothing goes out without it." : "Phone VPN detected";
                     alignment: center;
                     spacing: 6px;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "Phone VPN detected";
+                    accessible-label: self.says;
                     accessible-live-region: AccessibleLiveness.polite;
                     VerticalLayout {
                         alignment: center;
+                        if root.waits-for-vpn: Path {
+                            width: 15px * Theme.text-scale;
+                            height: self.width;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.warning;
+                            stroke-width: 1.5px * Theme.text-scale;
+                            stroke-line-cap: round;
+                            commands: "M12,3 L2,21 L22,21 Z M12,10 L12,15 M12,18 L12,18.2";
+                            accessible-role: AccessibleRole.none;
+                        }
                         // The key that Android shows while a VPN is on.
-                        Path {
+                        if !root.waits-for-vpn: Path {
                             width: 19px * Theme.text-scale;
                             height: self.width;
                             viewbox-width: 24;
@@ -1624,15 +1653,16 @@ export component AppWindow inherits Window {
                         }
                     }
                     Text {
-                        text: "Phone VPN detected";
+                        text: parent.says;
                         accessible-role: AccessibleRole.none;
                         vertical-alignment: center;
                         font-size: 13px * Theme.text-scale;
                         font-weight: 700;
-                        color: Theme.good;
+                        color: root.waits-for-vpn ? Theme.warning : Theme.good;
+                        wrap: word-wrap;
                     }
                 }
-                if (!root.pairing || root.pair-step == 2) && !(root.phone-vpn && root.detail == "" && root.blocker == ""): Note {
+                if (!root.pairing || root.pair-step == 2) && !((root.phone-vpn || root.waits-for-vpn) && root.detail == "" && root.blocker == ""): Note {
                     text: root.blocker != "" ? root.blocker
                         : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
                     accessible-live-region: AccessibleLiveness.polite;
@@ -2009,6 +2039,14 @@ export component AppWindow inherits Window {
                         revealed(y, h) => { root.reveal(y, h); }
                     }
                     Toggle {
+                        text: "Phone VPN only";
+                        subtitle: root.steady-cannot ? "Your phone is too old for this, so it stays off" : "Nothing goes out while the phone's VPN is off";
+                        checked: root.steady && !root.steady-cannot;
+                        enabled: root.blocker == "" && !root.steady-cannot;
+                        toggled(on) => { root.set-steady(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Toggle {
                         text: "Encrypted DNS";
                         subtitle: "Encrypt name lookups, through the phone";
                         checked: root.encrypted-dns;
@@ -2299,8 +2337,16 @@ export component AppWindow inherits Window {
         height: self.preferred-height;
         // Hidden rather than made anew, so that the page knows the height left for it from the start.
         visible: root.main-row;
+        spacing: 8px;
+        // Large text has no room for two beside each other.
+        if root.may-go-on && root.huge-text: GoOn {
+            clicked => { if !root.second-click(self.text) { root.go-on-without-vpn(); } }
+        }
         HorizontalLayout {
             spacing: 8px;
+            if root.may-go-on && !root.huge-text: GoOn {
+                clicked => { if !root.second-click(self.text) { root.go-on-without-vpn(); } }
+            }
             Btn {
                 least: 48px;
                 horizontal-stretch: 1;

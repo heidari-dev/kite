@@ -16,6 +16,13 @@ pub fn dns_query(data: &[u8]) {
         let answer = question.answer(0, &[std::net::Ipv4Addr::LOCALHOST.into()]);
         assert!(answer.len() <= data.len() + 16);
     }
+    // And as a name server's answer to a question of ours.
+    if let Some(question) = names::query(0, "example.com", names::A) {
+        let answer = [&question, data].concat();
+        for answer in [&answer[..], data] {
+            assert!(names::addresses(&question, answer).is_none_or(|a| a.len() <= 16));
+        }
+    }
 }
 
 /// Splits `data` into udpgw frames and parses each one the way the gateway does.

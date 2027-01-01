@@ -138,6 +138,13 @@ pub enum Request {
     SetEncryptedDns {
         on: bool,
     },
+    /// Turns "Phone VPN only" on or off, for the running tunnel too: once a VPN of the phone carried a
+    /// connection, nothing of it goes out without one.
+    SetSteady {
+        on: bool,
+    },
+    /// The user does not wait for the phone's VPN any longer: the running connection goes on without one.
+    GoOnWithoutVpn {},
     /// Turns "block Microsoft connections" on or off, for the running tunnel too. Windows only.
     SetBlockMicrosoft {
         on: bool,
@@ -355,6 +362,18 @@ pub struct Status {
     /// The phone's Internet, or with `phone_vpn` the one behind the VPN, has not worked for a while.
     #[serde(default)]
     pub no_internet: bool,
+    /// What `SetSteady` said last.
+    #[serde(default)]
+    pub steady: bool,
+    /// The phone's VPN has been gone for a while and nothing goes out without it; `GoOnWithoutVpn` ends that.
+    #[serde(default)]
+    pub waits_for_vpn: bool,
+    /// `steady` is on, and the phone's app is older than it.
+    #[serde(default)]
+    pub steady_unknown: bool,
+    /// The phone is too old to keep what `steady` promises, so this connection runs as without it.
+    #[serde(default)]
+    pub steady_cannot: bool,
     /// All traffic should go through the tunnel, and a network card carries some of it.
     #[serde(default)]
     pub around_tunnel: bool,
@@ -710,6 +729,10 @@ mod tests {
                 dns_error: Some("timed out".into()),
                 phone_vpn: true,
                 no_internet: false,
+                steady: true,
+                waits_for_vpn: false,
+                steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),

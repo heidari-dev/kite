@@ -36,6 +36,10 @@ impl Info {
         if self.net.vpn() {
             text += "phone VPN: detected\n";
         }
+        if self.net.waits() {
+            text += crate::client::WAITS_FOR_VPN;
+            text.push('\n');
+        }
         if self.net.no_internet() {
             text += crate::client::no_internet(self.net.vpn());
             text.push('\n');

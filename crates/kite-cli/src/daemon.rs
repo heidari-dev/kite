@@ -210,6 +210,16 @@ fn changes_trust(req: &Request) -> bool {
     )
 }
 
+/// Who wants a connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The user at this computer.
+    Here,
+    ByPhone,
+    /// It starts by itself: a cable was plugged in, or a lost phone is back.
+    ByNobody,
+}
+
 /// What the log says of a request, without keys, codes, addresses or the caller's identity (CodeQL treats
 /// peer credentials as secrets). None for one that changes nothing, such as the window's looks each second.
 fn log_line(req: &Request) -> Option<String> {
@@ -221,6 +231,8 @@ fn log_line(req: &Request) -> Option<String> {
         Request::Quit {} => "quit".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
+        Request::SetSteady { on } => format!("steady {on}"),
+        Request::GoOnWithoutVpn {} => "go_on_without_vpn".into(),
         Request::SetBlockMicrosoft { on } => format!("block_microsoft {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::SetKillSwitch { on } => format!("kill_switch {on}"),
@@ -515,6 +527,29 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            Request::SetSteady { on } => {
+                let inner = self.inner();
+                let session = inner.session.as_ref();
+                if on && session.is_some_and(|s| s.shared.net.cannot_hold()) {
+                    return Response::err(crate::client::CANNOT_HOLD);
+                }
+                match self.store.set_steady(on) {
+                    Ok(()) => {
+                        if let Some(session) = &inner.session {
+                            session.shared.net.set_steady(on);
+                        }
+                        Response::ok()
+                    }
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
+            Request::GoOnWithoutVpn {} => match &self.inner().session {
+                Some(session) => {
+                    session.shared.net.set_steady(false);
+                    Response::ok()
+                }
+                None => Response::err("not connected"),
+            },
             Request::SetBlockMicrosoft { on } => {
                 let inner = self.inner();
                 if on && !cfg!(windows) {
@@ -656,6 +691,10 @@ impl Daemon {
                 dns_error: None,
                 phone_vpn: false,
                 no_internet: false,
+                steady: self.store.steady(),
+                waits_for_vpn: false,
+                steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: self.block_microsoft(),
                 block_microsoft_error: None,
@@ -694,6 +733,10 @@ impl Daemon {
                     dns_error: a.shared.dns_error(),
                     phone_vpn: s.state == State::Connected && a.shared.net.vpn(),
                     no_internet: s.state == State::Connected && a.shared.net.no_internet(),
+                    steady: self.store.steady(),
+                    waits_for_vpn: s.state == State::Connected && a.shared.net.waits(),
+                    steady_unknown: s.state == State::Connected && a.shared.net.old_app(),
+                    steady_cannot: s.state == State::Connected && a.shared.net.cannot_hold(),
                     around_tunnel: a.mode == Mode::Tun
                         && s.state != State::Idle
                         // On Windows the kill switch stops it.
@@ -775,7 +818,14 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
-        self.start_connection(transport, mode, kill_switch, listen, false, kill_switch)
+        self.start_connection(
+            transport,
+            mode,
+            kill_switch,
+            listen,
+            Asked::Here,
+            kill_switch,
+        )
     }
 
     /// The kill switch of a connection that nobody at this computer asks for right now: as the user set it, or
@@ -797,7 +847,12 @@ impl Daemon {
             return Response::err("not a connection");
         };
         let armed = kill_switch || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
-        self.start_connection(transport, mode, armed, listen, from_phone, kill_switch)
+        let asked = if from_phone {
+            Asked::ByPhone
+        } else {
+            Asked::ByNobody
+        };
+        self.start_connection(transport, mode, armed, listen, asked, kill_switch)
     }
 
     fn start_connection(
@@ -806,11 +861,11 @@ impl Daemon {
         mode: Mode,
         kill_switch: bool,
         listen: Option<SocketAddr>,
-        from_phone: bool,
+        asked: Asked,
         remembered_kill_switch: bool,
     ) -> Response {
         let mut inner = self.inner();
-        if from_phone && (!self.store.allow_phone_connect() || inner.phone_held) {
+        if asked == Asked::ByPhone && (!self.store.allow_phone_connect() || inner.phone_held) {
             return Response::err("connections requested by a phone are disabled");
         }
         if inner.closing {
@@ -851,6 +906,11 @@ impl Daemon {
         let tun = params.tun;
         let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
+        shared.net.set_steady(self.store.steady());
+        if asked != Asked::Here {
+            let before = inner.session.as_ref().map(|old| &*old.shared.net);
+            shared.net.follow(before);
+        }
         // Nothing is connected yet, so nothing to put up that could fail.
         let _ = shared.microsoft.set(self.store.block_microsoft());
         let (stop, stopped) = oneshot::channel();
@@ -1783,7 +1843,7 @@ mod tests {
             Mode::Tun,
             false,
             None,
-            true,
+            Asked::ByPhone,
             false,
         );
         assert!(!refused.ok);
@@ -1819,7 +1879,14 @@ mod tests {
             addr: "127.0.0.1:9".into(),
         };
         // Not even one that was on its way when the user quit.
-        let late = daemon.start_connection(nowhere.clone(), Mode::Proxy, false, None, false, false);
+        let late = daemon.start_connection(
+            nowhere.clone(),
+            Mode::Proxy,
+            false,
+            None,
+            Asked::Here,
+            false,
+        );
         assert_eq!(late.error.as_deref(), Some("the app was quit"));
         // Pairing is asked for by a person too.
         let pair = Request::PairStart { transport: nowhere };
@@ -1840,7 +1907,7 @@ mod tests {
             Mode::Tun,
             false,
             None,
-            true,
+            Asked::ByPhone,
             false,
         );
         assert!(!refused.ok);

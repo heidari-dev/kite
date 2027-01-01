@@ -113,6 +113,8 @@ pub struct Card {
     pub detail: String,
     /// "Phone VPN detected" comes before it.
     pub vpn: bool,
+    /// Kite waits for the phone's VPN, and the user may go on without it.
+    pub waits: bool,
     /// The raw text behind `detail`, for the user to read or copy into a report.
     pub details: String,
     pub action: Action,
@@ -402,6 +404,7 @@ fn limit_card(v: &View, data: &DataUse) -> Card {
             format!("Kite disconnected at {at} and uses no more of the phone's data.")
         },
         vpn: false,
+        waits: false,
         details: String::new(),
         action: Action::Connect,
         label: "Connect",
@@ -418,6 +421,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         headline,
         detail: detail.into(),
         vpn: false,
+        waits: false,
         details: String::new(),
         action: Action::Disconnect,
         label: "Disconnect",
@@ -432,6 +436,11 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         });
     let status = v.status.as_ref();
     let vpn = status.is_some_and(|s| s.phone_vpn);
+    let too_old = status.is_some_and(|s| s.steady && s.steady_cannot);
+    let proxy = match too_old {
+        true => format!("{proxy} {TOO_OLD}"),
+        false => proxy,
+    };
     match v.state() {
         Some(State::Connected) if status.is_some_and(|s| s.no_internet) => {
             if vpn {
@@ -440,6 +449,10 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 busy("Your phone has no Internet", NO_INTERNET)
             }
         }
+        Some(State::Connected) if status.is_some_and(|s| s.waits_for_vpn) => Card {
+            waits: true,
+            ..busy("Waiting for your phone's VPN", "")
+        },
         Some(State::Connected) if status.is_some_and(|s| s.dns_error.is_some()) => {
             busy("Connected", DNS_DOWN)
         }
@@ -449,6 +462,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 "Connected",
                 // What runs is what the daemon says, which may have been started from the command line.
                 match status.and_then(|s| s.mode).unwrap_or(mode) {
+                    Mode::Tun if too_old => TOO_OLD,
                     Mode::Tun if vpn => "",
                     Mode::Tun => "All traffic goes through the phone.",
                     Mode::Proxy => &proxy,
@@ -499,6 +513,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 },
                 detail,
                 vpn: false,
+                waits: false,
                 details,
                 action: Action::Connect,
                 label: if v.failure().is_some() {
@@ -548,6 +563,7 @@ pub fn ask_to_open_kite(wifi: bool, found: Option<&Discovery>) -> bool {
     wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
 }
 
+const TOO_OLD: &str = "This phone is too old for Phone VPN only.";
 pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone.";
 
 /// A paired phone's name in Settings, or its USB serial, when the daemon knows one of them.
@@ -673,6 +689,10 @@ mod tests {
                 dns_error: None,
                 phone_vpn: false,
                 no_internet: false,
+                steady: false,
+                waits_for_vpn: false,
+                steady_unknown: false,
+                steady_cannot: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
@@ -802,6 +822,19 @@ mod tests {
     }
 
     #[test]
+    fn a_vpn_that_stays_away_is_asked_about() {
+        let mut v = view(Some(State::Connected), None);
+        let status = v.status.as_mut().unwrap();
+        (status.waits_for_vpn, status.dns_error) = (true, Some("timed out".into()));
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!(c.headline, "Waiting for your phone's VPN");
+        assert!(c.waits && !c.vpn && c.detail.is_empty());
+        // The phone has no network at all: waiting for the VPN is not what helps.
+        v.status.as_mut().unwrap().no_internet = true;
+        assert!(!card(&v, Mode::Tun, USB).waits);
+    }
+
+    #[test]
     fn the_connected_card_says_what_the_phone_has() {
         let mut v = view(Some(State::Connected), None);
         let mut shown = |vpn, no_internet, mode| {
@@ -832,6 +865,18 @@ mod tests {
                 false
             )
         );
+    }
+
+    #[test]
+    fn a_phone_too_old_for_the_option_is_said_only_if_that_is_on() {
+        let mut v = view(Some(State::Connected), None);
+        let status = v.status.as_mut().unwrap();
+        (status.phone_vpn, status.steady_cannot) = (true, true);
+        assert_eq!(card(&v, Mode::Tun, USB).detail, "");
+        v.status.as_mut().unwrap().steady = true;
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!((c.detail.as_str(), c.vpn), (TOO_OLD, true));
+        assert!(card(&v, Mode::Proxy, USB).detail.ends_with(TOO_OLD));
     }
 
     #[test]

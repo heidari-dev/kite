@@ -202,7 +202,9 @@ impl Shared {
         } else {
             Duration::ZERO
         };
-        self.dns.error(wait).filter(|_| !self.net.no_internet())
+        self.dns
+            .error(wait)
+            .filter(|_| !self.net.no_internet() && !self.net.holds())
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
@@ -238,6 +240,10 @@ impl Shared {
 
     /// The session ended with `result`.
     pub fn finish(&self, result: &io::Result<()>) {
+        // Ended by somebody, not by a lost link.
+        if result.is_ok() {
+            self.net.forget();
+        }
         self.set(State::Idle, result.as_ref().err().map(ToString::to_string));
     }
 

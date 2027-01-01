@@ -3,10 +3,14 @@
 //! The app says whether a VPN carries the relay's connections and whether the Internet works. For the
 //! second it needs to know whether anything comes back, which only the relay sees.
 
+use crate::noise::KEY_LEN;
+use crate::steady::{self, Vpn};
 use crate::Config;
+use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
@@ -14,8 +18,14 @@ use tokio::time::{sleep, timeout};
 
 /// A VPN of the phone carries the relay's connections.
 pub const VPN: u8 = 1;
+/// A VPN carried this tunnel and is gone, for longer than a moment, and nothing goes out (see `steady`).
+pub const WAITS: u8 = 4;
+/// The same from the first moment on. [`VPN`] stays until [`WAITS`], since a short loss is not told.
+pub const HOLDS: u8 = 8;
 /// The phone's Internet, or the one behind that VPN, does not work, and not just for a moment.
 pub const NO_INTERNET: u8 = 2;
+/// The phone is too old to keep a tunnel to its VPN (see `steady`), so it does not take that wish.
+pub const CANNOT_HOLD: u8 = 16;
 
 pub struct Net {
     /// What the computers are told; `None` until the app said something.
@@ -26,7 +36,28 @@ pub struct Net {
     asked: AtomicU64,
     /// Data came since the app last found out by itself.
     data: AtomicBool,
+    pub(crate) vpn: watch::Sender<VpnNow>,
+    /// The computers whose last tunnel a VPN carried, with "Phone VPN only" on. At most the paired ones.
+    pub(crate) held: Mutex<HashSet<[u8; KEY_LEN]>>,
+    /// The tunnels that go out through a VPN or not at all.
+    pub(crate) holding: AtomicUsize,
+    pub(crate) can_hold: bool,
 }
+
+/// The VPN that carries the app, and since when that is so.
+pub(crate) struct VpnNow {
+    pub now: Option<Arc<dyn Vpn>>,
+    pub since: Instant,
+}
+
+impl VpnNow {
+    pub fn is(&self, vpn: &Arc<dyn Vpn>) -> bool {
+        self.now.as_ref().is_some_and(|now| Arc::ptr_eq(now, vpn))
+    }
+}
+
+/// How long a VPN may be gone before the user is asked. Android does not say who turned it off.
+const AWAY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 impl Default for Net {
     fn default() -> Self {
@@ -35,6 +66,13 @@ impl Default for Net {
             began: Instant::now(),
             asked: AtomicU64::new(0),
             data: AtomicBool::new(true),
+            vpn: watch::Sender::new(VpnNow {
+                now: None,
+                since: Instant::now(),
+            }),
+            held: Mutex::default(),
+            holding: AtomicUsize::new(0),
+            can_hold: steady::can_hold(),
         }
     }
 }
@@ -46,10 +84,53 @@ impl std::fmt::Debug for Net {
 }
 
 impl Net {
+    #[cfg(test)]
+    pub(crate) fn of_an_old_phone() -> Self {
+        Self {
+            can_hold: false,
+            ..Self::default()
+        }
+    }
+
     /// Tells every computer, also those that come later: [`VPN`] and [`NO_INTERNET`].
     pub fn tell(&self, facts: u8) {
         self.told
             .send_if_modified(|told| told.replace(facts) != Some(facts));
+    }
+
+    /// The VPN that carries the app now, or none. A VPN that comes back is a new one.
+    pub fn set_vpn(&self, now: Option<Arc<dyn Vpn>>) {
+        self.vpn.send_if_modified(|vpn| {
+            let news = vpn.now.is_some() || now.is_some();
+            if news {
+                let since = Instant::now();
+                *vpn = VpnNow { now, since };
+            }
+            news
+        });
+    }
+
+    /// What the computer of a tunnel is told, and when that changes by itself.
+    fn facts(&self, cfg: &Config) -> (Option<u8>, Option<Instant>) {
+        let told = *self.told.borrow();
+        cfg.steady.look(self);
+        let vpn = self.vpn.borrow();
+        if !cfg.steady.holds() {
+            let cannot = if self.can_hold { 0 } else { CANNOT_HOLD };
+            return (told.map(|told| told | cannot), None);
+        }
+        if vpn.now.is_some() {
+            return (Some(told.unwrap_or(0) | VPN), None);
+        }
+        let no_internet = told.unwrap_or(0) & NO_INTERNET;
+        let asks = vpn.since + AWAY;
+        let waits = Instant::now() >= asks;
+        let seen = match (no_internet, waits) {
+            (0, false) => VPN,
+            (0, true) => WAITS,
+            _ => no_internet,
+        };
+        (Some(HOLDS | seen), (!waits).then_some(asks))
     }
 
     /// Something goes out to `to`: a connection, or a datagram.
@@ -79,6 +160,10 @@ impl Net {
 
     /// For how long nothing came back although something was asked; zero if nothing is waited for.
     pub fn silence(&self) -> Duration {
+        // Then the app must not go and look by itself, past the VPN.
+        if self.holding.load(Ordering::Relaxed) > 0 && self.vpn.borrow().now.is_none() {
+            return Duration::ZERO;
+        }
         match self.asked.load(Ordering::Relaxed) {
             0 => Duration::ZERO,
             at => self
@@ -143,13 +228,19 @@ pub(crate) async fn serve<S>(mut stream: S, cfg: &Config) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut told = cfg.net.told.subscribe();
+    let (mut told, mut vpn) = (cfg.net.told.subscribe(), cfg.net.vpn.subscribe());
+    let mut steady = cfg.steady.watch();
+    let mut sent = None;
     let end = sleep(cfg.idle_timeout / 2);
     tokio::pin!(end);
     let mut nothing = [0];
     loop {
-        let facts = *told.borrow_and_update();
-        if let Some(facts) = facts {
+        told.mark_unchanged();
+        vpn.mark_unchanged();
+        steady.mark_unchanged();
+        let (facts, until) = cfg.net.facts(cfg);
+        if let Some(facts) = facts.filter(|_| facts != sent) {
+            sent = Some(facts);
             timeout(cfg.connect_timeout, async {
                 stream.write_all(&[facts]).await?;
                 stream.flush().await
@@ -157,9 +248,11 @@ where
             .await??;
         }
         tokio::select! {
-            changed = told.changed() => if changed.is_err() {
-                return Ok(());
-            },
+            // The senders are in `cfg`, so these do not fail.
+            _ = told.changed() => {}
+            _ = vpn.changed() => {}
+            _ = steady.changed() => {}
+            () = tokio::time::sleep_until(until.unwrap_or_else(Instant::now).into()), if until.is_some() => {}
             // The computer says nothing here, so this is its end.
             _ = stream.read(&mut nothing) => return Ok(()),
             () = &mut end => {

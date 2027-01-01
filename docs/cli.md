@@ -14,6 +14,7 @@ kite disconnect
 kite devices
 kite auto-connect [on|off]
 kite encrypted-dns [on|off]
+kite phone-vpn-only [on|off|go-on]
 kite block-microsoft [on|off]
 kite data [reset | limit GB | limit off | speed MBPS | speed off]
 kite status
@@ -455,6 +456,35 @@ lookups. It still sees the address of every site you open, and for most sites th
 browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
 both from it.
 
+## kite phone-vpn-only
+
+```
+kite phone-vpn-only [on | off | go-on]
+```
+
+"Phone VPN only" in the window: nothing goes out while the phone's VPN is off. When it drops during a connection, Kite
+waits for it. Off until turned on. A change applies at once; turning it on while a VPN is there makes the open
+connections start again once.
+
+- It begins with the first moment a VPN of the phone carries the connection. Until then, and without a VPN,
+  everything is as without the option.
+- While the VPN is away, new connections wait up to 30 s, and name lookups get no answer, so programs ask again. UDP is lost
+  and goes on by itself when the VPN is back, so a UDP VPN on the computer (WireGuard, OpenVPN, IKEv2) does not have to
+  connect again. Open TCP connections cannot be saved, since the VPN's address is gone with it: they end at once, and
+  programs connect again.
+- A short loss is not shown. After 30 s the window asks, and `kite status` says so. `kite phone-vpn-only go-on` lets this
+  connection go on without the VPN. The next one waits again.
+- It holds through a lost link to the phone and when Kite's app on the phone is started anew.
+- It is not the kill switch, which acts on the computer when the phone is gone and does not guard against the phone's VPN
+  going away. Both can be on together: `go-on` never lifts the kill switch, and `kite disconnect` never turns this option
+  off. If the phone is lost while Kite waits, the kill switch blocks; once the phone is back, Kite waits again.
+- When the VPN comes back, Android sends empty resets for the old connections of every app, which can leave outside the
+  VPN. They hold no data and no names.
+- It needs a phone whose Android can tie a connection to the VPN (Linux 5.7 or newer inside, which most phones that came
+  out with Android 13 or later have) and an app on it that knows the option. The phone finds out by itself. If it cannot,
+  the option stays off while that phone is connected, everything is as without it, and the window and `kite status` say
+  so. iPhones cannot.
+
 ## kite block-microsoft
 
 ```
@@ -530,6 +560,7 @@ Prints the tunnel of the daemon:
 ```
 auto-connect: off
 encrypted DNS: off
+phone VPN only: off
 block Microsoft connections: off
 data used: 3.2 GB of 5 GB
 state: connected
@@ -542,6 +573,7 @@ uptime: 42s
 
 `auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
 `encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns).
+`phone VPN only`, see [kite phone-vpn-only](#kite-phone-vpn-only).
 `block Microsoft connections` is there on Windows only, see [kite block-microsoft](#kite-block-microsoft).
 `phone VPN: detected` is there while a VPN of the phone carries the connection. A line says when the phone has no
 Internet, or none through its VPN, once that has lasted for about 10 to 15 s. Both need a phone app that tells.

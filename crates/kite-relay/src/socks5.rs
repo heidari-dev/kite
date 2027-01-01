@@ -1,6 +1,7 @@
 //! SOCKS5 (RFC 1928) CONNECT without authentication; the tunnel carrying it is authenticated.
 
 use crate::net::{self, Net};
+use crate::steady::{self, Way, Wish};
 use crate::{names, udpgw, Config};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -66,7 +67,13 @@ where
         return names::serve(Idle::new(client, cfg.idle_timeout), cfg).await;
     }
     if let Target::Own(what) = target {
-        if what != crate::TELL_NET {
+        let wish = Wish::of(what);
+        if wish.is_some() && !cfg.net.can_hold {
+            return Err(invalid("this phone cannot hold"));
+        }
+        if let Some(wish) = wish {
+            cfg.steady.wish(wish, &cfg.net);
+        } else if what != crate::TELL_NET {
             return Err(invalid("unknown wish"));
         }
         let answer = async {
@@ -74,12 +81,36 @@ where
             client.flush().await
         };
         timeout(cfg.connect_timeout, answer).await??;
+        if wish.is_some() {
+            return timeout(cfg.connect_timeout, client.shutdown()).await?;
+        }
         return net::serve(client, cfg).await;
     }
-    let (rep, outbound) = match timeout_at(deadline, connect(&target, cfg)).await {
-        Ok(Ok(s)) => (REP_OK, Ok(s)),
-        Ok(Err(e)) => (rep_code(&e), Err(e)),
-        Err(elapsed) => (REP_HOST_UNREACHABLE, Err(elapsed.into())),
+    // While the phone's VPN is waited for, and again if it goes away before the target is reached.
+    let waited = Instant::now() + steady::PATIENCE;
+    let (way, reached) = loop {
+        let Ok(way) = timeout_at(waited, cfg.steady.way(&cfg.net)).await else {
+            break (Way::Any, Err(ErrorKind::TimedOut.into()));
+        };
+        let attempt = timeout(cfg.connect_timeout, connect(&target, cfg, &way));
+        let reached = tokio::select! {
+            r = attempt => r.unwrap_or_else(|elapsed| Err(elapsed.into())),
+            () = cfg.steady.closed(&way, &cfg.net) => continue,
+        };
+        let settled = match &reached {
+            Ok(_) => true,
+            Err(e) => matches!(
+                e.kind(),
+                ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied | ErrorKind::TimedOut
+            ),
+        };
+        if settled || !cfg.steady.just_closed(&way, &cfg.net).await {
+            break (way, reached);
+        }
+    };
+    let (rep, outbound) = match reached {
+        Ok(s) => (REP_OK, Ok(s)),
+        Err(e) => (rep_code(&e), Err(e)),
     };
     let peer = outbound.as_ref().ok().and_then(|s| s.peer_addr().ok());
     let bound = outbound.as_ref().ok().and_then(|s| s.local_addr().ok());
@@ -91,9 +122,13 @@ where
     let mut client = Idle::new(client, cfg.idle_timeout);
     let mut outbound = Idle::new(outbound, cfg.idle_timeout);
     outbound.target = peer.map(|peer| (&*cfg.net, peer));
-    tokio::io::copy_bidirectional_with_sizes(&mut client, &mut outbound, COPY_BUF, COPY_BUF)
-        .await?;
-    Ok(())
+    let copy =
+        tokio::io::copy_bidirectional_with_sizes(&mut client, &mut outbound, COPY_BUF, COPY_BUF);
+    tokio::select! {
+        r = copy => r.map(drop),
+        // The program is told at once, so that it connects again.
+        () = cfg.steady.closed(&way, &cfg.net) => Err(ErrorKind::ConnectionReset.into()),
+    }
 }
 
 pub(crate) async fn handshake<S>(s: &mut S) -> io::Result<Target>
@@ -160,24 +195,26 @@ pub(crate) async fn read_address<R: AsyncRead + Unpin>(r: &mut R, atyp: u8) -> i
 }
 
 /// Resolves domain names on the phone. Callers apply the target policy.
-pub(crate) async fn resolve(target: &Target) -> io::Result<Vec<SocketAddr>> {
+pub(crate) async fn resolve(target: &Target, way: &Way) -> io::Result<Vec<SocketAddr>> {
     match target {
         Target::Ip(addr) => Ok(vec![*addr]),
-        Target::Domain(host, port) => Ok(tokio::net::lookup_host((host.as_str(), *port))
-            .await
-            .map_err(|e| io::Error::new(ErrorKind::NotFound, e))?
-            .collect()),
+        Target::Domain(host, port) => {
+            let found = way.look_up(host, None).await;
+            let found = found.map_err(|e| io::Error::new(ErrorKind::NotFound, e))?;
+            let with_port = |ip| SocketAddr::new(ip, *port);
+            Ok(found.into_iter().map(with_port).collect())
+        }
         Target::Own(_) => Err(ErrorKind::InvalidInput.into()),
     }
 }
 
 /// Drops refused addresses and tries the rest in order.
-async fn connect(target: &Target, cfg: &Config) -> io::Result<TcpStream> {
+async fn connect(target: &Target, cfg: &Config, way: &Way) -> io::Result<TcpStream> {
     let mut last = None;
-    for addr in resolve(target).await? {
+    for addr in resolve(target, way).await? {
         let attempt = if cfg.allows(addr.ip()) {
             cfg.net.asked(addr);
-            TcpStream::connect(addr).await
+            way.connect(addr).await
         } else {
             Err(io::Error::new(
                 ErrorKind::PermissionDenied,
@@ -419,7 +456,7 @@ mod tests {
     #[tokio::test]
     async fn small_writes_do_not_wait_for_the_target() {
         let target = Target::Ip(echo_server("127.0.0.1:0").await);
-        assert!(connect(&target, &loopback_cfg())
+        assert!(connect(&target, &loopback_cfg(), &Way::Any)
             .await
             .unwrap()
             .nodelay()

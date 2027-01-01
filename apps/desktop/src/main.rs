@@ -61,6 +61,7 @@ struct State {
     auto_connect: Option<bool>,
     allow_phone_connect: Option<bool>,
     encrypted_dns: Option<bool>,
+    steady: Option<bool>,
     block_microsoft: Option<bool>,
     data: Option<kite_ipc::DataUse>,
     speed_limits: Rc<VecModel<SharedString>>,
@@ -364,6 +365,7 @@ fn main() -> Result<(), slint::PlatformError> {
         auto_connect: None,
         allow_phone_connect: None,
         encrypted_dns: None,
+        steady: None,
         block_microsoft: None,
         data: None,
         speed_limits: speed_limits.clone(),
@@ -436,6 +438,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             s.auto_connect = None;
                             s.allow_phone_connect = None;
                             s.encrypted_dns = None;
+                            s.steady = None;
                             s.block_microsoft = None;
                             s.data = None;
                         }
@@ -857,6 +860,24 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
             }
         });
         r();
+    });
+    let (c, r) = (cmds.clone(), redraw.clone());
+    ui.on_set_steady(move |on| {
+        with_state(|s| {
+            if c.send(Cmd::SetSteady { on }).is_ok() {
+                s.steady = Some(on);
+                s.settings_sent = s.settings_sent.wrapping_add(1);
+            }
+        });
+        r();
+    });
+    let c = cmds.clone();
+    ui.on_go_on_without_vpn(move || {
+        with_state(|s| {
+            if c.send(Cmd::GoOnWithoutVpn).is_ok() {
+                s.settings_sent = s.settings_sent.wrapping_add(1);
+            }
+        });
     });
     let (c, r) = (cmds.clone(), redraw.clone());
     ui.on_set_block_microsoft(move |on| {
@@ -1404,6 +1425,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         };
         ui.set_detail(detail.into());
         ui.set_phone_vpn(card.vpn);
+        ui.set_waits_for_vpn(card.waits);
         let running = v
             .status
             .as_ref()
@@ -1538,6 +1560,11 @@ fn render(ui: &AppWindow, tray: &Tray) {
             s.encrypted_dns
                 .unwrap_or(v.status.as_ref().is_some_and(|st| st.encrypted_dns)),
         );
+        ui.set_steady(
+            s.steady
+                .unwrap_or(v.status.as_ref().is_some_and(|st| st.steady)),
+        );
+        ui.set_steady_cannot(v.status.as_ref().is_some_and(|st| st.steady_cannot));
         let block = v.status.as_ref().and_then(|st| st.block_microsoft);
         ui.set_can_block_microsoft(block.is_some());
         ui.set_block_microsoft(s.block_microsoft.or(block).unwrap_or(false));
@@ -1880,6 +1907,7 @@ mod tests {
             ui.set_data_note("".into());
             ui.set_show_speed(false);
             ui.set_phone_vpn(false);
+            ui.set_waits_for_vpn(false);
             ui.set_more_details(false);
             ui.set_action_label("Try again".into());
             ui.set_headline("Ready to connect".into());
@@ -1923,12 +1951,19 @@ mod tests {
             );
             ui.set_action_label("Disconnect".into());
         };
+        let waiting = |ui: &AppWindow| {
+            ui.set_waits_for_vpn(true);
+            ui.set_show_speed(true);
+            ui.set_headline("Waiting for your phone's VPN".into());
+            ui.set_action_label("Disconnect".into());
+        };
         type Set = fn(&AppWindow);
-        let states: [(&str, Set); 4] = [
+        let states: [(&str, Set); 5] = [
             ("short", short),
             ("limit", limit),
             ("failed", failed),
             ("connected", connected),
+            ("waiting", waiting),
         ];
         for scale in [1.0, 1.25, 1.5, 2.25] {
             ui.global::<Theme>().set_text_scale(scale);
@@ -1939,7 +1974,7 @@ mod tests {
                 assert!(ui.get_cut() <= 1.0, "{name} at {scale}: {}", ui.get_cut());
                 // The big button is whole without a scroll: its colour goes on for its full height.
                 if name != "limit" {
-                    let at = |y: usize| drawn[y * 396 + 30];
+                    let at = |y: usize| drawn[y * 396 + 372];
                     let fill = at(480);
                     assert!((462..506).all(|y| at(y) == fill), "{name} at {scale}");
                     assert_ne!(at(512), fill, "{name} at {scale}");

@@ -194,6 +194,21 @@ pub async fn encrypted_dns(socket: &Path, on: Option<bool>) -> io::Result<()> {
     Ok(())
 }
 
+/// Sets "Phone VPN only" if `on` is given, and says how it stands.
+pub async fn steady(socket: &Path, on: Option<bool>) -> io::Result<()> {
+    if let Some(on) = on {
+        call(socket, &Request::SetSteady { on }).await?;
+    }
+    println!("phone VPN only: {}", on_off(state(socket).await?.steady));
+    Ok(())
+}
+
+pub async fn go_on(socket: &Path) -> io::Result<()> {
+    call(socket, &Request::GoOnWithoutVpn {}).await?;
+    println!("this connection goes on without the phone's VPN");
+    Ok(())
+}
+
 /// Sets "block Microsoft connections" if `on` is given, and says how it stands.
 pub async fn block_microsoft(socket: &Path, on: Option<bool>) -> io::Result<()> {
     if let Some(on) = on {
@@ -263,6 +278,10 @@ fn on_off(on: bool) -> &'static str {
     }
 }
 
+pub const WAITS_FOR_VPN: &str =
+    "waiting for the phone's VPN: nothing goes out without it; kite phone-vpn-only go-on ends that";
+pub const CANNOT_HOLD: &str = "this phone is too old for Phone VPN only, so it stays off";
+
 /// As the window says it.
 pub fn no_internet(vpn: bool) -> &'static str {
     if vpn {
@@ -276,6 +295,7 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     let s = state(socket).await?;
     println!("auto-connect: {}", on_off(s.auto_connect));
     println!("encrypted DNS: {}", on_off(s.encrypted_dns));
+    println!("phone VPN only: {}", on_off(s.steady));
     if let Some(on) = s.block_microsoft {
         println!("block Microsoft connections: {}", on_off(on));
     }
@@ -317,6 +337,15 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     }
     if s.phone_vpn {
         println!("phone VPN: detected");
+    }
+    if s.waits_for_vpn {
+        println!("{WAITS_FOR_VPN}");
+    }
+    if s.steady_unknown {
+        println!("phone VPN only: the Kite app on the phone does not know it; on Android, update the app");
+    }
+    if s.steady && s.steady_cannot {
+        println!("phone VPN only: {CANNOT_HOLD}");
     }
     if s.no_internet {
         println!("{}", no_internet(s.phone_vpn));
