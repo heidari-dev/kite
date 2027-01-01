@@ -1483,6 +1483,8 @@ export component AppWindow inherits Window {
     }
 
     content := Flickable {
+        x: 0px;
+        y: 0px;
         width: root.width;
         height: root.height - (root.main-row ? footer.height + 16px : 0px);
         content-width: self.width;

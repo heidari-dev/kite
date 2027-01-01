@@ -1943,6 +1943,8 @@ mod tests {
                     let fill = at(480);
                     assert!((462..506).all(|y| at(y) == fill), "{name} at {scale}");
                     assert_ne!(at(512), fill, "{name} at {scale}");
+                    // The page begins at the top: here is the sky.
+                    assert_ne!(at(100), at(5), "{name} at {scale}");
                 }
                 if scale == 1.0 && name != "connected" {
                     assert_eq!(ui.get_extra(), 0.0, "{name}");
