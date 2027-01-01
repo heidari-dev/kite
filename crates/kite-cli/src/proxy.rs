@@ -17,7 +17,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
@@ -129,6 +129,9 @@ pub struct PhoneNet {
     seen: AtomicBool,
     /// The phone does not take that wish: its app is older than the option, or it cannot.
     refuses: AtomicBool,
+    /// What the phone said last of its VPN, over a lost link too, and word of each change.
+    last_vpn: AtomicU8,
+    vpn_changed: Notify,
 }
 
 impl Default for PhoneNet {
@@ -139,6 +142,8 @@ impl Default for PhoneNet {
             known: AtomicBool::new(false),
             seen: AtomicBool::new(false),
             refuses: AtomicBool::new(false),
+            last_vpn: AtomicU8::new(0),
+            vpn_changed: Notify::new(),
         }
     }
 }
@@ -152,6 +157,13 @@ impl PhoneNet {
         let refuses = self.refuses.load(Ordering::Relaxed);
         if facts.is_some_and(|f| f & net::VPN != 0) && *self.steady.borrow() && !refuses {
             self.seen.store(true, Ordering::Relaxed);
+        }
+        if let Some(facts) = facts {
+            let vpn = facts & (net::VPN | net::HOLDS) | Self::TOLD;
+            let last = self.last_vpn.swap(vpn, Ordering::Relaxed);
+            if last != 0 && last != vpn {
+                self.vpn_changed.notify_one();
+            }
         }
         let facts = facts.map_or(0, |facts| facts | Self::TOLD);
         self.facts.store(facts, Ordering::Relaxed);
@@ -517,6 +529,10 @@ where
         dns.clone(),
     ));
     resolver.spawn(hear_phone(opener.clone(), net.clone()));
+    #[cfg(any(target_os = "linux", windows))]
+    if matches!(source, Source::Flows(_)) {
+        resolver.spawn(forget_old_names(net.clone()));
+    }
     let (settled, mut settles) = oneshot::channel();
     resolver.spawn(keep_steady(opener.clone(), net.clone(), settled));
     let mut ready = false;
@@ -632,6 +648,20 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
         }
         // The phone ends the stream after minutes, so one that ends it at once is not asked all the time.
         tokio::time::sleep_until(next).await;
+    }
+}
+
+/// The system keeps the addresses of names for as long as the answers say. Those from before the phone's VPN
+/// came or went may lead to a blocked page, or to a server that is only right for the other way out.
+#[cfg(any(target_os = "linux", windows))]
+async fn forget_old_names(net: Arc<PhoneNet>) {
+    loop {
+        net.vpn_changed.notified().await;
+        if let Err(e) = crate::tun::forget_names().await {
+            eprintln!("kite: the system keeps old names: {e}");
+        }
+        // Changes in this time count as one.
+        tokio::time::sleep(Duration::from_secs(10)).await;
     }
 }
 
@@ -1504,6 +1534,31 @@ pub(crate) mod tests {
             }
         });
         asked
+    }
+
+    #[test]
+    fn a_change_of_the_phones_vpn_is_noticed_once() {
+        let net = PhoneNet::default();
+        let changed = || {
+            let word = std::pin::pin!(net.vpn_changed.notified());
+            word.poll(&mut Context::from_waker(std::task::Waker::noop()))
+                .is_ready()
+        };
+        // What it says first is no change, and neither is the Internet or a lost link.
+        for facts in [Some(0), Some(net::NO_INTERNET), Some(0), None, Some(0)] {
+            net.hear(facts);
+        }
+        assert!(!changed());
+        net.hear(Some(net::VPN));
+        assert!(changed() && !changed());
+        // It went while the link was lost.
+        net.hear(None);
+        net.hear(Some(0));
+        assert!(changed());
+        for facts in [net::VPN, 0, net::VPN, 0] {
+            net.hear(Some(facts));
+        }
+        assert!(changed() && !changed());
     }
 
     #[test]

@@ -1101,13 +1101,37 @@ impl State {
     }
 }
 
+fn system_root() -> io::Result<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other("SystemRoot is not set"))
+}
+
+/// Clears the addresses that Windows keeps.
+pub async fn forget_names() -> io::Result<()> {
+    let run = tokio::process::Command::new(system_root()?.join(r"System32\ipconfig.exe"))
+        .arg("/flushdns")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true)
+        .status();
+    let status = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ipconfig did not answer"))??;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("ipconfig: {status}")))
+    }
+}
+
 /// Runs a PowerShell command, with the path of the system's own copy and the default module path,
 /// so nothing in this process's environment decides what code runs.
 async fn powershell(script: &str) -> io::Result<()> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| io::Error::other("SystemRoot is not set"))?;
+    let root = system_root()?;
     let exe = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     // Imported by path: finding a command by name first scans every installed module, which on a
     // fresh profile (a new runner, the service's account) can take longer than POWERSHELL_TIMEOUT.

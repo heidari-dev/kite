@@ -307,6 +307,17 @@ async fn resolved(link: &str, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Clears the addresses that the system's resolver keeps. Without systemd-resolved nothing keeps any.
+pub async fn forget_names() -> io::Result<()> {
+    match resolvectl(&["flush-caches"]).await {
+        Ok(out) if !out.status.success() => Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        )),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 async fn resolvectl(args: &[&str]) -> io::Result<std::process::Output> {
     run_tool(RESOLVECTL, args).await
 }
