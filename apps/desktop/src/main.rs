@@ -1403,6 +1403,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             card.detail.as_str()
         };
         ui.set_detail(detail.into());
+        ui.set_phone_vpn(card.vpn);
         let running = v
             .status
             .as_ref()
@@ -1872,11 +1873,15 @@ mod tests {
             }
             pixels
         };
-        ui.set_action_label("Try again".into());
+        ui.set_action_enabled(true);
         let short = |ui: &AppWindow| {
             ui.set_limit_reached(false);
             ui.set_counts_data(false);
+            ui.set_data_note("".into());
+            ui.set_show_speed(false);
+            ui.set_phone_vpn(false);
             ui.set_more_details(false);
+            ui.set_action_label("Try again".into());
             ui.set_headline("Ready to connect".into());
             ui.set_detail("".into());
         };
@@ -1899,16 +1904,49 @@ mod tests {
                     .into(),
             );
         };
+        // All that the page of a running connection can have at once.
+        let connected = |ui: &AppWindow| {
+            ui.set_counts_data(true);
+            ui.set_data_amount("4.9 GB of 5 GB".into());
+            ui.set_data_part(0.98);
+            ui.set_data_note("Almost at your limit. 99 MB left.".into());
+            ui.set_show_speed(true);
+            ui.set_summary_name(
+                "The phone with the very long name of somebody's whole family".into(),
+            );
+            ui.set_more_details(true);
+            ui.set_phone_vpn(true);
+            ui.set_headline("No Internet through the VPN".into());
+            ui.set_detail(
+                "Encrypted DNS gets no answer. Sites will not open until it does, or you turn it off in Settings."
+                    .into(),
+            );
+            ui.set_action_label("Disconnect".into());
+        };
         type Set = fn(&AppWindow);
-        let states: [(&str, Set); 3] = [("short", short), ("limit", limit), ("failed", failed)];
+        let states: [(&str, Set); 4] = [
+            ("short", short),
+            ("limit", limit),
+            ("failed", failed),
+            ("connected", connected),
+        ];
         for scale in [1.0, 1.25, 1.5, 2.25] {
             ui.global::<Theme>().set_text_scale(scale);
             for (name, state) in states {
                 short(&ui);
                 state(&ui);
-                settle();
+                let drawn = settle();
                 assert!(ui.get_cut() <= 1.0, "{name} at {scale}: {}", ui.get_cut());
-                if scale == 1.0 {
+                // The big button is whole without a scroll: its colour goes on for its full height.
+                if name != "limit" {
+                    let at = |y: usize| drawn[y * 396 + 30];
+                    let fill = at(480);
+                    assert!((462..506).all(|y| at(y) == fill), "{name} at {scale}");
+                    assert_ne!(at(512), fill, "{name} at {scale}");
+                    // The page begins at the top: here is the sky.
+                    assert_ne!(at(100), at(5), "{name} at {scale}");
+                }
+                if scale == 1.0 && name != "connected" {
                     assert_eq!(ui.get_extra(), 0.0, "{name}");
                 }
                 if name != "limit" {

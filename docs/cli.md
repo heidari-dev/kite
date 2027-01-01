@@ -540,12 +540,14 @@ uptime: 42s
 `auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
 `encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns).
 `block Microsoft connections` is there on Windows only, see [kite block-microsoft](#kite-block-microsoft).
+`phone VPN: detected` is there while a VPN of the phone carries the connection. A line says when the phone has no
+Internet, or none through its VPN, once that has lasted for about 10 to 15 s. Both need a phone app that tells.
 `data used` is the counter of
 [kite data](#kite-data), with the limit if there is one. `state` is `connecting`, `connected`, `reconnecting` or, once the tunnel has ended, `idle`; then
 `last error` says why. `mode` is `all traffic through the tunnel` in TUN mode. With no daemon, it
 shows a tunnel started with `--foreground` instead: that kite listens on
-`$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`
-and `uptime`. If `XDG_RUNTIME_DIR` is unset or open to other users, such a kite still runs but
+`$XDG_RUNTIME_DIR/kite.sock` (a Unix socket, mode 0600) and only writes `relay`, `mode`, `streams`,
+`uptime` and what the phone says of its VPN and Internet. If `XDG_RUNTIME_DIR` is unset or open to other users, such a kite still runs but
 prints `status unavailable`. `kite status` exits with 1 and prints `not connected` when nothing has
 connected since the service started; after a connection has ended it shows `state: idle` and exits
 with 0. On Windows only the service answers, not a `--foreground` tunnel. On macOS a `--foreground` kite listens on `kite.sock` in `TMPDIR`.

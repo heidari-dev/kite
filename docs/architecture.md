@@ -122,6 +122,22 @@ gateway's, with what its own resolver says (`kite-relay::names`). It knows addre
 there is none of any other kind. Phones from before it fail to reach the address, and the next server is
 asked. A lookup that a program sends to another server goes there, and so does what is not DNS.
 
+### The phone's VPN and Internet
+
+On a stream that the computer's Kite opens for itself the phone sends one byte, and another whenever it changes: whether its VPN carries the relay's connections, and whether its Internet has not worked for a
+while (`kite-relay::net`). The computer asks once per tunnel and shows it in the window and in `kite status`.
+Such a stream does not begin like SOCKS5, and the computer passes nothing else on from programs, so none of them can open
+one. Phones from before it drop the stream, and nothing is shown.
+
+A VPN counts only if it carries Kite: the app looks which address its own connections leave from
+(`PhoneNetwork`), since a VPN may leave an app out or take a few addresses only. Android's word on the
+Internet is not enough, as it goes on saying "connected" with a used-up data plan, and says "no Internet"
+where its check address is blocked. What the computers asked for and got counts: any data from the Internet
+proves that it works, except on ports 53 and 80, where a network without Internet answers itself. When
+nothing came back for 6 s, the phone asks three well-known sites over HTTPS, which takes up to 7 s, so that
+a dead server is not taken for a dead Internet. It does not do so while anything arrives, and not more often than
+every 10 s. A phone without any network says so after 10 s.
+
 ### Encrypted DNS
 
 Off by default (`kite encrypted-dns on`). With it on, every flow to port 53 that comes out of the stack,
@@ -139,7 +155,8 @@ lookup of a program. The answer goes to nobody, and a connection that gives none
 
 The next server is tried beside a slow one after 1.5 s, and at once after a failure. A server that owes an
 answer and says nothing for 5 s is left. Questions still open are asked again on the new connection, and
-one without an answer after 11 s fails. After all servers failed, lookups fail at once for 2 s. Plain lookups
+one without an answer after 11 s fails. The window and `kite status` say that no server answers once that has
+lasted for 15 s and the phone did not say that it has no Internet at all. After all servers failed, lookups fail at once for 2 s. Plain lookups
 that are still open when it is turned on are closed. What does not parse as a lookup is dropped, never passed on.
 
 ### Data counter and limits

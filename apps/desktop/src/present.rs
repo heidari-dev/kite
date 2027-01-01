@@ -111,6 +111,8 @@ pub struct Card {
     pub headline: &'static str,
     /// One plain sentence; the daemon's own words are in `details` when they say more.
     pub detail: String,
+    /// "Phone VPN detected" comes before it.
+    pub vpn: bool,
     /// The raw text behind `detail`, for the user to read or copy into a report.
     pub details: String,
     pub action: Action,
@@ -203,7 +205,11 @@ pub fn kill_switch_notice(previous: Option<State>, v: &View) -> Option<&'static 
 pub const BLOCKED_NOTICE: &str =
     "The phone is gone, and Kite's kill switch blocks the Internet. Open Kite to lift it.";
 
-/// Encrypted DNS is on and no server answers. The connection itself is up.
+const NO_INTERNET: &str = "Check its mobile data, data plan or WiFi.";
+const NO_INTERNET_IN_VPN: &str =
+    "Your phone's VPN is on, but nothing comes back.\nTry another server in the VPN app.";
+
+/// Encrypted DNS is on and no server answers. The connection itself is up, and so is the phone's Internet.
 const DNS_DOWN: &str =
     "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
                         it off in Settings.";
@@ -395,6 +401,7 @@ fn limit_card(v: &View, data: &DataUse) -> Card {
         } else {
             format!("Kite disconnected at {at} and uses no more of the phone's data.")
         },
+        vpn: false,
         details: String::new(),
         action: Action::Connect,
         label: "Connect",
@@ -410,6 +417,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         icon: v.icon(),
         headline,
         detail: detail.into(),
+        vpn: false,
         details: String::new(),
         action: Action::Disconnect,
         label: "Disconnect",
@@ -422,20 +430,31 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         .map_or_else(String::new, |at| {
             format!("Set your browser's SOCKS5 proxy to {at}.")
         });
-    let dns_error = v.status.as_ref().and_then(|s| s.dns_error.clone());
+    let status = v.status.as_ref();
+    let vpn = status.is_some_and(|s| s.phone_vpn);
     match v.state() {
-        Some(State::Connected) if dns_error.is_some() => Card {
-            details: dns_error.unwrap_or_default(),
-            ..busy("Connected", DNS_DOWN)
+        Some(State::Connected) if status.is_some_and(|s| s.no_internet) => {
+            if vpn {
+                busy("No Internet through the VPN", NO_INTERNET_IN_VPN)
+            } else {
+                busy("Your phone has no Internet", NO_INTERNET)
+            }
+        }
+        Some(State::Connected) if status.is_some_and(|s| s.dns_error.is_some()) => {
+            busy("Connected", DNS_DOWN)
+        }
+        Some(State::Connected) => Card {
+            vpn,
+            ..busy(
+                "Connected",
+                // What runs is what the daemon says, which may have been started from the command line.
+                match status.and_then(|s| s.mode).unwrap_or(mode) {
+                    Mode::Tun if vpn => "",
+                    Mode::Tun => "All traffic goes through the phone.",
+                    Mode::Proxy => &proxy,
+                },
+            )
         },
-        // What runs is what the daemon says, which may have been started from the command line.
-        Some(State::Connected) => busy(
-            "Connected",
-            match v.status.as_ref().and_then(|s| s.mode).unwrap_or(mode) {
-                Mode::Tun => "All traffic goes through the phone.",
-                Mode::Proxy => &proxy,
-            },
-        ),
         Some(State::Connecting) => Card {
             label: "Cancel",
             ..busy("Connecting", if v.slow { SLOW_HINT } else { "" })
@@ -479,6 +498,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                     link.headline(v.paired > 0)
                 },
                 detail,
+                vpn: false,
                 details,
                 action: Action::Connect,
                 label: if v.failure().is_some() {
@@ -651,6 +671,8 @@ mod tests {
                 kill_switch_setting: None,
                 encrypted_dns: false,
                 dns_error: None,
+                phone_vpn: false,
+                no_internet: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
@@ -773,13 +795,42 @@ mod tests {
     #[test]
     fn a_silent_resolver_is_said_on_the_connected_card() {
         let mut v = view(Some(State::Connected), None);
-        assert_eq!(card(&v, Mode::Tun, USB).details, "");
         v.status.as_mut().unwrap().dns_error = Some("timed out".into());
         let c = card(&v, Mode::Tun, USB);
         assert_eq!((c.headline, c.action), ("Connected", Action::Disconnect));
+        assert_eq!((c.detail.as_str(), c.vpn), (DNS_DOWN, false));
+    }
+
+    #[test]
+    fn the_connected_card_says_what_the_phone_has() {
+        let mut v = view(Some(State::Connected), None);
+        let mut shown = |vpn, no_internet, mode| {
+            let status = v.status.as_mut().unwrap();
+            (status.phone_vpn, status.no_internet) = (vpn, no_internet);
+            status.mode = Some(mode);
+            let c = card(&v, mode, USB);
+            (c.headline, c.detail, c.vpn)
+        };
+        let all = "All traffic goes through the phone.";
         assert_eq!(
-            (c.detail.as_str(), c.details.as_str()),
-            (DNS_DOWN, "timed out")
+            shown(false, false, Mode::Tun),
+            ("Connected", all.into(), false)
+        );
+        assert_eq!(
+            shown(true, false, Mode::Tun),
+            ("Connected", String::new(), true)
+        );
+        assert_eq!(
+            shown(false, true, Mode::Tun),
+            ("Your phone has no Internet", NO_INTERNET.into(), false)
+        );
+        assert_eq!(
+            shown(true, true, Mode::Tun),
+            (
+                "No Internet through the VPN",
+                NO_INTERNET_IN_VPN.into(),
+                false
+            )
         );
     }
 

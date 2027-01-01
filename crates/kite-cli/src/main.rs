@@ -610,6 +610,7 @@ async fn connect(c: Connect) -> io::Result<()> {
         mode: mode.clone(),
         active: shared.active.clone(),
         started: std::time::Instant::now(),
+        net: shared.net.clone(),
     })
     .map_err(|e| eprintln!("kite: status unavailable: {e}"));
     println!("connected to {relay}, {mode}");

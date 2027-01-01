@@ -18,6 +18,7 @@ use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompat
 #[doc(hidden)]
 pub mod fuzz;
 mod names;
+pub mod net;
 pub mod noise;
 pub mod pair;
 pub mod socks5;
@@ -36,6 +37,13 @@ pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192,
 /// CONNECT target where the phone answers lookups itself, see `names`. Phones from before it fail to
 /// reach the address.
 pub const DNS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 53);
+
+/// Starts a stream that the computer's Kite itself opens, in place of SOCKS5's version: then comes one byte
+/// for what it wants, and the phone answers with the same two. No program can send it, since the computer passes
+/// on SOCKS5 only. Phones from before it drop the stream at once.
+pub const OWN: u8 = 0x4b;
+/// After [`OWN`]: the phone tells of its Internet and its VPN, see `net`.
+pub const TELL_NET: u8 = 1;
 
 /// How long a tunnel that this side ends waits for the computer to hang up.
 const GOODBYE: Duration = Duration::from_secs(1);
@@ -181,6 +189,8 @@ pub struct Config {
     pub refuse_external: bool,
     /// Most concurrent streams per tunnel, see [`MAX_STREAMS`].
     pub max_streams: usize,
+    /// What the computers are told of the phone's Internet; shared by every tunnel.
+    pub net: Arc<net::Net>,
 }
 
 impl Default for Config {
@@ -191,6 +201,7 @@ impl Default for Config {
             allow_loopback: false,
             refuse_external: false,
             max_streams: MAX_STREAMS,
+            net: Arc::default(),
         }
     }
 }
@@ -239,16 +250,12 @@ fn is_local(ip: IpAddr) -> bool {
     }
 }
 
-/// A non-loopback address of this machine, for tests. The OS picks the source address for a UDP
-/// socket "connected" to a TEST-NET address, so nothing is bound or sent and no firewall prompt
-/// appears.
+/// A non-loopback address of this machine, for tests.
 #[cfg(test)]
 pub(crate) fn own_address() -> Option<IpAddr> {
-    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).ok()?;
-    sock.connect(&std::net::SocketAddr::from(([192, 0, 2, 1], 9)).into())
-        .ok()?;
-    let ip = sock.local_addr().ok()?.as_socket()?.ip();
-    (!ip.is_loopback()).then_some(ip)
+    net::source_addresses()
+        .into_iter()
+        .find(|ip| !ip.is_loopback())
 }
 
 #[cfg(test)]

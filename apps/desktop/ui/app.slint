@@ -1252,6 +1252,8 @@ export component AppWindow inherits Window {
     in property <float> far-cloud-phase: 0.26;
     in property <string> headline;
     in property <string> detail;
+    /// The phone's VPN carries this connection.
+    in property <bool> phone-vpn;
     in property <string> details;
     in property <string> action-label;
     in property <bool> action-enabled;
@@ -1376,6 +1378,10 @@ export component AppWindow inherits Window {
     /// The question goes with what it is about, and when a connection starts.
     out property <bool> unblock-card: root.asking-unblock && root.can-unblock && root.action-pending == "";
     property <bool> show-details: false;
+    /// The row with the big button, below the page.
+    property <bool> main-row: !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing) && !root.unblock-card;
+    /// With the spacing before `end`, which has no height, as much as at the top, or as above the big button.
+    property <length> end-room: root.main-row ? 0px : 8px;
     property <bool> copied: false;
     property <bool> command-copied: false;
     property <bool> overflow: Theme.text-scale > 1.25;
@@ -1477,8 +1483,10 @@ export component AppWindow inherits Window {
     }
 
     content := Flickable {
+        x: 0px;
+        y: 0px;
         width: root.width;
-        height: root.height;
+        height: root.height - (root.main-row ? footer.height + 16px : 0px);
         content-width: self.width;
         // A page taller than the window scrolls: large text, a long error or WiFi settings.
         // shortcut: with large text the rows of Settings that wrap are measured too low, so it gets some room on
@@ -1491,8 +1499,7 @@ export component AppWindow inherits Window {
             width: content.width;
             height: content.content-height;
             padding: 16px;
-            // With the spacing before `end`, which has no height, as much as at the top.
-            padding-bottom: 8px;
+            padding-bottom: root.end-room;
             spacing: 8px;
 
             if !root.settings-page: HorizontalLayout {
@@ -1596,7 +1603,36 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if !root.pairing || root.pair-step == 2: Note {
+                if root.phone-vpn && root.blocker == "" && !root.pairing: HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Phone VPN detected";
+                    accessible-live-region: AccessibleLiveness.polite;
+                    VerticalLayout {
+                        alignment: center;
+                        // The key that Android shows while a VPN is on.
+                        Path {
+                            width: 19px * Theme.text-scale;
+                            height: self.width;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            fill: Theme.good;
+                            fill-rule: evenodd;
+                            commands: "M7,6.5 A5.5,5.5 0 1 0 12.2,13.8 L16,13.8 L16,17 L19.6,17 L19.6,13.8 L22,13.8 L22,10.2 L12.2,10.2 A5.5,5.5 0 0 0 7,6.5 Z M7,10 A2,2 0 1 1 7,14 A2,2 0 0 1 7,10 Z";
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                    Text {
+                        text: "Phone VPN detected";
+                        accessible-role: AccessibleRole.none;
+                        vertical-alignment: center;
+                        font-size: 13px * Theme.text-scale;
+                        font-weight: 700;
+                        color: Theme.good;
+                    }
+                }
+                if (!root.pairing || root.pair-step == 2) && !(root.phone-vpn && root.detail == "" && root.blocker == ""): Note {
                     text: root.blocker != "" ? root.blocker
                         : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
                     accessible-live-region: AccessibleLiveness.polite;
@@ -1820,34 +1856,6 @@ export component AppWindow inherits Window {
                     revealed(y, h) => { root.reveal(y, h); }
                 }
             }
-            if !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing) && !root.unblock-card: HorizontalLayout {
-                spacing: 8px;
-                Btn {
-                    least: 48px;
-                    horizontal-stretch: 1;
-                    // Orange is for what moves on, not for Cancel and Stop.
-                    primary: !root.stops && !root.choosing && (!root.pairing || root.pair-step == 2);
-                    accent: !self.primary;
-                    property <int> pairing-step: root.pair-step;
-                    changed pairing-step => {
-                        if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {
-                            self.take-focus();
-                        }
-                    }
-                    property <bool> choosing: root.choosing;
-                    changed choosing => { if !self.choosing { self.take-focus(); } }
-                    text: root.primary-label;
-                    enabled: root.can-act;
-                    description: root.pairing ? "Ends this pairing" : root.choosing ? "Connects to none of them" : root.headline + ". " + root.detail;
-                    clicked => { root.primary-action(); }
-                    revealed(y, h) => { root.reveal(y, h); }
-                }
-                if root.pair-again && !root.pairing: Btn {
-                    text: "Cancel";
-                    clicked => { root.dismiss-recovery(); }
-                }
-            }
-
             if root.settings-page: HorizontalLayout {
                 spacing: 12px;
                 Btn {
@@ -2277,8 +2285,44 @@ export component AppWindow inherits Window {
             // then has too much, the free row above the buttons gives back.
             end := Rectangle {
                 height: 0px;
-                property <length> past: self.y + 8px - body.height;
+                property <length> past: self.y + root.end-room - body.height;
                 changed past => { if self.past > 1px { root.extra += self.past; } }
+            }
+        }
+    }
+
+    // Below the page and not in it, so that it is whole however long the page is.
+    footer := VerticalLayout {
+        x: 16px;
+        y: root.height - self.height - 16px;
+        width: root.width - 32px;
+        height: self.preferred-height;
+        // Hidden rather than made anew, so that the page knows the height left for it from the start.
+        visible: root.main-row;
+        HorizontalLayout {
+            spacing: 8px;
+            Btn {
+                least: 48px;
+                horizontal-stretch: 1;
+                // Orange is for what moves on, not for Cancel and Stop.
+                primary: !root.stops && !root.choosing && (!root.pairing || root.pair-step == 2);
+                accent: !self.primary;
+                property <int> pairing-step: root.pair-step;
+                changed pairing-step => {
+                    if (self.pairing-step == 0 || self.pairing-step >= 2) && self.enabled {
+                        self.take-focus();
+                    }
+                }
+                property <bool> choosing: root.choosing;
+                changed choosing => { if !self.choosing { self.take-focus(); } }
+                text: root.primary-label;
+                enabled: root.can-act && root.main-row;
+                description: root.pairing ? "Ends this pairing" : root.choosing ? "Connects to none of them" : root.headline + ". " + root.detail;
+                clicked => { root.primary-action(); }
+            }
+            if root.pair-again && !root.pairing: Btn {
+                text: "Cancel";
+                clicked => { root.dismiss-recovery(); }
             }
         }
     }
