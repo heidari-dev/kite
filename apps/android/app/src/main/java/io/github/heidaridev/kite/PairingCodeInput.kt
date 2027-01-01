@@ -35,7 +35,7 @@ internal class PairingCodeInput @JvmOverloads constructor(
                 val clipboard = this.context.getSystemService(ClipboardManager::class.java)
                 val item = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
                 val clip = item?.text?.takeIf { it.length <= 32 }
-                    ?.filterNot(Char::isWhitespace)
+                    ?.filterNot(Char::isWhitespace)?.let(::plainDigits)
                 if (clip?.length == CODE_LENGTH && clip.all { it in '0'..'9' }) {
                     text.replace(0, text.length, clip)
                     return true
@@ -55,8 +55,8 @@ internal class PairingCodeInput @JvmOverloads constructor(
         filters = arrayOf(
             InputFilter { source, start, end, _, _, _ ->
                 val inserted = source.subSequence(start, end)
-                val clean = inserted.filter { it in '0'..'9' }
-                if (clean.length == inserted.length) null else clean
+                val clean = plainDigits(inserted).filter { it in '0'..'9' }
+                if (clean.contentEquals(inserted)) null else clean
             },
             InputFilter.LengthFilter(CODE_LENGTH),
         )
@@ -151,6 +151,15 @@ internal class PairingCodeInput @JvmOverloads constructor(
 
     private companion object {
         const val CODE_LENGTH = 6
+
+        /** [text] with 0 to 9 for the digits that Persian and Arabic keyboards write. */
+        fun plainDigits(text: CharSequence) = text.map {
+            when (it) {
+                in '\u06f0'..'\u06f9' -> '0' + (it - '\u06f0')
+                in '\u0660'..'\u0669' -> '0' + (it - '\u0660')
+                else -> it
+            }
+        }.joinToString("")
     }
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value + .5f).toInt()

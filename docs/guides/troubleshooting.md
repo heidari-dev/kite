@@ -63,6 +63,8 @@ Kite needs a data connection over USB before it can check whether the phone is r
   **Allow Bypass**. In Hiddify, add `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12` to
   **Excluded ranges** (from version 6.1); its **Bypass LAN** does not help here. "Share on LAN" and "Allow connections
   from LAN" in such apps do something else.
+- **Allow Bypass** in sing-box does nothing while Android's **Block connections without VPN** is on. Turn that off, or
+  use the cable.
 - If the VPN app has no such setting, use the cable. USB does not go through this block.
 - On a phone that is already rooted, Kite can take WiFi in with root: the WiFi card says **Needs root**,
   and Settings has a switch for it. Do not root a phone for this; it makes the phone less safe.
@@ -128,6 +130,16 @@ To keep the real address from getting out when the VPN stops, see
   Press Disconnect to get your normal connection. Without the switch the computer falls back to its
   own connection by itself. Over WiFi Kite then goes on looking for the phone and connects again when it is
   back; Stop ends that.
+
+## One program loses its connection when it does nothing
+
+A connection on which nothing is sent for five minutes, in either direction, is closed. Most programs open a new one by
+themselves. For a remote shell or the like, turn on its own keepalive (`ServerAliveInterval 60` in SSH).
+
+## `ping` gets no answer
+
+Kite carries TCP and UDP, which is what programs use. `ping` uses neither, so it gets no answer while all traffic goes
+through the phone. To see whether the connection works, open a site or run `curl https://ifconfig.me`.
 
 ## Your phone has no Internet
 

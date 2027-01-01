@@ -1173,6 +1173,7 @@ component PairForm inherits VerticalLayout {
     in property <string> fingerprint;
     in property <bool> pending;
     pure callback code-valid(string) -> bool;
+    pure callback code-digits(string) -> string;
     callback submit(string);
     callback revealed(length, length);
 
@@ -1197,7 +1198,13 @@ component PairForm inherits VerticalLayout {
             code := TextInput {
                 font-size: 18px * Theme.text-scale;
                 color: Theme.text;
-                input-type: InputType.number;
+                // A number field takes only 0 to 9, and not the digits of a Persian or Arabic keyboard.
+                edited => {
+                    if root.code-digits(self.text) != self.text {
+                        self.text = root.code-digits(self.text);
+                        self.set-selection-offsets(6, 6);
+                    }
+                }
                 enabled: !root.pending;
                 single-line: true;
                 vertical-alignment: center;
@@ -1363,6 +1370,7 @@ export component AppWindow inherits Window {
     callback pair-start();
     callback dismiss-recovery();
     pure callback pair-code-valid(string) -> bool;
+    pure callback pair-code-digits(string) -> string;
     pure callback pair-digit(string, int) -> string;
     callback pair-submit(string);
     callback pair-cancel();
@@ -1756,6 +1764,7 @@ export component AppWindow inherits Window {
                 fingerprint: root.fingerprint;
                 pending: root.pair-pending;
                 code-valid(code) => { root.pair-code-valid(code) }
+                code-digits(typed) => { root.pair-code-digits(typed) }
                 revealed(y, h) => { root.reveal(y, h); }
                 submit(code) => { root.pair-submit(code); }
             }

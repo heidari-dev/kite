@@ -701,7 +701,7 @@ async fn read_code() -> io::Result<String> {
         let _ = tx.send(read.map(|_| line));
     });
     match tokio::time::timeout(pair::CODE_LIFETIME, rx).await {
-        Ok(Ok(line)) => line,
+        Ok(Ok(line)) => line.map(|line| kite_ipc::plain_digits(&line)),
         Ok(Err(_)) => Err(io::Error::other("stdin closed")),
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "the code expired")),
     }
