@@ -160,6 +160,11 @@ impl Net {
         }
     }
 
+    /// From now on [`Net::data_since`] is about what comes next.
+    pub fn await_data(&self) {
+        self.data.store(false, Ordering::Relaxed);
+    }
+
     /// The app found by itself that the Internet works.
     pub fn works(&self) {
         self.asked.store(0, Ordering::Relaxed);
