@@ -242,6 +242,11 @@ impl Relay {
         self.shared.net.works();
     }
 
+    /// Whether data came from the Internet since [`Relay::internet_works`].
+    pub fn data_since(&self) -> bool {
+        self.shared.net.data_since()
+    }
+
     /// Tells the computers whether the phone's VPN carries their connections, and that the Internet, or
     /// the one behind that VPN, has not worked for a while.
     pub fn tell_network(&self, vpn: bool, no_internet: bool) {

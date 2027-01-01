@@ -111,7 +111,8 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         offlineSince = 0L
         val silence = relay.silence().toLong()
         if (silence == 0L) down = false
-        if (silence >= SILENCE_MS && now >= nextCheck && !checking) check(relay)
+        // The pause is for one dead server that is asked again and again while nothing else is.
+        if (silence >= SILENCE_MS && (now >= nextCheck || relay.dataSince()) && !checking) check(relay)
         relay.tellNetwork(carriedByVpn(relay), down)
     }
 

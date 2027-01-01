@@ -6,7 +6,7 @@
 use crate::Config;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
@@ -24,6 +24,8 @@ pub struct Net {
     /// When the oldest question to the Internet went out that nothing came back after, in milliseconds
     /// since `began`; 0 if none waits.
     asked: AtomicU64,
+    /// Data came since the app last found out by itself.
+    data: AtomicBool,
 }
 
 impl Default for Net {
@@ -32,6 +34,7 @@ impl Default for Net {
             told: watch::channel(None).0,
             began: Instant::now(),
             asked: AtomicU64::new(0),
+            data: AtomicBool::new(true),
         }
     }
 }
@@ -64,8 +67,14 @@ impl Net {
             && is_public(from.ip())
             && !matches!(from.port(), 53 | 80)
         {
-            self.works();
+            self.asked.store(0, Ordering::Relaxed);
+            self.data.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Whether data came from the Internet since [`Net::works`].
+    pub fn data_since(&self) -> bool {
+        self.data.load(Ordering::Relaxed)
     }
 
     /// For how long nothing came back although something was asked; zero if nothing is waited for.
@@ -82,6 +91,7 @@ impl Net {
     /// The app found by itself that the Internet works.
     pub fn works(&self) {
         self.asked.store(0, Ordering::Relaxed);
+        self.data.store(false, Ordering::Relaxed);
     }
 }
 
@@ -184,8 +194,11 @@ mod tests {
         let before = net.silence();
         net.asked(at("25.1.1.1:443"));
         assert!(net.silence() >= before);
+        net.works();
+        assert!(net.silence() == Duration::ZERO && !net.data_since());
+        net.asked(at("25.1.1.1:443"));
         net.heard(at("[2606:4700::1111]:443"));
-        assert_eq!(net.silence(), Duration::ZERO);
+        assert!(net.silence() == Duration::ZERO && net.data_since());
     }
 
     #[tokio::test]
