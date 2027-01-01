@@ -558,6 +558,15 @@ component PairDone inherits Btn {
     init => { self.step = 1; }
 }
 
+/// Beside Disconnect while the phone's VPN is waited for. Disconnect comes to its place.
+component GoOn inherits Btn {
+    least: 48px;
+    horizontal-stretch: 1;
+    accent: true;
+    text: "Go on without VPN";
+    description: "For this connection only";
+}
+
 /// A number with its unit under the kite.
 component Stat inherits Rectangle {
     in property <string> text;
@@ -1385,6 +1394,7 @@ export component AppWindow inherits Window {
     property <bool> show-details: false;
     /// The row with the big button, below the page.
     property <bool> main-row: !root.settings-page && root.blocker == "" && (!root.limit-reached || root.pairing) && !root.unblock-card;
+    property <bool> may-go-on: root.waits-for-vpn && root.main-row && !root.pairing && root.action-pending == "";
     /// With the spacing before `end`, which has no height, as much as at the top, or as above the big button.
     property <length> end-room: root.main-row ? 0px : 8px;
     property <bool> copied: false;
@@ -2324,15 +2334,14 @@ export component AppWindow inherits Window {
         height: self.preferred-height;
         // Hidden rather than made anew, so that the page knows the height left for it from the start.
         visible: root.main-row;
+        spacing: 8px;
+        // Large text has no room for two beside each other.
+        if root.may-go-on && root.huge-text: GoOn {
+            clicked => { if !root.second-click(self.text) { root.go-on-without-vpn(); } }
+        }
         HorizontalLayout {
             spacing: 8px;
-            if root.waits-for-vpn && root.main-row && !root.pairing && root.action-pending == "": Btn {
-                least: 48px;
-                horizontal-stretch: 1;
-                accent: true;
-                text: "Go on without VPN";
-                description: "For this connection only";
-                // Disconnect comes to its place.
+            if root.may-go-on && !root.huge-text: GoOn {
                 clicked => { if !root.second-click(self.text) { root.go-on-without-vpn(); } }
             }
             Btn {

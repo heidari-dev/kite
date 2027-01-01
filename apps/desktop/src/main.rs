@@ -1973,7 +1973,7 @@ mod tests {
                 assert!(ui.get_cut() <= 1.0, "{name} at {scale}: {}", ui.get_cut());
                 // The big button is whole without a scroll: its colour goes on for its full height.
                 if name != "limit" {
-                    let at = |y: usize| drawn[y * 396 + 30];
+                    let at = |y: usize| drawn[y * 396 + 372];
                     let fill = at(480);
                     assert!((462..506).all(|y| at(y) == fill), "{name} at {scale}");
                     assert_ne!(at(512), fill, "{name} at {scale}");
