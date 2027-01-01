@@ -372,6 +372,9 @@ orderly stop lifts it. They are not persistent, so a reboot (or restarting that
 service) removes them and the computer is never left offline for good. Connections that were
 already open when the block went up end too, with the next thing they send or get.
 
+Devices that share this computer's Internet (mobile hotspot, Internet Connection Sharing) are cut off while the kill
+switch is on, since Windows sends their traffic over the network card and not through the phone.
+
 On macOS the block is a set of pf rules in the anchor `com.apple/kite`, loaded with `pfctl -a
 com.apple/kite -f -`. It holds one rule, `anchor "block" out on ! lo0`, which sends what does not
 leave on the loopback to the blocks in `com.apple/kite/block`. Those refuse everything going out

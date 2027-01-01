@@ -15,13 +15,14 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceGuidToLuid, ConvertInterfaceIndexToLuid,
     ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateIpNetEntry2,
     CreateUnicastIpAddressEntry, DeleteIpForwardEntry2, DeleteIpNetEntry2, FreeMibTable,
-    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, GetIpNetTable2,
-    InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
-    SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
-    DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER, GAA_FLAG_SKIP_ANYCAST,
-    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
-    IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2,
-    MIB_IPNET_TABLE2, MIB_UNICASTIPADDRESS_ROW,
+    GetAdaptersAddresses, GetBestRoute2, GetIfEntry2, GetIfTable2, GetIpForwardTable2,
+    GetIpInterfaceEntry, GetIpNetTable2, InitializeIpForwardEntry, InitializeIpInterfaceEntry,
+    InitializeUnicastIpAddressEntry, SetInterfaceDnsSettings, SetIpInterfaceEntry,
+    DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_NAMESERVER,
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+    GAA_FLAG_SKIP_UNICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IPFORWARD_ROW2,
+    MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPNET_ROW2, MIB_IPNET_TABLE2,
+    MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
@@ -150,6 +151,52 @@ pub fn if_type(luid: u64) -> io::Result<Option<u32>> {
         ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => Ok(None),
         code => check(code).map(|()| Some(row.Type)),
     }
+}
+
+/// The LUIDs of what leads to the Internet beside the tunnel, or may: the network cards, connected or not, and
+/// whatever adapter of their kind has a default route, as the one of a Hyper-V switch that took a card over.
+pub fn ways_out() -> io::Result<Vec<u64>> {
+    let mut found = Vec::new();
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: a writable out value; the table is freed below.
+    check(unsafe { GetIfTable2(&mut table) })?;
+    // SAFETY: the system filled the table and says how many rows follow.
+    let rows = unsafe {
+        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+    };
+    for row in rows {
+        // The lowest bit: a real card, not one that software makes.
+        let real = row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+        if real && CARDS.contains(&row.Type) {
+            // SAFETY: both members of the union are the same 64 bits.
+            found.push(unsafe { row.InterfaceLuid.Value });
+        }
+    }
+    // SAFETY: the table came from the call above and is freed once, here.
+    unsafe { FreeMibTable(table.cast()) };
+    let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+    // SAFETY: as above.
+    check(unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) })?;
+    // SAFETY: as above.
+    let rows = unsafe {
+        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+    };
+    let defaults: Vec<u64> = rows
+        .iter()
+        .filter(|row| row.DestinationPrefix.PrefixLength == 0)
+        // SAFETY: as above.
+        .map(|row| unsafe { row.InterfaceLuid.Value })
+        .collect();
+    // SAFETY: as above.
+    unsafe { FreeMibTable(table.cast()) };
+    for luid in defaults {
+        if if_type(luid)?.is_some_and(|t| CARDS.contains(&t)) {
+            found.push(luid);
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
 }
 
 /// Whether the interface has DNS servers, set by hand or by DHCP.

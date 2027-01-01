@@ -170,6 +170,9 @@ computer** in Settings (**Pair a computer** on iPhone).
 Yes, on Linux, Windows and macOS: **Kill switch** in the window's Settings, off until you turn it
 on. Without it, when the link to the phone drops, the computer goes back to its own connection.
 
+On Windows, devices that share the computer's Internet, over its mobile hotspot for example, are cut off while the kill
+switch is on.
+
 ## Why must Kite stay open on an iPhone?
 
 iOS suspends apps in the background, which would end the connection. Kite runs while it is on the
