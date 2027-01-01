@@ -441,7 +441,7 @@ mod tests {
     #[tokio::test]
     async fn small_writes_do_not_wait_for_the_target() {
         let target = Target::Ip(echo_server("127.0.0.1:0").await);
-        assert!(connect(&target, &loopback_cfg())
+        assert!(connect(&target, &loopback_cfg(), &Way::Any)
             .await
             .unwrap()
             .nodelay()
