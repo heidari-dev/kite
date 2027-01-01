@@ -171,7 +171,7 @@ function Assert-Up([bool]$KillSwitch) {
         Get-Content $errLog | Select-String 'NUD|neighbor|tune' | ForEach-Object { Write-Host "daemon.err: $_" }
     }
     Assert-Identity
-    Assert-Ethernet
+    Assert-Ethernet $KillSwitch
     Assert-Filters $KillSwitch
 }
 

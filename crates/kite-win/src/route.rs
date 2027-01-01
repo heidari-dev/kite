@@ -389,7 +389,7 @@ pub fn is_up(luid: u64) -> io::Result<bool> {
 }
 
 /// Keeps an interface to itself: nothing is forwarded from or to it, it takes and sends only its own
-/// addresses, and `metric` puts its routes behind all others.
+/// addresses. `metric` is added to that of its routes.
 pub fn isolate(luid: u64, metric: u32) -> io::Result<()> {
     for family in [AF_INET, AF_INET6] {
         let mut row = tunnel_interface_row(luid, family);

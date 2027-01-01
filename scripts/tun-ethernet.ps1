@@ -111,7 +111,7 @@ function Default-Routes {
 function Cards { @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' -and $_.PnPDeviceID -notlike 'ROOT\*' } | Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress) }
 
 $script:ethernetGuids = @()
-function Assert-Ethernet {
+function Assert-Ethernet([bool]$KillSwitch) {
     $begin = Get-Date
     Wait-For 'the Ethernet adapter' { (Get-NetIPInterface -InterfaceAlias kite0 -AddressFamily IPv4).WeakHostReceive -eq 'Enabled' }
     $e = Ethernet
@@ -128,9 +128,9 @@ function Assert-Ethernet {
     if ($if.Forwarding -ne 'Disabled' -or $if.Dhcp -ne 'Disabled' -or $if.WeakHostReceive -ne 'Disabled' -or $if.WeakHostSend -ne 'Disabled') { Fail "the Ethernet adapter forwards ($($if.Forwarding)), asks DHCP ($($if.Dhcp)) or takes foreign addresses" }
     $weak = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.WeakHostReceive -eq 'Enabled' -and $_.InterfaceAlias -ne 'kite0' })
     if ($weak.Count -ne $script:weakBefore) { Fail "weak host receive is on for $($weak.InterfaceAlias)" }
-    # Every other default route wins.
-    $routes = Default-Routes
-    if ($routes[0].Alias -ne 'kite0' -or $routes[-1].Index -ne $e.ifIndex) { Fail "default routes: $($routes.Alias -join ', ')" }
+    # Every other default route wins, with the kill switch only kite0's.
+    $place = if ($KillSwitch) { 1 } else { -1 }
+    Wait-For 'the default routes' { $routes = @(Default-Routes); $routes[0].Alias -eq 'kite0' -and $routes[$place].Index -eq $e.ifIndex } 20
 }
 function Assert-NoEthernet([string]$When) {
     Wait-For "the Ethernet adapter to go ($When)" { (Ethernet-Devices).Count -eq 0 } 30
