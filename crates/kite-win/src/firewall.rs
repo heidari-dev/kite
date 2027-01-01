@@ -16,6 +16,10 @@
 //! - this program's own connection to the relay, by application and address;
 //! - DHCP and, for IPv6, neighbour discovery, so the link to the router or the phone stays up.
 //!
+//! What this computer passes on for others (devices that share its Internet, virtual machines) goes through
+//! none of these layers. On the forwarding layers a block names the network cards, so that it does not leave
+//! past the tunnel; what comes from the tunnel passes, and so does what goes anywhere else.
+//!
 //! The DNS guard blocks DNS (UDP and TCP port 53) on every adapter but the loopback, the tunnel
 //! adapter, Kite's Ethernet adapter, other virtual adapters (a second VPN) and, while it carries the
 //! default route, a dial-up VPN: Windows asks the DNS servers of every adapter, each through its own adapter, so without it
@@ -40,7 +44,7 @@ pub mod microsoft;
 use crate::{check, wide};
 use std::ffi::c_void;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::core::GUID;
@@ -51,17 +55,18 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
     FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ARRIVAL_INTERFACE_TYPE, FWPM_CONDITION_FLAGS,
     FWPM_CONDITION_INTERFACE_TYPE, FWPM_CONDITION_IP_ARRIVAL_INTERFACE,
-    FWPM_CONDITION_IP_LOCAL_INTERFACE, FWPM_CONDITION_IP_LOCAL_PORT,
-    FWPM_CONDITION_IP_NEXTHOP_INTERFACE, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_FORWARD_INTERFACE, FWPM_CONDITION_IP_LOCAL_INTERFACE,
+    FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_NEXTHOP_INTERFACE,
+    FWPM_CONDITION_IP_PHYSICAL_ARRIVAL_INTERFACE, FWPM_CONDITION_IP_PROTOCOL,
     FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
     FWPM_CONDITION_NEXTHOP_INTERFACE_TYPE, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
-    FWPM_LAYER_OUTBOUND_TRANSPORT_V4, FWPM_LAYER_OUTBOUND_TRANSPORT_V6, FWPM_SESSION0,
-    FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE,
-    FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL,
-    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE, FWP_RANGE0, FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32,
-    FWP_UINT64, FWP_UINT8, FWP_VALUE0,
+    FWPM_LAYER_IPFORWARD_V4, FWPM_LAYER_IPFORWARD_V6, FWPM_LAYER_OUTBOUND_TRANSPORT_V4,
+    FWPM_LAYER_OUTBOUND_TRANSPORT_V6, FWPM_SESSION0, FWPM_SUBLAYER0, FWP_ACTION_BLOCK,
+    FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
+    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_RANGE,
+    FWP_RANGE0, FWP_RANGE_TYPE, FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_UINT8, FWP_VALUE0,
 };
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_DEFAULT;
 
@@ -106,7 +111,16 @@ const MAX_FILTERS: u32 = 64;
 /// The filters for the Ethernet adapter are numbered from here, behind all others.
 const ETHERNET_FILTERS: u32 = 56;
 
+/// The filters for what is passed on are numbered from here up to [`ETHERNET_FILTERS`].
+const FORWARD_FILTERS: u32 = 52;
+/// More network cards than a computer has.
+const MAX_CARDS: usize = 32;
+
 static ETHERNET: Mutex<Option<Ethernet>> = Mutex::new(None);
+
+/// The network cards that the kill switch names. One that was there stays until the switch is lifted, a dialled
+/// connection until it ends.
+static CARDS_NAMED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// The LUIDs of Kite's Ethernet adapter and of the tunnel adapter, which brings its answers.
 #[derive(Clone, Copy)]
@@ -141,6 +155,9 @@ enum Layer {
     /// Every packet that goes out, not only the first of a connection.
     Send4,
     Send6,
+    /// What is passed on for others.
+    Forward4,
+    Forward6,
 }
 
 impl Layer {
@@ -152,6 +169,8 @@ impl Layer {
             Self::Recv6 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
             Self::Send4 => FWPM_LAYER_OUTBOUND_TRANSPORT_V4,
             Self::Send6 => FWPM_LAYER_OUTBOUND_TRANSPORT_V6,
+            Self::Forward4 => FWPM_LAYER_IPFORWARD_V4,
+            Self::Forward6 => FWPM_LAYER_IPFORWARD_V6,
         }
     }
 }
@@ -168,6 +187,10 @@ enum Cond {
     ArrivesOn(u64),
     /// The same, for an adapter of this IANA type.
     ArrivesOnType(u32),
+    /// Passed on to any of the adapters with these LUIDs.
+    PassedTo(Vec<u64>),
+    /// Passed on from the adapter with this LUID.
+    PassedFrom(u64),
     /// This executable.
     Program,
     Remote(IpAddr),
@@ -345,6 +368,27 @@ fn ethernet_specs(ethernet: Ethernet, layers: &[Layer], more: &[Cond]) -> Vec<Sp
     out
 }
 
+/// Nothing is passed on to `cards`, except what came out of the tunnel (someone who shares the tunnel itself).
+fn forward_specs(tunnel: u64, cards: &[u64]) -> Vec<Spec> {
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let spec = |layer, permit, cond| Spec {
+        layer,
+        permit,
+        conds: vec![cond],
+    };
+    [Layer::Forward4, Layer::Forward6]
+        .into_iter()
+        .flat_map(|layer| {
+            [
+                spec(layer, false, Cond::PassedTo(cards.to_vec())),
+                spec(layer, true, Cond::PassedFrom(tunnel)),
+            ]
+        })
+        .collect()
+}
+
 /// The DNS guard: a block for DNS on each layer, and permits for DNS on the loopback, the tunnel
 /// adapter `tunnel`, virtual adapters and the dial-up adapter `dial_up`. Conditions on the same
 /// field are alternatives, on different fields all must hold.
@@ -395,8 +439,8 @@ impl Set {
         GUID::from_u128(self.base | u128::from(index))
     }
 
-    /// Replaces what the set holds with `specs`, all at once.
-    fn install(&self, specs: &[Spec]) -> io::Result<()> {
+    /// Replaces what the set holds with `specs` and `forward`, all at once.
+    fn install(&self, specs: &[Spec], forward: &[Spec]) -> io::Result<()> {
         let program = if specs.iter().any(|s| s.conds.contains(&Cond::Program)) {
             Some(AppId::of_current_exe()?)
         } else {
@@ -418,8 +462,17 @@ impl Set {
                     let key = self.filter_key(i as u32);
                     add_filter(engine, &name, self.sublayer(), key, spec, program.as_ref())?;
                 }
+                self.add_forward(engine, &name, forward)?;
                 self.add_ethernet(engine, &name)
             })
+    }
+
+    fn add_forward(&self, engine: HANDLE, name: &[u16], specs: &[Spec]) -> io::Result<()> {
+        for (key, spec) in (FORWARD_FILTERS..ETHERNET_FILTERS).zip(specs) {
+            let key = self.filter_key(key);
+            add_filter(engine, name, self.sublayer(), key, spec, None)?;
+        }
+        Ok(())
     }
 
     fn add_ethernet(&self, engine: HANDLE, name: &[u16]) -> io::Result<()> {
@@ -435,13 +488,24 @@ impl Set {
 
     /// Replaces the filters for the Ethernet adapter, if the set is up.
     fn renew_ethernet(&self) -> io::Result<()> {
+        self.renew(ETHERNET_FILTERS..MAX_FILTERS, |engine, name| {
+            self.add_ethernet(engine, name)
+        })
+    }
+
+    /// Replaces the filters with these numbers by what `add` puts there, if the set is up.
+    fn renew(
+        &self,
+        numbers: std::ops::Range<u32>,
+        add: impl FnOnce(HANDLE, &[u16]) -> io::Result<()>,
+    ) -> io::Result<()> {
         let engine = match Engine::open() {
             Err(e) if e.raw_os_error().is_some_and(|c| ENGINE_DOWN.contains(&c)) => return Ok(()),
             engine => engine?,
         };
         let renewed = engine.transaction(|engine| {
-            self.delete_filters(engine, ETHERNET_FILTERS)?;
-            self.add_ethernet(engine, &wide(self.name))
+            self.delete_filters(engine, numbers)?;
+            add(engine, &wide(self.name))
         });
         match renewed {
             Err(e) if e.raw_os_error() == Some(FWP_E_SUBLAYER_NOT_FOUND) => Ok(()),
@@ -478,9 +542,8 @@ impl Set {
         }
     }
 
-    /// Deletes the filters numbered from `first` on.
-    fn delete_filters(&self, engine: HANDLE, first: u32) -> io::Result<()> {
-        for i in first..MAX_FILTERS {
+    fn delete_filters(&self, engine: HANDLE, numbers: std::ops::Range<u32>) -> io::Result<()> {
+        for i in numbers {
             let key = self.filter_key(i);
             // SAFETY: a valid engine and key.
             match unsafe { FwpmFilterDeleteByKey0(engine, &key) } {
@@ -494,7 +557,7 @@ impl Set {
 
     /// Deletes the filters and then the sublayer; what is not there is skipped.
     fn delete_all(&self, engine: HANDLE) -> io::Result<()> {
-        self.delete_filters(engine, 0)?;
+        self.delete_filters(engine, 0..MAX_FILTERS)?;
         // SAFETY: a valid engine and key.
         match unsafe { FwpmSubLayerDeleteByKey0(engine, &self.sublayer()) } {
             code if code == FWP_E_SUBLAYER_NOT_FOUND as u32 => Ok(()),
@@ -554,16 +617,61 @@ impl Drop for Engine {
 }
 
 /// Blocks everything except what the tunnel needs, until [`lift`] runs. `tunnel` is the LUID of the
-/// tunnel adapter, `relay` the address this program reaches the relay at (none for a phone on a
-/// direct USB link). Any filters of an earlier run are replaced, all at once, so calling this again
+/// tunnel adapter and `ours` its address, `relay` the address this program reaches the relay at (none for a
+/// phone on a direct USB link). Any filters of an earlier run are replaced, all at once, so calling this again
 /// with another relay address never opens a gap. With `discovery` the program may also ask the
 /// network for the phone with mDNS.
-pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result<()> {
+pub fn engage(
+    tunnel: u64,
+    ours: Ipv4Addr,
+    relay: Option<IpAddr>,
+    discovery: bool,
+) -> io::Result<()> {
     let mut dial_up = dial_up();
     let luid = dial_up.take().map(|(luid, _)| luid);
-    KILL_SWITCH.install(&specs(tunnel, relay, discovery))?;
+    // Without a list now, `follow_cards` comes back to it.
+    let cards = cards(ours).unwrap_or_else(|_| cards_named().clone());
+    KILL_SWITCH.install(
+        &specs(tunnel, relay, discovery),
+        &forward_specs(tunnel, &cards),
+    )?;
+    *cards_named() = cards;
     // Without it the VPN is blocked, and the next `permit_dial_up` tries again.
     *dial_up = luid.and_then(|luid| let_dial_up_pass(luid).ok());
+    Ok(())
+}
+
+fn cards_named() -> MutexGuard<'static, Vec<u64>> {
+    CARDS_NAMED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the kill switch has to name now: the ways out, and those that were named and may come back.
+fn cards(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
+    let mut cards = crate::route::ways_out(ours)?;
+    let own = *ETHERNET.lock().unwrap_or_else(PoisonError::into_inner);
+    cards.retain(|&luid| own.is_none_or(|own| own.luid != luid));
+    for &luid in cards_named().iter() {
+        // The LUID of a dialled connection may be a VPN's the next time.
+        let dialled = crate::route::if_type(luid)? == Some(crate::route::DIAL_UP);
+        if !dialled && !cards.contains(&luid) {
+            cards.push(luid);
+        }
+    }
+    cards.truncate(MAX_CARDS);
+    Ok(cards)
+}
+
+/// While the kill switch is up: names a network card that came since too, so that nothing is passed on to it.
+pub fn follow_cards(tunnel: u64, ours: Ipv4Addr) -> io::Result<()> {
+    let cards = cards(ours)?;
+    if *cards_named() == cards {
+        return Ok(());
+    }
+    let specs = forward_specs(tunnel, &cards);
+    KILL_SWITCH.renew(FORWARD_FILTERS..ETHERNET_FILTERS, |engine, name| {
+        KILL_SWITCH.add_forward(engine, name, &specs)
+    })?;
+    *cards_named() = cards;
     Ok(())
 }
 
@@ -612,6 +720,7 @@ pub fn engaged() -> io::Result<bool> {
 /// Removes the kill switch of this run or of one that ended.
 pub fn lift() -> io::Result<()> {
     *dial_up() = None;
+    cards_named().clear();
     KILL_SWITCH.remove()
 }
 
@@ -619,7 +728,7 @@ pub fn lift() -> io::Result<()> {
 /// adapters and the dial-up VPN `dial_up`, until [`unguard_dns`] runs. Calling it again replaces
 /// the filters all at once.
 pub fn guard_dns(tunnel: u64, dial_up: Option<u64>) -> io::Result<()> {
-    DNS_GUARD.install(&dns_specs(tunnel, dial_up))
+    DNS_GUARD.install(&dns_specs(tunnel, dial_up), &[])
 }
 
 /// Removes the DNS guard of this run or of one that ended.
@@ -653,6 +762,7 @@ impl Drop for AppId {
 struct Held {
     luid: u64,
     arrives_on: u64,
+    cards: Vec<u64>,
     v6: FWP_BYTE_ARRAY16,
     range: FWP_RANGE0,
 }
@@ -676,6 +786,12 @@ fn conditions(
         && !spec.conds.iter().any(Cond::is_answer);
     let mut conds = Vec::new();
     for cond in &spec.conds {
+        if let Cond::PassedTo(cards) = cond {
+            // Several of one field mean any of them. The list is not touched any more once they point to it.
+            held.cards.clone_from(cards);
+            conds.extend(held.cards.iter_mut().map(passed_to));
+            continue;
+        }
         let c = condition(cond, held, program);
         let leaves_on = match cond {
             Cond::Interface(_) => Some(FWPM_CONDITION_IP_NEXTHOP_INTERFACE),
@@ -688,6 +804,17 @@ fn conditions(
         conds.push(c);
     }
     conds
+}
+
+/// The adapter that a packet is passed on to. The condition points to `luid`.
+fn passed_to(luid: &mut u64) -> FWPM_FILTER_CONDITION0 {
+    // SAFETY: plain data; all zeroes is a valid value and the fields are set below.
+    let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+    c.fieldKey = FWPM_CONDITION_IP_FORWARD_INTERFACE;
+    c.matchType = FWP_MATCH_EQUAL;
+    c.conditionValue.r#type = FWP_UINT64;
+    c.conditionValue.Anonymous.uint64 = luid;
+    c
 }
 
 fn condition(cond: &Cond, held: &mut Held, program: Option<&AppId>) -> FWPM_FILTER_CONDITION0 {
@@ -719,6 +846,14 @@ fn condition(cond: &Cond, held: &mut Held, program: Option<&AppId>) -> FWPM_FILT
             c.conditionValue.r#type = FWP_UINT64;
             c.conditionValue.Anonymous.uint64 = &mut held.arrives_on;
         }
+        Cond::PassedFrom(luid) => {
+            c.fieldKey = FWPM_CONDITION_IP_PHYSICAL_ARRIVAL_INTERFACE;
+            held.arrives_on = *luid;
+            c.conditionValue.r#type = FWP_UINT64;
+            c.conditionValue.Anonymous.uint64 = &mut held.arrives_on;
+        }
+        // Several conditions, made by `conditions`.
+        Cond::PassedTo(_) => unreachable!(),
         Cond::ArrivesOnType(t) => {
             c.fieldKey = FWPM_CONDITION_ARRIVAL_INTERFACE_TYPE;
             c.conditionValue.r#type = FWP_UINT32;
@@ -827,6 +962,28 @@ mod tests {
             assert_eq!(blocks.len(), 1, "{layer:?}");
             assert!(blocks[0].conds.is_empty());
         }
+    }
+
+    #[test]
+    fn what_is_passed_on_is_kept_from_the_cards_only() {
+        // All numbers are taken once.
+        let relay = Some("203.0.113.9".parse().unwrap());
+        assert!(specs(7, relay, true).len() <= FORWARD_FILTERS as usize);
+        let specs = forward_specs(7, &[3, 4]);
+        assert_eq!(specs.len(), (ETHERNET_FILTERS - FORWARD_FILTERS) as usize);
+        for spec in specs {
+            let mut held = Held::default();
+            let conds = conditions(&spec, &mut held, None);
+            let luids: Vec<_> = conds
+                .iter()
+                // SAFETY: both kinds of condition set this member, and `held` is alive.
+                .map(|c| unsafe { *c.conditionValue.Anonymous.uint64 })
+                .collect();
+            assert_eq!(luids, if spec.permit { vec![7] } else { vec![3, 4] });
+        }
+        // Without a card nothing is named, and a block that names nothing would stop everything.
+        assert!(forward_specs(7, &[]).is_empty());
+        assert!(crate::route::ways_out([198, 18, 0, 1].into()).is_ok());
     }
 
     #[test]
