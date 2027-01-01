@@ -6,6 +6,7 @@
 //! - [`private_dir`]: a directory only the user, SYSTEM and Administrators can use, for keys.
 //! - [`pipe`]: the daemon's named pipe, with a DACL, and a check for an administrator caller.
 //! - [`route`]: the IP Helper calls TUN mode needs.
+//! - [`dialup`]: whether a dialled connection is a VPN that goes through the tunnel.
 //! - [`prefs`]: the text size and animation choices of Windows settings.
 //! - [`firewall`]: the Windows Filtering Platform filters of the kill switch.
 //! - [`usb`]: direct WinUSB access to a phone's ADB child interface under a vendor composite driver.
@@ -42,6 +43,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+pub mod dialup;
 pub mod elevate;
 pub mod ethernet;
 pub mod firewall;

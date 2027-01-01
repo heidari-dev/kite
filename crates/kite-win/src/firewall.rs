@@ -11,6 +11,8 @@
 //!   through the tunnel (or is blocked here, if it tries the network card);
 //! - Kite's Ethernet adapter while there is one ([`permit_ethernet`]): it has no wire, and what is
 //!   sent on it enters the tunnel. It is of the type that is blocked, so it is named by its LUID;
+//! - a dial-up VPN that was dialled through the tunnel ([`permit_dial_up`]), also by its LUID: PPPoE, the
+//!   computer's own Internet, has the same type;
 //! - this program's own connection to the relay, by application and address;
 //! - DHCP and, for IPv6, neighbour discovery, so the link to the router or the phone stays up.
 //!
@@ -27,7 +29,8 @@
 //! The filters belong to no session and are not persistent: they stay when this process ends, a
 //! crash included, so the block holds until [`lift`] deletes it (`kite disconnect`, `kite restore`,
 //! the next connect), and the system drops them when the filtering engine stops, so a reboot never
-//! leaves the computer offline.
+//! leaves the computer offline. Only the permit for a dial-up VPN ends with this process: nobody would
+//! see any more where that VPN goes.
 //!
 //! Connections that were already open when the block went up are blocked too: WFP decides on them again,
 //! with their next packet, when the filters change.
@@ -39,7 +42,7 @@ use std::ffi::c_void;
 use std::io;
 use std::net::IpAddr;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{FWP_E_FILTER_NOT_FOUND, FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
@@ -111,6 +114,11 @@ pub struct Ethernet {
     pub luid: u64,
     pub tunnel: u64,
 }
+
+/// The dial-up VPN that passes the kill switch, and the session that owns its filters: they go when it is
+/// closed. No other session may delete them, nor the sublayer they are in, so this is empty while the kill
+/// switch is replaced or lifted.
+static DIAL_UP: Mutex<Option<(u64, Engine)>> = Mutex::new(None);
 
 const TCP: u8 = 6;
 const UDP: u8 = 17;
@@ -373,6 +381,11 @@ fn dns_specs(tunnel: u64, dial_up: Option<u64>) -> Vec<Spec> {
     out
 }
 
+/// Lets the adapter of a dial-up VPN pass. It brings its own answers.
+fn dial_up_specs(luid: u64) -> Vec<Spec> {
+    ethernet_specs(Ethernet { luid, tunnel: luid }, &LAYERS, &[])
+}
+
 impl Set {
     fn sublayer(&self) -> GUID {
         GUID::from_u128(self.base | 0xffff)
@@ -493,6 +506,9 @@ impl Set {
 /// An open connection to the filtering engine, closed on drop.
 struct Engine(HANDLE);
 
+// SAFETY: a handle to the filtering engine belongs to the process, and any thread may use and close it.
+unsafe impl Send for Engine {}
+
 impl Engine {
     fn open() -> io::Result<Self> {
         // SAFETY: plain data; all zeroes is the documented default (not dynamic).
@@ -543,7 +559,41 @@ impl Drop for Engine {
 /// with another relay address never opens a gap. With `discovery` the program may also ask the
 /// network for the phone with mDNS.
 pub fn engage(tunnel: u64, relay: Option<IpAddr>, discovery: bool) -> io::Result<()> {
-    KILL_SWITCH.install(&specs(tunnel, relay, discovery))
+    let mut dial_up = dial_up();
+    let luid = dial_up.take().map(|(luid, _)| luid);
+    KILL_SWITCH.install(&specs(tunnel, relay, discovery))?;
+    // Without it the VPN is blocked, and the next `permit_dial_up` tries again.
+    *dial_up = luid.and_then(|luid| let_dial_up_pass(luid).ok());
+    Ok(())
+}
+
+fn dial_up() -> MutexGuard<'static, Option<(u64, Engine)>> {
+    DIAL_UP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lets the adapter of the dial-up VPN with this LUID pass the kill switch, or none. The VPN's own packets
+/// to its server are not covered: those have to go through the tunnel. The caller makes sure that they do,
+/// and that it is no PPPoE connection.
+pub fn permit_dial_up(luid: Option<u64>) -> io::Result<()> {
+    let mut now = dial_up();
+    if now.as_ref().map(|(luid, _)| *luid) != luid {
+        *now = None;
+        *now = luid.map(let_dial_up_pass).transpose()?;
+    }
+    Ok(())
+}
+
+fn let_dial_up_pass(luid: u64) -> io::Result<(u64, Engine)> {
+    let engine = microsoft::open_dynamic()?;
+    let name = wide(KILL_SWITCH.name);
+    engine.transaction(|h| {
+        dial_up_specs(luid).iter().try_for_each(|spec| {
+            // Windows picks the key.
+            let key = GUID::from_u128(0);
+            add_filter(h, &name, KILL_SWITCH.sublayer(), key, spec, None)
+        })
+    })?;
+    Ok((luid, engine))
 }
 
 /// Lets Kite's Ethernet adapter with this LUID pass both sets, now and whenever they are put up
@@ -561,6 +611,7 @@ pub fn engaged() -> io::Result<bool> {
 
 /// Removes the kill switch of this run or of one that ended.
 pub fn lift() -> io::Result<()> {
+    *dial_up() = None;
     KILL_SWITCH.remove()
 }
 
@@ -1042,6 +1093,26 @@ mod tests {
             .conds
             .iter()
             .any(|c| matches!(c, Cond::InterfaceType(t) if CARDS.contains(t)))));
+    }
+
+    #[test]
+    fn a_dial_up_vpn_passes_by_its_luid_alone() {
+        let specs = dial_up_specs(9);
+        for layer in LAYERS {
+            assert!(specs
+                .iter()
+                .any(|s| s.layer == layer && s.conds == [Cond::Interface(9)]));
+        }
+        for spec in &specs {
+            assert!(spec.permit && spec.conds.contains(&Cond::Interface(9)));
+            assert!(spec.conds[1..].iter().all(|c| *c == Cond::ArrivesOn(9)));
+        }
+        // PPPoE is a dial-up connection too, so the type alone lets nothing through.
+        let kind = Cond::InterfaceType(crate::route::DIAL_UP);
+        let relay = "203.0.113.9".parse().ok();
+        assert!(super::specs(7, relay, true)
+            .iter()
+            .all(|s| !s.permit || !s.conds.contains(&kind)));
     }
 
     #[test]

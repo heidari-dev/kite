@@ -187,9 +187,6 @@ pub struct Block {
     _engine: Engine,
 }
 
-// SAFETY: a handle to the filtering engine belongs to the process, and any thread may close it.
-unsafe impl Send for Block {}
-
 /// Puts the filters up: all of them or, with an error, none.
 pub fn block() -> io::Result<Block> {
     let engine = open_dynamic()
@@ -372,7 +369,7 @@ fn packages_sddl() -> String {
     format!("O:SYG:SYD:(XA;;CC;;;WD;{any})(XA;;CC;;;AC;{any})")
 }
 
-fn open_dynamic() -> io::Result<Engine> {
+pub(super) fn open_dynamic() -> io::Result<Engine> {
     // SAFETY: plain data; all zeroes is the documented default.
     let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
     session.flags = FWPM_SESSION_FLAG_DYNAMIC;
