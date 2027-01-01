@@ -567,12 +567,35 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// `text` with 0 to 9 for the digits that Persian and Arabic keyboards write.
+pub fn plain_digits(text: &str) -> String {
+    let plain = |c: char| {
+        let n = match c {
+            '\u{6f0}'..='\u{6f9}' => c as u32 - 0x6f0,
+            '\u{660}'..='\u{669}' => c as u32 - 0x660,
+            _ => return c,
+        };
+        char::from_digit(n, 10).unwrap_or(c)
+    };
+    text.chars().map(plain).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(s: &str) -> Result<Request, String> {
         Request::parse(s.as_bytes())
+    }
+
+    #[test]
+    fn digits_of_other_keyboards_are_digits() {
+        let typed = "\u{6f0}\u{6f1}\u{6f9}\u{660}\u{661}\u{669}";
+        assert_eq!(plain_digits(typed), "019019");
+        // Nothing else becomes one.
+        for other in ["019", "a b", "\u{966}\u{ff11}\u{b2}"] {
+            assert_eq!(plain_digits(other), other);
+        }
     }
 
     #[test]

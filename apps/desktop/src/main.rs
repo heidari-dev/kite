@@ -968,6 +968,7 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
     #[cfg(not(windows))]
     {
         ui.on_pair_code_valid(|code| valid_pair_code(code.as_str()));
+        ui.on_pair_code_digits(|typed| pair_code_digits(typed.as_str()).into());
         let (c, handle) = (cmds.clone(), ui.as_weak());
         ui.on_pair_submit(move |code| {
             if let Some(ui) = handle.upgrade() {
@@ -998,6 +999,14 @@ fn apply_theme(ui: &AppWindow, pick: ThemePick) {
     });
 }
 
+/// What the field for the code keeps of what was typed or pasted.
+#[cfg(any(test, not(windows)))]
+fn pair_code_digits(typed: &str) -> String {
+    let mut typed = kite_ipc::plain_digits(typed);
+    typed.retain(|c| c.is_ascii_digit());
+    typed
+}
+
 fn valid_pair_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|digit| digit.is_ascii_digit())
 }
@@ -1009,6 +1018,7 @@ fn the_pair_code_must_match_the_field_exactly() {
     for code in ["12345", "1234567", "12 3456", "123456a", "12345\u{0666}"] {
         assert!(!valid_pair_code(code));
     }
+    assert_eq!(pair_code_digits("\u{6f1}\u{662}3 a-4"), "1234");
 }
 
 /// What the system dropped comes back only if the whole window is drawn, not just what changed.
