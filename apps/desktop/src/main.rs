@@ -1021,6 +1021,46 @@ fn the_pair_code_must_match_the_field_exactly() {
     assert_eq!(pair_code_digits("\u{6f1}\u{662}3 a-4"), "1234");
 }
 
+#[cfg(test)]
+#[test]
+fn the_code_field_takes_the_digits_of_other_keyboards() {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Key, WindowEvent};
+
+    struct Screen(std::rc::Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Screen {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.on_pair_code_valid(|code| valid_pair_code(code.as_str()));
+    ui.on_pair_code_digits(|typed| pair_code_digits(typed.as_str()).into());
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let to = sent.clone();
+    ui.on_pair_submit(move |code| to.borrow_mut().push(code.to_string()));
+    ui.set_pair_step(1);
+    screen.set_size(slint::PhysicalSize::new(396, 524));
+    ui.show().unwrap();
+    let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+    screen.draw_if_needed(|r| {
+        r.render(&mut pixels, 396);
+    });
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let typed = "\u{6f1}\u{662}3a4-\u{6f0}\u{669}".chars();
+    for key in typed.chain([char::from(Key::Return)]) {
+        let text = slint::SharedString::from(key);
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    assert_eq!(*sent.borrow(), ["123409"]);
+}
+
 /// What the system dropped comes back only if the whole window is drawn, not just what changed.
 #[cfg(test)]
 #[test]
