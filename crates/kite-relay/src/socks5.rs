@@ -69,7 +69,10 @@ where
         if what != crate::TELL_NET {
             return Err(invalid("unknown wish"));
         }
-        let answer = client.write_all(&[crate::OWN, what]);
+        let answer = async {
+            client.write_all(&[crate::OWN, what]).await?;
+            client.flush().await
+        };
         timeout(cfg.connect_timeout, answer).await??;
         return net::serve(client, cfg).await;
     }
