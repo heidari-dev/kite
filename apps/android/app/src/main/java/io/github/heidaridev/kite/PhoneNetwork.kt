@@ -10,6 +10,7 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.github.heidaridev.kite.ffi.Relay
+import io.github.heidaridev.kite.ffi.VpnFacts
 import io.github.heidaridev.kite.ffi.VpnNetwork
 import java.io.IOException
 import java.net.InetAddress
@@ -105,7 +106,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         // First: a tunnel that goes out through the VPN only has to know which one that is.
         val carrier = carrier(relay)
         if (carrier != vpn) {
-            relay.setVpn(carrier?.let { Path(it.network) }, carrier?.addresses.orEmpty(), carrier?.card.orEmpty())
+            relay.setVpn(carrier?.let { Path(it.network) }, VpnFacts(carrier?.addresses.orEmpty(), carrier?.card.orEmpty(), carrier?.dns.orEmpty()))
             vpn = carrier
         }
         stale = false
@@ -156,11 +157,14 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }.containsAll(from)
         }?.first
-        return network?.let { Carrier(it, sources, connectivity.getLinkProperties(it)?.interfaceName.orEmpty()) }
+        return network?.let {
+            val link = connectivity.getLinkProperties(it)
+            Carrier(it, sources, link?.interfaceName.orEmpty(), link?.dnsServers.orEmpty().mapNotNull { server -> server.hostAddress })
+        }
     }
 
-    /** A VPN that carries the relay, the relay's addresses in it, and its interface. */
-    private data class Carrier(val network: Network, val addresses: List<String>, val card: String)
+    /** A VPN that carries the relay, the relay's addresses in it, its interface and its name servers. */
+    private data class Carrier(val network: Network, val addresses: List<String>, val card: String, val dns: List<String>)
 
     /** The network of a VPN, for the relay: once it is gone nothing on it works, and nothing takes another way. */
     private class Path(private val network: Network) : VpnNetwork {
@@ -170,12 +174,6 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
             true
         } catch (e: Exception) {
             false
-        }
-
-        override fun lookUp(name: String): List<String> = try {
-            network.getAllByName(name).mapNotNull { it.hostAddress }
-        } catch (e: Exception) {
-            emptyList()
         }
     }
 

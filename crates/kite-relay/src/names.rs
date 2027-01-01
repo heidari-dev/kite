@@ -21,8 +21,10 @@ const MAX_ADDRESSES: usize = 16;
 const HEADER: usize = 12;
 /// How long the computer may keep an answer. The system does not say how long its own is good.
 const TTL: u32 = 30;
-const A: u16 = 1;
-const AAAA: u16 = 28;
+pub(crate) const A: u16 = 1;
+pub(crate) const AAAA: u16 = 28;
+/// Longest answer taken from a VPN's name server.
+pub(crate) const MAX_ANSWER: usize = 4096;
 
 const SERVFAIL: u8 = 2;
 const REFUSED: u8 = 5;
@@ -130,13 +132,14 @@ impl Question {
         let Ok(slot) = LOOKUPS.try_acquire() else {
             return self.answer(SERVFAIL, &[]);
         };
-        let (name, steady, net) = (name.to_owned(), cfg.steady.clone(), cfg.net.clone());
+        let (name, kind) = (name.to_owned(), self.kind);
+        let (steady, net) = (cfg.steady.clone(), cfg.net.clone());
         let found = async {
             let way = steady.way(&net).await;
             // On its own, so that the slot is kept until the system is done.
             let found = tokio::spawn(async move {
                 let _slot = slot;
-                way.look_up(&name).await
+                way.look_up(&name, Some(kind)).await
             });
             found.await?
         };
@@ -180,9 +183,111 @@ impl Question {
     }
 }
 
+/// A query for `name`; `None` if that is not a name.
+pub(crate) fn query(id: u16, name: &str, kind: u16) -> Option<Vec<u8>> {
+    let mut m = id.to_be_bytes().to_vec();
+    // Recursion desired, and one question.
+    m.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in name.trim_end_matches('.').split('.') {
+        let len = u8::try_from(label.len()).ok()?;
+        if !(1..64).contains(&len) {
+            return None;
+        }
+        m.push(len);
+        m.extend_from_slice(label.as_bytes());
+    }
+    m.push(0);
+    m.extend_from_slice(&kind.to_be_bytes());
+    m.extend_from_slice(&[0, 1]);
+    (m.len() <= MAX_QUESTION).then_some(m)
+}
+
+/// The addresses in a server's answer to `question`, of the kind that was asked. `None` if it is no such answer,
+/// or says that there is no such name.
+pub(crate) fn addresses(question: &[u8], answer: &[u8]) -> Option<Vec<IpAddr>> {
+    let header = answer.get(..HEADER)?;
+    // An answer, and no error.
+    if header[2] & 0x80 == 0 || header[3] & 15 != 0 || header[4..6] != [0, 1] {
+        return None;
+    }
+    let asked = question.get(HEADER..)?;
+    let same = answer.get(HEADER..question.len())?;
+    if !same.eq_ignore_ascii_case(asked) {
+        return None;
+    }
+    let kind = asked.get(asked.len().checked_sub(4)?..)?;
+    let mut at = question.len();
+    let mut found = Vec::new();
+    for _ in 0..u16::from_be_bytes([header[6], header[7]]) {
+        // Cut off: what came before is good.
+        let Some((next, record, data)) = record(answer, at) else {
+            break;
+        };
+        at = next;
+        if record != kind {
+            continue;
+        }
+        if let Ok(ip) = <[u8; 4]>::try_from(data) {
+            found.push(ip.into());
+        } else if let Ok(ip) = <[u8; 16]>::try_from(data) {
+            found.push(ip.into());
+        }
+        if found.len() == MAX_ADDRESSES {
+            break;
+        }
+    }
+    Some(found)
+}
+
+/// The record of `m` at `at`: where the next one is, its type and class, and its data.
+fn record(m: &[u8], mut at: usize) -> Option<(usize, &[u8], &[u8])> {
+    loop {
+        match usize::from(*m.get(at)?) {
+            0 => {
+                at += 1;
+                break;
+            }
+            // A pointer ends the name. Where to does not matter: the servers follow aliases.
+            0xc0.. => {
+                at += 2;
+                break;
+            }
+            64.. => return None,
+            len => at += 1 + len,
+        }
+    }
+    let head = m.get(at..at + 10)?;
+    let start = at + 10;
+    let end = start + usize::from(u16::from_be_bytes([head[8], head[9]]));
+    Some((end, &head[..4], m.get(start..end)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_servers_answer_is_read_up_to_where_it_makes_sense() {
+        let q = super::query(7, "www.Example.com.", A).unwrap();
+        assert!(super::query(7, "a..b", A).is_none() && super::query(7, "", A).is_none());
+        let parsed = Question::parse(&q).unwrap();
+        let two = ["25.1.1.1", "25.1.1.2"].map(|ip| ip.parse().unwrap());
+        let mut full = parsed.answer(0, &two);
+        assert_eq!(addresses(&q, &full).unwrap(), two);
+        for cut in 0..full.len() {
+            let found = addresses(&q, &full[..cut]);
+            assert!(found.is_none_or(|found| two.starts_with(&found)), "{cut}");
+        }
+        // An alias in front, with a name that is spelled out.
+        let alias = [&b"\x01a\0\0\x05\0\x01\0\0\0\x09\0\x02\xc0\x0c"[..]].concat();
+        full.splice(q.len()..q.len(), alias);
+        full[7] = 3;
+        assert_eq!(addresses(&q, &full).unwrap(), two);
+        // No such name, another question, not an answer.
+        assert!(addresses(&q, &parsed.answer(3, &[])).is_none());
+        assert!(addresses(&super::query(7, "other.example", A).unwrap(), &full).is_none());
+        assert!(addresses(&q, &q).is_none());
+    }
 
     fn query(name: &str, kind: u16) -> Vec<u8> {
         let mut m = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];

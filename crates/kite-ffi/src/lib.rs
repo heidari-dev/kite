@@ -100,19 +100,30 @@ impl From<io::Error> for RelayError {
     }
 }
 
-/// The network of a VPN that carries the app's connections, see `kite_relay::steady`. Neither may throw.
+/// The network of a VPN that carries the app's connections, see `kite_relay::steady`.
 #[uniffi::export(with_foreign)]
 pub trait VpnNetwork: Send + Sync {
     /// Ties the socket `fd`, which stays the relay's, to this network for good. False if the network is gone.
+    /// Must not throw.
     fn tie(&self, fd: i32) -> bool;
-    /// The addresses of `name`, asked on this network and no other. Called off the relay's thread.
-    fn look_up(&self, name: String) -> Vec<String>;
+}
+
+/// What the phone has in a VPN.
+#[derive(uniffi::Record)]
+pub struct VpnFacts {
+    /// [`Relay::source_addresses`] with it.
+    pub addresses: Vec<String>,
+    /// The name of its network interface.
+    pub card: String,
+    /// Its name servers.
+    pub dns: Vec<String>,
 }
 
 struct AppVpn {
     network: Arc<dyn VpnNetwork>,
     addresses: Vec<IpAddr>,
     card: String,
+    servers: Vec<SocketAddr>,
 }
 
 impl kite_relay::steady::Vpn for AppVpn {
@@ -128,9 +139,8 @@ impl kite_relay::steady::Vpn for AppVpn {
         &self.card
     }
 
-    fn look_up(&self, name: String) -> Vec<IpAddr> {
-        let found = self.network.look_up(name);
-        found.iter().filter_map(|ip| ip.parse().ok()).collect()
+    fn servers(&self) -> &[SocketAddr] {
+        &self.servers
     }
 }
 
@@ -299,15 +309,22 @@ impl Relay {
     }
 
     /// The VPN that carries the relay's connections from now on, or none. To be told right when it
-    /// changes; one that comes back is a new one. `addresses` are [`Relay::source_addresses`] with it,
-    /// and `card` is the name of its network interface.
-    pub fn set_vpn(&self, vpn: Option<Arc<dyn VpnNetwork>>, addresses: Vec<String>, card: String) {
-        let addresses = addresses.iter().filter_map(|ip| ip.parse().ok()).collect();
+    /// changes; one that comes back is a new one.
+    pub fn set_vpn(&self, vpn: Option<Arc<dyn VpnNetwork>>, facts: VpnFacts) {
+        let ips = |list: &[String]| -> Vec<IpAddr> {
+            list.iter().filter_map(|ip| ip.parse().ok()).collect()
+        };
+        let mut dns = ips(&facts.dns);
+        if dns.is_empty() {
+            // Android would ask the servers of the network below.
+            dns = vec![[1, 1, 1, 1].into(), [8, 8, 8, 8].into()];
+        }
         let vpn = vpn.map(|network| {
             Arc::new(AppVpn {
                 network,
-                addresses,
-                card,
+                addresses: ips(&facts.addresses),
+                card: facts.card,
+                servers: dns.into_iter().map(|ip| SocketAddr::new(ip, 53)).collect(),
             }) as Arc<dyn kite_relay::steady::Vpn>
         });
         self.shared.net.set_vpn(vpn);

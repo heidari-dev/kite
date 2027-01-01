@@ -196,7 +196,7 @@ pub(crate) async fn resolve(target: &Target, way: &Way) -> io::Result<Vec<Socket
     match target {
         Target::Ip(addr) => Ok(vec![*addr]),
         Target::Domain(host, port) => {
-            let found = way.look_up(host).await;
+            let found = way.look_up(host, None).await;
             let found = found.map_err(|e| io::Error::new(ErrorKind::NotFound, e))?;
             let with_port = |ip| SocketAddr::new(ip, *port);
             Ok(found.into_iter().map(with_port).collect())

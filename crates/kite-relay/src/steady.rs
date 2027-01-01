@@ -5,6 +5,7 @@
 //! instead of taking another way. Noticing it could never be fast enough. Until a VPN is back new
 //! connections and lookups wait, the open TCP connections end, and UDP goes on with new sockets.
 
+use crate::names;
 use crate::net::Net;
 use crate::noise::KEY_LEN;
 use socket2::{Domain, Socket, Type};
@@ -19,6 +20,9 @@ use tokio::time::timeout;
 
 /// How long a new connection waits for the VPN. Programs give up about then.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+/// Name servers of a VPN that are asked, and how long each has for its answer.
+const MAX_SERVERS: usize = 3;
+const SERVER_PATIENCE: Duration = Duration::from_millis(1500);
 /// How long the news that the VPN is gone may come after the first error that it causes.
 const NEWS: Duration = Duration::from_secs(1);
 
@@ -30,8 +34,8 @@ pub trait Vpn: Send + Sync {
     fn source(&self, v6: bool) -> Option<IpAddr>;
     /// The name of the VPN's network card.
     fn card(&self) -> &str;
-    /// Looks a name up on this network and no other, waiting for the answer. Empty if there is none.
-    fn look_up(&self, name: String) -> Vec<IpAddr>;
+    /// The VPN's name servers.
+    fn servers(&self) -> &[SocketAddr];
 }
 
 /// What a computer wants of its tunnel, said after [`crate::OWN`].
@@ -267,19 +271,63 @@ impl Way {
         TcpSocket::from_std_stream(socket.into()).connect(to).await
     }
 
-    pub(crate) async fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
-        match self {
-            Self::Any => Ok(tokio::net::lookup_host((name, 0))
-                .await?
-                .map(|a| a.ip())
-                .collect()),
-            Self::Vpn(vpn) => {
-                let (vpn, name) = (vpn.clone(), name.to_owned());
-                let found = tokio::task::spawn_blocking(move || vpn.look_up(name)).await?;
-                if found.is_empty() {
-                    return Err(io::ErrorKind::NotFound.into());
+    /// The addresses of `name`, of one kind only if the caller needs no other.
+    pub(crate) async fn look_up(&self, name: &str, only: Option<u16>) -> io::Result<Vec<IpAddr>> {
+        let Self::Vpn(vpn) = self else {
+            let found = tokio::net::lookup_host((name, 0)).await?;
+            return Ok(found.map(|a| a.ip()).collect());
+        };
+        if let Ok(ip) = name.parse() {
+            return Ok(vec![ip]);
+        }
+        // Not by Android's resolver: while a VPN comes or goes it asks the network below.
+        let mut found = Vec::new();
+        for kind in [names::A, names::AAAA] {
+            let wanted = kind == names::A || vpn.source(true).is_some();
+            if only.is_none_or(|only| only == kind) && wanted {
+                found.extend(self.ask(vpn.servers(), name, kind).await?);
+            }
+        }
+        Ok(found)
+    }
+
+    async fn ask(&self, servers: &[SocketAddr], name: &str, kind: u16) -> io::Result<Vec<IpAddr>> {
+        let id = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), name) as u16;
+        let question = names::query(id, name, kind).ok_or(io::ErrorKind::InvalidInput)?;
+        let mut last = io::ErrorKind::TimedOut.into();
+        // Twice round, as datagrams get lost.
+        for server in servers
+            .iter()
+            .take(MAX_SERVERS)
+            .cycle()
+            .take(2 * MAX_SERVERS)
+        {
+            match timeout(SERVER_PATIENCE, self.ask_one(*server, &question)).await {
+                Ok(Ok(answer)) => {
+                    let found = names::addresses(&question, &answer);
+                    return found.ok_or(io::ErrorKind::NotFound.into());
                 }
-                Ok(found)
+                Ok(Err(e)) => last = e,
+                Err(_) => {}
+            }
+        }
+        Err(last)
+    }
+
+    async fn ask_one(&self, server: SocketAddr, question: &[u8]) -> io::Result<Vec<u8>> {
+        let socket = Socket::new(Domain::for_address(server), Type::DGRAM, None)?;
+        socket.set_nonblocking(true)?;
+        self.tie(&socket, server)?;
+        let socket = tokio::net::UdpSocket::from_std(socket.into())?;
+        socket.connect(server).await?;
+        socket.send(question).await?;
+        let mut answer = vec![0; names::MAX_ANSWER];
+        loop {
+            let n = socket.recv(&mut answer).await?;
+            // What is not the answer to this is a late one, or a forged one.
+            if answer[..n].starts_with(&question[..2]) {
+                answer.truncate(n);
+                return Ok(answer);
             }
         }
     }
@@ -300,6 +348,7 @@ mod tests {
     struct Test {
         gone: AtomicBool,
         tied: AtomicUsize,
+        servers: Vec<SocketAddr>,
     }
 
     impl Vpn for Test {
@@ -316,9 +365,8 @@ mod tests {
             "lo"
         }
 
-        fn look_up(&self, name: String) -> Vec<IpAddr> {
-            let known = !self.gone.load(Ordering::Relaxed) && name == "only.in.vpn";
-            Vec::from_iter(known.then_some([127, 0, 0, 1].into()))
+        fn servers(&self) -> &[SocketAddr] {
+            &self.servers
         }
     }
 
@@ -451,14 +499,33 @@ mod tests {
 
     #[tokio::test]
     async fn names_are_asked_in_the_vpn_only() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let cfg = config();
         say(&cfg, Wish::On).await;
-        up(&cfg);
+        let vpn = Arc::new(Test {
+            // The first one says nothing.
+            servers: vec!["127.0.0.1:9".parse().unwrap(), server.local_addr().unwrap()],
+            ..Test::default()
+        });
+        cfg.net.set_vpn(Some(vpn.clone()));
         let way = cfg.steady.way(&cfg.net).await;
-        let found = way.look_up("only.in.vpn").await.unwrap();
-        assert_eq!(found, [IpAddr::from([127, 0, 0, 1])]);
-        // The system itself knows this one.
-        assert!(way.look_up("localhost").await.is_err());
+        let answer = async {
+            let mut buf = [0; 512];
+            let (n, from) = server.recv_from(&mut buf).await.unwrap();
+            let question = names::Question::parse(&buf[..n]).unwrap();
+            // A forged one first, with another number.
+            let mut answer = question.answer(0, &[[25, 1, 1, 2].into()]);
+            answer[0] ^= 1;
+            server.send_to(&answer, from).await.unwrap();
+            answer = question.answer(0, &[[25, 1, 1, 1].into()]);
+            server.send_to(&answer, from).await.unwrap();
+        };
+        // The system itself knows this name.
+        let (found, ()) = tokio::join!(way.look_up("localhost", None), answer);
+        assert_eq!(found.unwrap(), [IpAddr::from([25, 1, 1, 1])]);
+        assert!(vpn.tied.load(Ordering::Relaxed) >= 1);
+        vpn.gone.store(true, Ordering::Relaxed);
+        assert!(way.look_up("localhost", None).await.is_err());
     }
 
     #[tokio::test]

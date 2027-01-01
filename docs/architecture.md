@@ -142,7 +142,9 @@ every 10 s. A phone without any network says so after 10 s.
 
 Off by default (`kite steady on`). Noticing that the phone's VPN is gone always comes a moment late, so nothing
 depends on it. With the option on, the relay ties every socket of the computer's tunnel to the VPN's own network
-(`Network.bindSocket`) before it connects, and looks names up on that network only (`Network.getAllByName`). When the
+(`Network.bindSocket`) before it connects, and to its interface where the kernel lets apps do that (from 5.7 on).
+It asks the VPN's name servers itself over such sockets: Android's resolver goes to the network below for a moment while
+a VPN comes or goes. When the
 VPN goes away the network does too, and what is tied to it fails; Android gives it no other way. A VPN that comes back is a new
 network, so sockets have to be made anew (`kite-relay::steady`):
 
