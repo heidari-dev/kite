@@ -213,13 +213,15 @@ pub fn source_addresses() -> Vec<IpAddr> {
         SocketAddr::from(([23, 45, 67, 89], 9)),
         SocketAddr::from(([0x2600, 0, 0, 0, 0, 0, 0, 1], 9)),
     ];
-    let from = |to| {
-        let domain = socket2::Domain::for_address(to);
-        let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None).ok()?;
-        socket.connect(&to.into()).ok()?;
-        Some(socket.local_addr().ok()?.as_socket()?.ip())
-    };
-    to.into_iter().filter_map(from).collect()
+    to.into_iter().filter_map(source_to).collect()
+}
+
+/// The address that a new connection to `to` would leave from. Nothing is sent.
+pub(crate) fn source_to(to: SocketAddr) -> Option<IpAddr> {
+    let domain = socket2::Domain::for_address(to);
+    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, None).ok()?;
+    socket.connect(&to.into()).ok()?;
+    Some(socket.local_addr().ok()?.as_socket()?.ip())
 }
 
 /// Sends one byte with what is known, and another whenever that changes. The stream ends by itself after
