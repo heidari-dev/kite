@@ -6,7 +6,7 @@
 
 use crate::socks5::{put_address, read_address, resolve, Target};
 use crate::steady::Way;
-use crate::Config;
+use crate::{net, Config};
 use socket2::{Domain, Socket, Type};
 use std::collections::hash_map::{Entry, HashMap};
 use std::future::poll_fn;
@@ -34,6 +34,37 @@ const MAX_SESSIONS: usize = 16;
 /// A UDP socket with no traffic for this long is closed.
 const UDP_IDLE: Duration = Duration::from_secs(60);
 
+/// An answer that comes this soon after the phone's VPN changed may have been on its way before.
+const ON_ITS_WAY: Duration = Duration::from_secs(1);
+/// How long a socket with an address from before that change may go without an answer.
+const NO_ANSWER: Duration = Duration::from_secs(2);
+
+/// A socket keeps its address. When the phone's VPN comes, what such a socket sends goes into it with the
+/// address of the network below, which most VPNs answer with silence, for as long as the flow goes on.
+struct Doubt {
+    since: Instant,
+    /// The first datagram that an answer is waited for.
+    asked: Option<Instant>,
+}
+
+impl Doubt {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            asked: None,
+        }
+    }
+
+    fn is_early(&self) -> bool {
+        self.since.elapsed() < ON_ITS_WAY
+    }
+
+    /// A datagram is to go out. True if the socket had its chance.
+    fn asks(&mut self) -> bool {
+        !self.is_early() && self.asked.get_or_insert_with(Instant::now).elapsed() >= NO_ANSWER
+    }
+}
+
 struct Session {
     sock: UdpSocket,
     peer: SocketAddr,
@@ -42,6 +73,17 @@ struct Session {
     head: Vec<u8>,
     last: Instant,
     way: Way,
+    doubt: Option<Doubt>,
+}
+
+impl Session {
+    /// Whether a new socket would have another address.
+    fn is_dated(&self) -> bool {
+        let Ok(mine) = self.sock.local_addr() else {
+            return false;
+        };
+        net::source_to(self.peer).is_some_and(|now| now != mine.ip())
+    }
 }
 
 /// Serves udpgw frames on `stream` until it closes, sends a malformed frame, stops reading or
@@ -80,6 +122,7 @@ where
                 let frame = match (got, sessions.get_mut(&id)) {
                     (Ok(n), Some(s)) => {
                         s.last = Instant::now();
+                        s.doubt = s.doubt.take().filter(Doubt::is_early);
                         cfg.net.heard(s.peer);
                         let body = s.head.len() + n;
                         out[..2].copy_from_slice(&(body as u16).to_be_bytes());
@@ -105,7 +148,12 @@ where
             // The phone's VPN went away, and its sockets with it. The flows stay: their next datagram gets a new
             // socket once a VPN is back, and is lost until then, as on any network.
             _ = steady.changed() => sessions.retain(|_, s| !cfg.steady.is_closed(&s.way, &cfg.net)),
-            _ = vpn.changed() => sessions.retain(|_, s| !cfg.steady.is_closed(&s.way, &cfg.net)),
+            _ = vpn.changed() => {
+                sessions.retain(|_, s| !cfg.steady.is_closed(&s.way, &cfg.net));
+                for s in sessions.values_mut() {
+                    s.doubt = s.is_dated().then(Doubt::new);
+                }
+            }
             _ = sweep.tick() => sessions.retain(|_, s| s.last.elapsed() < UDP_IDLE),
             _ = tokio::time::sleep_until(active + cfg.idle_timeout) => {
                 return Err(io::Error::new(ErrorKind::TimedOut, "idle timeout"));
@@ -176,11 +224,10 @@ async fn send(
     let Some(way) = cfg.steady.now(&cfg.net) else {
         return Ok(());
     };
-    // Not on a socket from before the VPN that now counts.
-    if sessions
-        .get(&id)
-        .is_some_and(|s| cfg.steady.is_closed(&s.way, &cfg.net))
-    {
+    // Not on a socket from before the VPN that now counts, nor on one that a VPN gives no answers to.
+    if sessions.get_mut(&id).is_some_and(|s| {
+        cfg.steady.is_closed(&s.way, &cfg.net) || s.doubt.as_mut().is_some_and(Doubt::asks)
+    }) {
         sessions.remove(&id);
     }
     let full = sessions.len() >= MAX_SESSIONS;
@@ -247,6 +294,7 @@ async fn open(id: u16, target: Target, cfg: &Config, way: Way) -> io::Result<Ses
         head,
         last: Instant::now(),
         way,
+        doubt: None,
     })
 }
 
@@ -271,6 +319,40 @@ fn poll_recv_any(
 mod tests {
     use super::*;
     use tokio::io::{duplex, DuplexStream};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dated_socket_gets_time_to_show_that_it_works() {
+        let wait = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        let mut doubt = Doubt::new();
+        // What is sent and comes now says nothing.
+        assert!(!doubt.asks() && doubt.is_early());
+        // However late the next datagram is, its answer is waited for.
+        wait(30_000).await;
+        assert!(!doubt.asks() && !doubt.is_early());
+        wait(1_900).await;
+        assert!(!doubt.asks());
+        wait(200).await;
+        assert!(doubt.asks());
+    }
+
+    /// The phone's VPN comes, and the addresses stay as they are: nothing happens to the flows.
+    #[tokio::test]
+    async fn a_socket_with_the_right_address_stays() {
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let cfg = loopback_cfg();
+        let mut client = start(cfg.clone());
+        let frame = data_frame(7, echo.local_addr().unwrap(), b"x");
+        let mut buf = [0; 9];
+        client.write_all(&frame).await.unwrap();
+        let (_, first) = echo.recv_from(&mut buf).await.unwrap();
+        cfg.net.set_vpn(crate::steady::tests::vpn());
+        // Without an answer for longer than a socket in doubt would last.
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            client.write_all(&frame).await.unwrap();
+            assert_eq!(echo.recv_from(&mut buf).await.unwrap().1, first);
+        }
+    }
 
     fn loopback_cfg() -> Config {
         Config {
