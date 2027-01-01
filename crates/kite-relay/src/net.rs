@@ -84,6 +84,14 @@ impl std::fmt::Debug for Net {
 }
 
 impl Net {
+    #[cfg(test)]
+    pub(crate) fn of_an_old_phone() -> Self {
+        Self {
+            can_hold: false,
+            ..Self::default()
+        }
+    }
+
     /// Tells every computer, also those that come later: [`VPN`] and [`NO_INTERNET`].
     pub fn tell(&self, facts: u8) {
         self.told

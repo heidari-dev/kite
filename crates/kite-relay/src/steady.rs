@@ -583,10 +583,7 @@ mod tests {
     async fn a_phone_that_cannot_hold_says_so_and_goes_on_as_always() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = Config {
-            net: Arc::new(net::Net {
-                can_hold: false,
-                ..net::Net::default()
-            }),
+            net: Arc::new(net::Net::of_an_old_phone()),
             ..config()
         };
         cfg.net.tell(net::VPN);
