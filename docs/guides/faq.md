@@ -169,11 +169,11 @@ computer** in Settings (**Pair a computer** on iPhone).
 
 ## Is there a kill switch?
 
-Yes, for a lost phone. It does not guard against the phone's VPN going away while the phone is still there; **Steady
-connection** does ([above](#does-my-phones-vpn-apply)). Both can be on together.
-
 Yes, on Linux, Windows and macOS: **Kill switch** in the window's Settings, off until you turn it
 on. Without it, when the link to the phone drops, the computer goes back to its own connection.
+
+It does not guard against the phone's VPN going away while the phone is still there. **Steady connection**
+([here](#why-does-my-vpn-address-show-up)) does, and both can be on together.
 
 ## Why must Kite stay open on an iPhone?
 
