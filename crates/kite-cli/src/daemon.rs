@@ -1837,7 +1837,7 @@ mod tests {
             Mode::Tun,
             false,
             None,
-            true,
+            Asked::ByPhone,
             false,
         );
         assert!(!refused.ok);
@@ -1873,7 +1873,14 @@ mod tests {
             addr: "127.0.0.1:9".into(),
         };
         // Not even one that was on its way when the user quit.
-        let late = daemon.start_connection(nowhere.clone(), Mode::Proxy, false, None, false, false);
+        let late = daemon.start_connection(
+            nowhere.clone(),
+            Mode::Proxy,
+            false,
+            None,
+            Asked::Here,
+            false,
+        );
         assert_eq!(late.error.as_deref(), Some("the app was quit"));
         // Pairing is asked for by a person too.
         let pair = Request::PairStart { transport: nowhere };
@@ -1894,7 +1901,7 @@ mod tests {
             Mode::Tun,
             false,
             None,
-            true,
+            Asked::ByPhone,
             false,
         );
         assert!(!refused.ok);
