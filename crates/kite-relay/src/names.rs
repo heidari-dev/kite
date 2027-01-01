@@ -130,19 +130,22 @@ impl Question {
         let Ok(slot) = LOOKUPS.try_acquire() else {
             return self.answer(SERVFAIL, &[]);
         };
-        let name = name.to_owned();
-        let found = tokio::spawn(async move {
-            let _slot = slot;
-            let found = tokio::net::lookup_host((name, 0)).await?;
-            io::Result::Ok(found.collect::<Vec<_>>())
-        });
-        let Ok(Ok(Ok(found))) = tokio::time::timeout(cfg.connect_timeout, found).await else {
+        let (name, steady, net) = (name.to_owned(), cfg.steady.clone(), cfg.net.clone());
+        let found = async {
+            let way = steady.way(&net).await;
+            // On its own, so that the slot is kept until the system is done.
+            let found = tokio::spawn(async move {
+                let _slot = slot;
+                way.look_up(&name).await
+            });
+            found.await?
+        };
+        let Ok(Ok(found)) = tokio::time::timeout(cfg.connect_timeout, found).await else {
             // The system does not say whether the name is unknown or nobody answered.
             return self.answer(SERVFAIL, &[]);
         };
         let addresses: Vec<IpAddr> = found
             .into_iter()
-            .map(|a| a.ip())
             .filter(|ip| ip.is_ipv4() == (self.kind == A) && cfg.allows(*ip))
             .take(MAX_ADDRESSES)
             .collect();

@@ -5,6 +5,7 @@
 //! CONN_ID gets its own UDP socket on the phone, connected to the resolved target.
 
 use crate::socks5::{put_address, read_address, resolve, Target};
+use crate::steady::Way;
 use crate::Config;
 use socket2::{Domain, Socket, Type};
 use std::collections::hash_map::{Entry, HashMap};
@@ -40,6 +41,7 @@ struct Session {
     /// FLAGS, CONN_ID and the peer address: everything in a reply frame after LEN.
     head: Vec<u8>,
     last: Instant,
+    way: Way,
 }
 
 /// Serves udpgw frames on `stream` until it closes, sends a malformed frame, stops reading or
@@ -54,6 +56,7 @@ where
     let mut out = vec![0u8; MAX_FRAME];
     let mut sweep = tokio::time::interval(UDP_IDLE);
     let mut active = Instant::now();
+    let (mut steady, mut vpn) = (cfg.steady.watch(), cfg.net.vpn.subscribe());
     loop {
         tokio::select! {
             n = read_more(&mut stream, &mut inbuf) => {
@@ -83,6 +86,13 @@ where
                         out[2..2 + s.head.len()].copy_from_slice(&s.head);
                         &out[..2 + body]
                     }
+                    // The VPN takes its sockets along; the flow goes on with the next one.
+                    (Err(e), Some(s))
+                        if matches!(s.way, Way::Vpn(_)) && e.kind() != ErrorKind::ConnectionRefused =>
+                    {
+                        sessions.remove(&id);
+                        continue;
+                    }
                     _ => {
                         sessions.remove(&id);
                         out[..5].copy_from_slice(&control(ERR, id));
@@ -92,6 +102,10 @@ where
                 timeout(cfg.idle_timeout, stream.write_all(frame)).await??;
                 active = Instant::now();
             }
+            // The phone's VPN went away, and its sockets with it. The flows stay: their next datagram gets a new
+            // socket once a VPN is back, and is lost until then, as on any network.
+            _ = steady.changed() => sessions.retain(|_, s| !cfg.steady.is_closed(&s.way, &cfg.net)),
+            _ = vpn.changed() => sessions.retain(|_, s| !cfg.steady.is_closed(&s.way, &cfg.net)),
             _ = sweep.tick() => sessions.retain(|_, s| s.last.elapsed() < UDP_IDLE),
             _ = tokio::time::sleep_until(active + cfg.idle_timeout) => {
                 return Err(io::Error::new(ErrorKind::TimedOut, "idle timeout"));
@@ -159,20 +173,32 @@ async fn send(
     cfg: &Config,
 ) -> io::Result<()> {
     let (target, payload) = parse_data(rest).await?;
+    let Some(way) = cfg.steady.now(&cfg.net) else {
+        return Ok(());
+    };
     let full = sessions.len() >= MAX_SESSIONS;
     let session = match sessions.entry(id) {
         Entry::Occupied(e) if e.get().target == target => e.into_mut(),
         Entry::Occupied(mut e) => {
-            e.insert(open(id, target, cfg).await?);
+            e.insert(open(id, target, cfg, way).await?);
             e.into_mut()
         }
         Entry::Vacant(_) if full => return Err(io::Error::other("too many UDP sessions")),
-        Entry::Vacant(e) => e.insert(open(id, target, cfg).await?),
+        Entry::Vacant(e) => {
+            let opened = open(id, target, cfg, way.clone()).await;
+            if opened.is_err() && cfg.steady.just_closed(&way, &cfg.net).await {
+                return Ok(());
+            }
+            e.insert(opened?)
+        }
     };
     session.last = Instant::now();
     cfg.net.asked(session.peer);
-    session.sock.send(payload).await?;
-    Ok(())
+    let sent = session.sock.send(payload).await;
+    if sent.is_err() && cfg.steady.just_closed(&session.way, &cfg.net).await {
+        return Ok(());
+    }
+    sent.map(drop)
 }
 
 /// Splits what follows CONN_ID in a DATA frame into the target and the payload.
@@ -182,8 +208,8 @@ pub(crate) async fn parse_data(mut rest: &[u8]) -> io::Result<(Target, &[u8])> {
     Ok((target, rest))
 }
 
-async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
-    let peer = timeout(cfg.connect_timeout, resolve(&target))
+async fn open(id: u16, target: Target, cfg: &Config, way: Way) -> io::Result<Session> {
+    let peer = timeout(cfg.connect_timeout, resolve(&target, &way))
         .await??
         .into_iter()
         .find(|a| cfg.allows(a.ip()))
@@ -192,6 +218,7 @@ async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
     // iOS and macOS cap datagrams at the send buffer size, 9216 bytes by default.
     sock.set_send_buffer_size(u16::MAX as usize)?;
     sock.set_nonblocking(true)?;
+    way.tie(&sock)?;
     let any: IpAddr = match peer {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
@@ -209,6 +236,7 @@ async fn open(id: u16, target: Target, cfg: &Config) -> io::Result<Session> {
         target,
         head,
         last: Instant::now(),
+        way,
     })
 }
 

@@ -22,6 +22,7 @@ pub mod net;
 pub mod noise;
 pub mod pair;
 pub mod socks5;
+pub mod steady;
 pub mod udpgw;
 pub mod wifi;
 
@@ -188,6 +189,8 @@ pub struct Config {
     pub max_streams: usize,
     /// What the computers are told of the phone's Internet; shared by every tunnel.
     pub net: Arc<net::Net>,
+    /// "Steady connection" of this tunnel.
+    pub steady: Arc<steady::Steady>,
 }
 
 impl Default for Config {
@@ -199,6 +202,7 @@ impl Default for Config {
             refuse_external: false,
             max_streams: MAX_STREAMS,
             net: Arc::default(),
+            steady: Arc::default(),
         }
     }
 }

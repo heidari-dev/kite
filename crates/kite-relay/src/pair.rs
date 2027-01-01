@@ -748,6 +748,12 @@ where
     let Some(key) = session.peer_key() else {
         return Err(denied("session without a peer key"));
     };
+    let cfg = crate::Config {
+        steady: std::sync::Arc::new(crate::steady::Steady::new(Some(key))),
+        ..cfg
+    };
+    let (steady, net) = (cfg.steady.clone(), cfg.net.clone());
+    let _end = steady.until_dropped(&net);
     let mut left = pairing.left.subscribe();
     let leave = async {
         tokio::select! {

@@ -1,0 +1,489 @@
+//! "Steady connection": once a VPN of the phone carried a computer's tunnel, nothing of that tunnel goes out
+//! without one until the user says so.
+//!
+//! Every socket and every lookup is tied to the VPN's own network, so when the VPN goes away they fail
+//! instead of taking another way. Noticing it could never be fast enough. Until a VPN is back new
+//! connections and lookups wait, the open TCP connections end, and UDP goes on with new sockets.
+
+use crate::net::Net;
+use crate::noise::KEY_LEN;
+use socket2::{Domain, Socket, Type};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::sync::watch;
+use tokio::time::timeout;
+
+/// How long a new connection waits for the VPN. Programs give up about then.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+/// How long the news that the VPN is gone may come after the first error that it causes.
+const NEWS: Duration = Duration::from_secs(1);
+
+/// The network of a VPN on the phone that carries this app.
+pub trait Vpn: Send + Sync {
+    /// Ties a socket that is not connected yet to this network for good. False if the network is gone.
+    fn tie(&self, fd: i32) -> bool;
+    /// Looks a name up on this network and no other, waiting for the answer. Empty if there is none.
+    fn look_up(&self, name: String) -> Vec<IpAddr>;
+}
+
+/// What a computer wants of its tunnel; each has an address of its own, so there is nothing to parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// The option is on, and the user has just connected.
+    On,
+    /// The same connection after a lost link. The phone may know that a VPN carried it.
+    Again,
+    /// The same, and the computer knows that a VPN carried it.
+    AgainInVpn,
+    /// The option is off, or the user goes on without the VPN.
+    Off,
+}
+
+impl Wish {
+    const ALL: [Self; 4] = [Self::On, Self::Again, Self::AgainInVpn, Self::Off];
+
+    /// The CONNECT target that says it. Answered like [`crate::LIMIT_ADDR`], with the address itself.
+    pub fn address(self) -> SocketAddr {
+        SocketAddr::new(crate::LIMIT_ADDR.ip(), 7303 + self as u16)
+    }
+
+    pub(crate) fn of(address: SocketAddr) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.address() == address)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Off,
+    /// On, and no VPN carried the tunnel yet: everything goes out as it always does.
+    Watching,
+    /// A VPN carried it.
+    Holding,
+}
+
+/// The option on one tunnel.
+pub struct Steady {
+    mode: watch::Sender<Mode>,
+    /// The computer, where it is known.
+    computer: Option<[u8; KEY_LEN]>,
+}
+
+impl Default for Steady {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl std::fmt::Debug for Steady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Steady(..)")
+    }
+}
+
+/// How a connection goes out.
+#[derive(Clone)]
+pub(crate) enum Way {
+    /// As the phone decides.
+    Any,
+    Vpn(Arc<dyn Vpn>),
+}
+
+impl Steady {
+    pub(crate) fn new(computer: Option<[u8; KEY_LEN]>) -> Self {
+        Self {
+            mode: watch::channel(Mode::Off).0,
+            computer,
+        }
+    }
+
+    pub(crate) fn wish(&self, wish: Wish, net: &Net) {
+        let mut held = net.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = self.computer.is_some_and(|c| held.contains(&c));
+        let mode = match wish {
+            Wish::Off => Mode::Off,
+            Wish::AgainInVpn => Mode::Holding,
+            Wish::Again if known => Mode::Holding,
+            Wish::On | Wish::Again => Mode::Watching,
+        };
+        if let Some(computer) = self.computer {
+            if mode == Mode::Holding {
+                held.insert(computer);
+            } else {
+                held.remove(&computer);
+            }
+        }
+        drop(held);
+        self.set(mode, net);
+        self.look(net);
+    }
+
+    /// Holds from now on if a VPN is there.
+    pub(crate) fn look(&self, net: &Net) {
+        if net.vpn.borrow().now.is_some() {
+            self.hold(net);
+        }
+    }
+
+    fn set(&self, mode: Mode, net: &Net) {
+        let was = self.mode.send_replace(mode);
+        if mode == Mode::Holding {
+            net.holding.fetch_add(1, Ordering::Relaxed);
+        }
+        if was == Mode::Holding {
+            net.holding.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn hold(&self, net: &Net) {
+        let began = *self.mode.borrow() == Mode::Watching;
+        if began {
+            self.set(Mode::Holding, net);
+        }
+        if let Some(computer) = self.computer.filter(|_| began) {
+            let mut held = net.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.insert(computer);
+        }
+    }
+
+    /// Ends with the tunnel, whatever way that ends.
+    pub(crate) fn until_dropped<'a>(&'a self, net: &'a Net) -> impl Drop + 'a {
+        struct End<'a>(&'a Steady, &'a Net);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.set(Mode::Off, self.1);
+            }
+        }
+        End(self, net)
+    }
+
+    pub(crate) fn holds(&self) -> bool {
+        *self.mode.borrow() == Mode::Holding
+    }
+
+    pub(crate) fn watch(&self) -> watch::Receiver<Mode> {
+        self.mode.subscribe()
+    }
+
+    /// The way out now; `None` while the VPN is waited for.
+    pub(crate) fn now(&self, net: &Net) -> Option<Way> {
+        let vpn = net.vpn.borrow().now.clone();
+        if vpn.is_some() {
+            self.hold(net);
+        }
+        if !self.holds() {
+            return Some(Way::Any);
+        }
+        vpn.map(Way::Vpn)
+    }
+
+    /// The way out, once there is one.
+    pub(crate) async fn way(&self, net: &Net) -> Way {
+        let (mut vpn, mut mode) = (net.vpn.subscribe(), self.mode.subscribe());
+        loop {
+            vpn.mark_unchanged();
+            mode.mark_unchanged();
+            if let Some(way) = self.now(net) {
+                return way;
+            }
+            tokio::select! {
+                _ = vpn.changed() => {}
+                _ = mode.changed() => {}
+            }
+        }
+    }
+
+    /// Whether nothing may go out on `way` any more.
+    pub(crate) fn is_closed(&self, way: &Way, net: &Net) -> bool {
+        match way {
+            Way::Any => self.holds(),
+            Way::Vpn(mine) => !net.vpn.borrow().is(mine),
+        }
+    }
+
+    /// Completes once that is so.
+    pub(crate) async fn closed(&self, way: &Way, net: &Net) {
+        // Neither sender goes away before this does.
+        let _ = match way {
+            Way::Any => {
+                let mut mode = self.mode.subscribe();
+                mode.wait_for(|m| *m == Mode::Holding).await.map(drop)
+            }
+            Way::Vpn(mine) => {
+                let mut vpn = net.vpn.subscribe();
+                vpn.wait_for(|vpn| !vpn.is(mine)).await.map(drop)
+            }
+        };
+    }
+
+    /// Whether `way` closed, or does so right now: an error can arrive before the news that explains it.
+    pub(crate) async fn just_closed(&self, way: &Way, net: &Net) -> bool {
+        matches!(way, Way::Vpn(_)) && timeout(NEWS, self.closed(way, net)).await.is_ok()
+    }
+}
+
+impl Way {
+    /// Ties `socket` to this way. Nothing may have been sent on it.
+    pub(crate) fn tie(&self, socket: &Socket) -> io::Result<()> {
+        let Self::Vpn(vpn) = self else {
+            return Ok(());
+        };
+        #[cfg(unix)]
+        let fd = std::os::fd::AsRawFd::as_raw_fd(socket);
+        // Only tests run the relay elsewhere.
+        #[cfg(not(unix))]
+        let fd = {
+            let _ = socket;
+            -1
+        };
+        if vpn.tie(fd) {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::NetworkDown.into())
+        }
+    }
+
+    pub(crate) async fn connect(&self, to: SocketAddr) -> io::Result<TcpStream> {
+        if matches!(self, Self::Any) {
+            return TcpStream::connect(to).await;
+        }
+        let socket = Socket::new(Domain::for_address(to), Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        self.tie(&socket)?;
+        TcpSocket::from_std_stream(socket.into()).connect(to).await
+    }
+
+    pub(crate) async fn look_up(&self, name: &str) -> io::Result<Vec<IpAddr>> {
+        match self {
+            Self::Any => Ok(tokio::net::lookup_host((name, 0))
+                .await?
+                .map(|a| a.ip())
+                .collect()),
+            Self::Vpn(vpn) => {
+                let (vpn, name) = (vpn.clone(), name.to_owned());
+                let found = tokio::task::spawn_blocking(move || vpn.look_up(name)).await?;
+                if found.is_empty() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                Ok(found)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{net, socks5, udpgw, Config};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::net::{TcpListener, UdpSocket};
+
+    const COMPUTER: [u8; KEY_LEN] = [7; KEY_LEN];
+
+    /// A VPN whose network is there or not, whatever the app has heard of it.
+    #[derive(Default)]
+    struct Test {
+        gone: AtomicBool,
+        tied: AtomicUsize,
+    }
+
+    impl Vpn for Test {
+        fn tie(&self, _: i32) -> bool {
+            self.tied.fetch_add(1, Ordering::Relaxed);
+            !self.gone.load(Ordering::Relaxed)
+        }
+
+        fn look_up(&self, name: String) -> Vec<IpAddr> {
+            let known = !self.gone.load(Ordering::Relaxed) && name == "only.in.vpn";
+            Vec::from_iter(known.then_some([127, 0, 0, 1].into()))
+        }
+    }
+
+    fn config() -> Config {
+        Config {
+            allow_loopback: true,
+            steady: Arc::new(Steady::new(Some(COMPUTER))),
+            ..Config::default()
+        }
+    }
+
+    fn up(cfg: &Config) -> Arc<Test> {
+        let vpn = Arc::new(Test::default());
+        cfg.net.set_vpn(Some(vpn.clone()));
+        vpn
+    }
+
+    /// A session that asks for `to`, up to the answer.
+    async fn ask(cfg: &Config, to: SocketAddr) -> DuplexStream {
+        let (mut client, server) = duplex(64 * 1024);
+        let cfg = cfg.clone();
+        tokio::spawn(async move { socks5::serve(server, &cfg).await });
+        let mut request = vec![5, 1, 0, 5, 1, 0];
+        socks5::put_address(&mut request, to);
+        client.write_all(&request).await.unwrap();
+        client
+    }
+
+    /// The code of the answer.
+    async fn answer(client: &mut DuplexStream) -> u8 {
+        let mut reply = [0; 12];
+        client.read_exact(&mut reply).await.unwrap();
+        reply[3]
+    }
+
+    async fn is_quiet(client: &mut DuplexStream) -> bool {
+        let read = client.read_u8();
+        timeout(Duration::from_millis(300), read).await.is_err()
+    }
+
+    async fn say(cfg: &Config, wish: Wish) {
+        let mut client = ask(cfg, wish.address()).await;
+        assert_eq!(answer(&mut client).await, 0);
+    }
+
+    #[tokio::test]
+    async fn tcp_waits_for_the_vpn_and_ends_with_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = listener.local_addr().unwrap();
+        let cfg = config();
+        say(&cfg, Wish::On).await;
+        // No VPN yet: as always, until one comes.
+        let mut early = ask(&cfg, to).await;
+        assert_eq!(answer(&mut early).await, 0);
+        let vpn = up(&cfg);
+        assert_eq!(early.read(&mut [0]).await.unwrap(), 0, "goes on outside it");
+        let mut open = ask(&cfg, to).await;
+        assert_eq!(answer(&mut open).await, 0);
+        assert_eq!(vpn.tied.load(Ordering::Relaxed), 1);
+        for _ in 0..2 {
+            drop(listener.accept().await.unwrap());
+        }
+
+        // The network goes before the app hears of it: nothing gets out meanwhile.
+        vpn.gone.store(true, Ordering::Relaxed);
+        let mut waiting = ask(&cfg, to).await;
+        assert!(is_quiet(&mut waiting).await);
+        cfg.net.set_vpn(None);
+        assert_eq!(open.read(&mut [0]).await.unwrap(), 0, "the open one ends");
+        let mut later = ask(&cfg, to).await;
+        assert!(is_quiet(&mut waiting).await && is_quiet(&mut later).await);
+        let accepted = timeout(Duration::from_millis(50), listener.accept()).await;
+        assert!(accepted.is_err(), "a connection outside the VPN");
+
+        let vpn = up(&cfg);
+        assert_eq!(answer(&mut waiting).await, 0);
+        assert_eq!(answer(&mut later).await, 0);
+        assert_eq!(vpn.tied.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn udp_flows_go_on_with_new_sockets() {
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let cfg = config();
+        say(&cfg, Wish::On).await;
+        let vpn = up(&cfg);
+        let mut flow = ask(&cfg, udpgw::ADDR).await;
+        assert_eq!(answer(&mut flow).await, 0);
+        let mut datagram = vec![0, 0, 2, 0, 1];
+        socks5::put_address(&mut datagram, echo.local_addr().unwrap());
+        datagram.push(b'x');
+        datagram[1] = datagram.len() as u8 - 2;
+        let mut buf = [0; 9];
+        flow.write_all(&datagram).await.unwrap();
+        let (_, first) = echo.recv_from(&mut buf).await.unwrap();
+
+        vpn.gone.store(true, Ordering::Relaxed);
+        cfg.net.set_vpn(None);
+        for _ in 0..3 {
+            flow.write_all(&datagram).await.unwrap();
+        }
+        assert!(is_quiet(&mut flow).await, "the flow was ended");
+        let got = timeout(Duration::from_millis(50), echo.recv_from(&mut buf)).await;
+        assert!(got.is_err(), "a datagram outside the VPN");
+
+        up(&cfg);
+        flow.write_all(&datagram).await.unwrap();
+        let (_, second) = echo.recv_from(&mut buf).await.unwrap();
+        assert_ne!(first, second);
+        echo.send_to(b"y", second).await.unwrap();
+        let mut back = vec![0; datagram.len()];
+        flow.read_exact(&mut back).await.unwrap();
+        assert_eq!(back.last(), Some(&b'y'));
+    }
+
+    #[tokio::test]
+    async fn names_are_asked_in_the_vpn_only() {
+        let cfg = config();
+        say(&cfg, Wish::On).await;
+        up(&cfg);
+        let way = cfg.steady.way(&cfg.net).await;
+        let found = way.look_up("only.in.vpn").await.unwrap();
+        assert_eq!(found, [IpAddr::from([127, 0, 0, 1])]);
+        // The system itself knows this one.
+        assert!(way.look_up("localhost").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_new_tunnel_goes_on_where_the_last_one_was() {
+        let again = |last: &Config| Config {
+            steady: config().steady,
+            ..last.clone()
+        };
+        let waits = |cfg: &Config| cfg.steady.now(&cfg.net).is_none();
+        let cfg = config();
+        say(&cfg, Wish::On).await;
+        up(&cfg);
+        cfg.net.set_vpn(None);
+        assert!(waits(&cfg));
+        // The phone knows.
+        let cfg = again(&cfg);
+        say(&cfg, Wish::Again).await;
+        assert!(waits(&cfg));
+        // "Go on without VPN", also for the tunnel after.
+        say(&cfg, Wish::Off).await;
+        assert!(!waits(&cfg));
+        let cfg = again(&cfg);
+        say(&cfg, Wish::Again).await;
+        assert!(!waits(&cfg));
+        // The computer knows, and the phone's app was started anew.
+        let cfg = config();
+        say(&cfg, Wish::AgainInVpn).await;
+        assert!(waits(&cfg));
+        // Another connection starts from nothing.
+        let cfg = again(&cfg);
+        say(&cfg, Wish::On).await;
+        assert!(!waits(&cfg));
+    }
+
+    #[tokio::test]
+    async fn the_computer_hears_of_a_vpn_that_stays_away() {
+        let cfg = config();
+        cfg.net.tell(net::VPN);
+        say(&cfg, Wish::On).await;
+        up(&cfg);
+        let mut told = ask(&cfg, crate::NET_ADDR).await;
+        assert_eq!(answer(&mut told).await, 0);
+        assert_eq!(told.read_u8().await.unwrap(), net::VPN);
+        // Short losses look as before.
+        cfg.net.set_vpn(None);
+        cfg.net.tell(0);
+        assert_eq!(told.read_u8().await.unwrap(), net::HOLDS | net::VPN);
+        up(&cfg);
+        assert_eq!(told.read_u8().await.unwrap(), net::VPN);
+        // A longer one is told, and so is a phone that has no Internet at all.
+        cfg.net.set_vpn(None);
+        assert_eq!(told.read_u8().await.unwrap(), net::HOLDS | net::VPN);
+        assert_eq!(cfg.net.silence(), Duration::ZERO);
+        assert_eq!(told.read_u8().await.unwrap(), net::HOLDS | net::WAITS);
+        cfg.net.tell(net::NO_INTERNET);
+        assert_eq!(told.read_u8().await.unwrap(), net::HOLDS | net::NO_INTERNET);
+        cfg.net.tell(0);
+        assert_eq!(told.read_u8().await.unwrap(), net::HOLDS | net::WAITS);
+        say(&cfg, Wish::Off).await;
+        assert_eq!(told.read_u8().await.unwrap(), 0);
+    }
+}

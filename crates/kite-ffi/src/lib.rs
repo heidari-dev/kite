@@ -2,7 +2,8 @@
 //!
 //! On Android the relay listens on the abstract Unix socket that `kite connect --usb` opens through
 //! adb; on both phones it listens on TCP on the addresses the app gives it. It runs on its own thread with a single-threaded tokio runtime, and opens every outbound socket in
-//! the app's process, so the phone's VPN applies to them. No file descriptor crosses the FFI.
+//! the app's process, so the phone's VPN applies to them. A file descriptor crosses the FFI only to be
+//! tied to the VPN's network, while "Steady connection" is on.
 //! Every computer runs the Noise handshake and must be paired (see `kite_relay::pair`).
 
 // uniffi's generated scaffolding needs `allow`, which `forbid` would refuse.
@@ -96,6 +97,28 @@ impl From<io::Error> for RelayError {
         RelayError::Io {
             reason: e.to_string(),
         }
+    }
+}
+
+/// The network of a VPN that carries the app's connections, see `kite_relay::steady`. Neither may throw.
+#[uniffi::export(with_foreign)]
+pub trait VpnNetwork: Send + Sync {
+    /// Ties the socket `fd`, which stays the relay's, to this network for good. False if the network is gone.
+    fn tie(&self, fd: i32) -> bool;
+    /// The addresses of `name`, asked on this network and no other. Called off the relay's thread.
+    fn look_up(&self, name: String) -> Vec<String>;
+}
+
+struct AppVpn(Arc<dyn VpnNetwork>);
+
+impl kite_relay::steady::Vpn for AppVpn {
+    fn tie(&self, fd: i32) -> bool {
+        self.0.tie(fd)
+    }
+
+    fn look_up(&self, name: String) -> Vec<IpAddr> {
+        let found = self.0.look_up(name);
+        found.iter().filter_map(|ip| ip.parse().ok()).collect()
     }
 }
 
@@ -257,6 +280,13 @@ impl Relay {
             0
         };
         self.shared.net.tell(vpn | down);
+    }
+
+    /// The VPN that carries the relay's connections from now on, or none. To be told right when it
+    /// changes; one that comes back is a new one.
+    pub fn set_vpn(&self, vpn: Option<Arc<dyn VpnNetwork>>) {
+        let vpn = vpn.map(|vpn| Arc::new(AppVpn(vpn)) as Arc<dyn kite_relay::steady::Vpn>);
+        self.shared.net.set_vpn(vpn);
     }
 
     /// Public keys of the paired computers; the app stores them for the next start.

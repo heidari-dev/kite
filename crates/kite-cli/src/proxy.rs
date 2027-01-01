@@ -4,7 +4,8 @@
 
 use crate::data::{Data, Way};
 use kite_link::dot::{self, Question};
-use kite_relay::Muxed;
+use kite_relay::steady::Wish;
+use kite_relay::{net, Muxed};
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::io;
@@ -117,9 +118,30 @@ impl Dns {
     }
 }
 
-/// What the phone last said of its Internet on this tunnel, see `kite_relay::net`.
-#[derive(Default)]
-pub struct PhoneNet(AtomicU8);
+/// What the phone last said of its Internet on this tunnel, see `kite_relay::net`, and "Steady connection",
+/// which the whole session has in common.
+pub struct PhoneNet {
+    facts: AtomicU8,
+    /// "Steady connection" is on, and the user did not go on without the VPN.
+    steady: watch::Sender<bool>,
+    /// The phone of this session knows of it, and a VPN carried the session since.
+    known: AtomicBool,
+    seen: AtomicBool,
+    /// The phone's app is older than the option.
+    old: AtomicBool,
+}
+
+impl Default for PhoneNet {
+    fn default() -> Self {
+        Self {
+            facts: AtomicU8::new(0),
+            steady: watch::channel(false).0,
+            known: AtomicBool::new(false),
+            seen: AtomicBool::new(false),
+            old: AtomicBool::new(false),
+        }
+    }
+}
 
 impl PhoneNet {
     /// Set once the phone said something; one from before it never does.
@@ -127,12 +149,15 @@ impl PhoneNet {
 
     /// `None` once nothing is known any more.
     pub fn hear(&self, facts: Option<u8>) {
+        if facts.is_some_and(|f| f & net::VPN != 0) && *self.steady.borrow() {
+            self.seen.store(true, Ordering::Relaxed);
+        }
         let facts = facts.map_or(0, |facts| facts | Self::TOLD);
-        self.0.store(facts, Ordering::Relaxed);
+        self.facts.store(facts, Ordering::Relaxed);
     }
 
     fn has(&self, fact: u8) -> bool {
-        self.0.load(Ordering::Relaxed) & fact != 0
+        self.facts.load(Ordering::Relaxed) & fact != 0
     }
 
     pub fn told(&self) -> bool {
@@ -140,11 +165,47 @@ impl PhoneNet {
     }
 
     pub fn vpn(&self) -> bool {
-        self.has(kite_relay::net::VPN)
+        self.has(net::VPN)
     }
 
     pub fn no_internet(&self) -> bool {
-        self.has(kite_relay::net::NO_INTERNET)
+        self.has(net::NO_INTERNET)
+    }
+
+    /// The phone's VPN is gone, and nothing goes out without it.
+    pub fn holds(&self) -> bool {
+        self.has(net::HOLDS)
+    }
+
+    /// That has lasted, so the user is asked.
+    pub fn waits(&self) -> bool {
+        self.has(net::WAITS)
+    }
+
+    pub fn set_steady(&self, on: bool) {
+        self.steady.send_if_modified(|steady| {
+            let news = *steady != on;
+            if news {
+                self.known.store(false, Ordering::Relaxed);
+                self.seen.store(false, Ordering::Relaxed);
+            }
+            *steady = on;
+            news
+        });
+    }
+
+    pub fn old_phone(&self) -> bool {
+        *self.steady.borrow() && self.old.load(Ordering::Relaxed)
+    }
+
+    fn wish(&self) -> Wish {
+        let is = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+        match *self.steady.borrow() {
+            false => Wish::Off,
+            true if is(&self.seen) => Wish::AgainInVpn,
+            true if is(&self.known) => Wish::Again,
+            true => Wish::On,
+        }
     }
 }
 
@@ -431,8 +492,12 @@ where
         bytes.clone(),
         dns.clone(),
     ));
-    resolver.spawn(hear_phone(opener.clone(), net));
+    resolver.spawn(hear_phone(opener.clone(), net.clone()));
+    let (settled, mut settles) = oneshot::channel();
+    resolver.spawn(keep_steady(opener.clone(), net.clone(), settled));
+    let mut ready = false;
     let ask = Askers {
+        net,
         encrypted: ask,
         plain: ask_plain,
     };
@@ -446,8 +511,14 @@ where
                 return r;
             }
             Some(_) = conns.join_next() => {}
+            r = &mut settles, if !ready => {
+                if r.is_err() {
+                    return Err(io::Error::other("the phone did not say that it keeps to its VPN"));
+                }
+                ready = true;
+            }
             // At the cap new connections wait: in the kernel's accept queue, or in tun2proxy.
-            accepted = source.accept(), if conns.len() < cap.load(Ordering::Relaxed) => match accepted {
+            accepted = source.accept(), if ready && conns.len() < cap.load(Ordering::Relaxed) => match accepted {
                 Ok(local) => {
                     let (opener, bytes) = (opener.clone(), bytes.clone());
                     match local {
@@ -514,6 +585,52 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
         }
         // The phone ends the stream after minutes, so one that ends it at once is not asked all the time.
         tokio::time::sleep_until(next).await;
+    }
+}
+
+/// How long a new connection is held up by a phone that may not know of "Steady connection".
+const OLD_PHONE_WAIT: Duration = Duration::from_secs(3);
+
+/// Tells the phone of "Steady connection" before anything goes out, and whenever it changes. Drops `settled` if
+/// the phone does not confirm that it still keeps this session to its VPN: then nothing may go out.
+async fn keep_steady(
+    opener: mpsc::Sender<OpenRequest>,
+    net: Arc<PhoneNet>,
+    settled: oneshot::Sender<()>,
+) {
+    let mut steady = net.steady.subscribe();
+    let mut settled = Some(settled);
+    let mut settle = || settled.take().map(|settled| settled.send(()));
+    let mut told = false;
+    loop {
+        steady.mark_unchanged();
+        let wish = net.wish();
+        if told || wish != Wish::Off {
+            let to = wish.address();
+            let ask = ask_phone(&opener, to);
+            tokio::pin!(ask);
+            let said = match tokio::time::timeout(OLD_PHONE_WAIT, &mut ask).await {
+                Ok(said) => said,
+                Err(_) => {
+                    if wish == Wish::On {
+                        settle();
+                    }
+                    ask.await
+                }
+            };
+            let said = said.is_some_and(|(_, port)| port == to.port());
+            net.old.store(!said, Ordering::Relaxed);
+            if said {
+                told = true;
+                net.known.store(wish != Wish::Off, Ordering::Relaxed);
+            } else if matches!(wish, Wish::Again | Wish::AgainInVpn) {
+                return;
+            }
+        }
+        settle();
+        if steady.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -793,13 +910,19 @@ where
 /// Where the questions of programs go.
 #[derive(Clone)]
 struct Askers {
+    net: Arc<PhoneNet>,
     encrypted: mpsc::Sender<Question>,
     plain: mpsc::Sender<Question>,
 }
 
 /// Serves a flow to port 53 itself: DNS over TCP, with as many questions as the program sends. `said` is
 /// what it sent already.
-async fn lookups<L>(local: L, dns: &Dns, ask: mpsc::Sender<Question>, said: &[u8]) -> io::Result<()>
+async fn lookups<L>(
+    local: L,
+    dns: &Dns,
+    (ask, net): (mpsc::Sender<Question>, Arc<PhoneNet>),
+    said: &[u8],
+) -> io::Result<()>
 where
     L: AsyncRead + AsyncWrite + Unpin,
 {
@@ -836,6 +959,10 @@ where
     // Ends when every question is answered or dropped, and `asked` is done.
     let told = async {
         while let Some(message) = answers.recv().await {
+            // SERVFAIL: the program would give up. Without an answer it asks again until the VPN is back.
+            if net.holds() && message.get(3).is_some_and(|code| code & 15 == 2) {
+                continue;
+            }
             // It came with a 2-byte length.
             w.write_all(&framed(&message)).await?;
         }
@@ -882,7 +1009,7 @@ async fn pipe<L>(
                 if local.write_all(&CONNECTED).await.is_ok() {
                     tokio::select! {
                         () = gone => {}
-                        _ = lookups(local, &dns, ask.encrypted, &[]) => {}
+                        _ = lookups(local, &dns, (ask.encrypted, ask.net), &[]) => {}
                     }
                 }
                 return;
@@ -896,7 +1023,7 @@ async fn pipe<L>(
                                 biased;
                                 () = dns.turned_on() => {}
                                 () = gone => {}
-                                _ = lookups(local, &dns, ask.plain, &first) => {}
+                                _ = lookups(local, &dns, (ask.plain, ask.net), &first) => {}
                             }
                             return;
                         }

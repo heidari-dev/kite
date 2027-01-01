@@ -221,6 +221,8 @@ fn log_line(req: &Request) -> Option<String> {
         Request::Quit {} => "quit".into(),
         Request::SetAutoConnect { on } => format!("auto_connect {on}"),
         Request::SetEncryptedDns { on } => format!("encrypted_dns {on}"),
+        Request::SetSteady { on } => format!("steady {on}"),
+        Request::GoOnWithoutVpn {} => "go_on_without_vpn".into(),
         Request::SetBlockMicrosoft { on } => format!("block_microsoft {on}"),
         Request::SetAllowPhoneConnect { on } => format!("allow_phone_connect {on}"),
         Request::SetKillSwitch { on } => format!("kill_switch {on}"),
@@ -515,6 +517,25 @@ impl Daemon {
                     Err(e) => Response::err(e.to_string()),
                 }
             }
+            Request::SetSteady { on } => {
+                let inner = self.inner();
+                match self.store.set_steady(on) {
+                    Ok(()) => {
+                        if let Some(session) = &inner.session {
+                            session.shared.net.set_steady(on);
+                        }
+                        Response::ok()
+                    }
+                    Err(e) => Response::err(e.to_string()),
+                }
+            }
+            Request::GoOnWithoutVpn {} => match &self.inner().session {
+                Some(session) => {
+                    session.shared.net.set_steady(false);
+                    Response::ok()
+                }
+                None => Response::err("not connected"),
+            },
             Request::SetBlockMicrosoft { on } => {
                 let inner = self.inner();
                 if on && !cfg!(windows) {
@@ -656,6 +677,9 @@ impl Daemon {
                 dns_error: None,
                 phone_vpn: false,
                 no_internet: false,
+                steady: self.store.steady(),
+                waits_for_vpn: false,
+                steady_unknown: false,
                 around_tunnel: false,
                 block_microsoft: self.block_microsoft(),
                 block_microsoft_error: None,
@@ -694,6 +718,9 @@ impl Daemon {
                     dns_error: a.shared.dns_error(),
                     phone_vpn: s.state == State::Connected && a.shared.net.vpn(),
                     no_internet: s.state == State::Connected && a.shared.net.no_internet(),
+                    steady: self.store.steady(),
+                    waits_for_vpn: s.state == State::Connected && a.shared.net.waits(),
+                    steady_unknown: s.state == State::Connected && a.shared.net.old_phone(),
                     around_tunnel: a.mode == Mode::Tun
                         && s.state != State::Idle
                         // On Windows the kill switch stops it.
@@ -851,6 +878,7 @@ impl Daemon {
         let tun = params.tun;
         let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
+        shared.net.set_steady(self.store.steady());
         // Nothing is connected yet, so nothing to put up that could fail.
         let _ = shared.microsoft.set(self.store.block_microsoft());
         let (stop, stopped) = oneshot::channel();

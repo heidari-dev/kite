@@ -113,6 +113,8 @@ pub struct Card {
     pub detail: String,
     /// "Phone VPN detected" comes before it.
     pub vpn: bool,
+    /// Kite waits for the phone's VPN, and the user may go on without it.
+    pub waits: bool,
     /// The raw text behind `detail`, for the user to read or copy into a report.
     pub details: String,
     pub action: Action,
@@ -402,6 +404,7 @@ fn limit_card(v: &View, data: &DataUse) -> Card {
             format!("Kite disconnected at {at} and uses no more of the phone's data.")
         },
         vpn: false,
+        waits: false,
         details: String::new(),
         action: Action::Connect,
         label: "Connect",
@@ -418,6 +421,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         headline,
         detail: detail.into(),
         vpn: false,
+        waits: false,
         details: String::new(),
         action: Action::Disconnect,
         label: "Disconnect",
@@ -440,6 +444,10 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 busy("Your phone has no Internet", NO_INTERNET)
             }
         }
+        Some(State::Connected) if status.is_some_and(|s| s.waits_for_vpn) => Card {
+            waits: true,
+            ..busy("Waiting for your phone's VPN", "")
+        },
         Some(State::Connected) if status.is_some_and(|s| s.dns_error.is_some()) => {
             busy("Connected", DNS_DOWN)
         }
@@ -499,6 +507,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 },
                 detail,
                 vpn: false,
+                waits: false,
                 details,
                 action: Action::Connect,
                 label: if v.failure().is_some() {
@@ -673,6 +682,9 @@ mod tests {
                 dns_error: None,
                 phone_vpn: false,
                 no_internet: false,
+                steady: false,
+                waits_for_vpn: false,
+                steady_unknown: false,
                 around_tunnel: false,
                 block_microsoft: None,
                 block_microsoft_error: None,
@@ -799,6 +811,19 @@ mod tests {
         let c = card(&v, Mode::Tun, USB);
         assert_eq!((c.headline, c.action), ("Connected", Action::Disconnect));
         assert_eq!((c.detail.as_str(), c.vpn), (DNS_DOWN, false));
+    }
+
+    #[test]
+    fn a_vpn_that_stays_away_is_asked_about() {
+        let mut v = view(Some(State::Connected), None);
+        let status = v.status.as_mut().unwrap();
+        (status.waits_for_vpn, status.dns_error) = (true, Some("timed out".into()));
+        let c = card(&v, Mode::Tun, USB);
+        assert_eq!(c.headline, "Waiting for your phone's VPN");
+        assert!(c.waits && !c.vpn && c.detail.is_empty());
+        // The phone has no network at all: waiting for the VPN is not what helps.
+        v.status.as_mut().unwrap().no_internet = true;
+        assert!(!card(&v, Mode::Tun, USB).waits);
     }
 
     #[test]

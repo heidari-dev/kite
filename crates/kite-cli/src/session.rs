@@ -202,7 +202,9 @@ impl Shared {
         } else {
             Duration::ZERO
         };
-        self.dns.error(wait).filter(|_| !self.net.no_internet())
+        self.dns
+            .error(wait)
+            .filter(|_| !self.net.no_internet() && !self.net.holds())
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
