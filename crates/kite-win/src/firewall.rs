@@ -776,7 +776,7 @@ fn conditions(
         if let Cond::PassedTo(cards) = cond {
             // Several of one field mean any of them. The list is not touched any more once they point to it.
             held.cards.clone_from(cards);
-            conds.extend(held.cards.iter_mut().map(|luid| passed_to(luid)));
+            conds.extend(held.cards.iter_mut().map(passed_to));
             continue;
         }
         let c = condition(cond, held, program);
