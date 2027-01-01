@@ -27,7 +27,7 @@ pub mod wifi;
 
 /// Most concurrent streams (TCP connections plus UDP gateways) per tunnel; one more is reset. A busy
 /// computer needs several hundred. Each stream may buffer up to 256 KiB, but only while its target
-/// takes no data, so a paired computer can make the phone hold at most 256 MiB.
+/// takes no data, so a paired computer can make the phone hold at most 257 MiB, [`SPARE_WINDOW`] included.
 pub const MAX_STREAMS: usize = 1024;
 
 /// SOCKS5 CONNECT target that answers with the stream limit, as the port of the bound address. Phones
@@ -37,6 +37,10 @@ pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192,
 /// CONNECT target where the phone answers lookups itself, see `names`. Phones from before it fail to
 /// reach the address.
 pub const DNS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 53);
+
+/// What the streams of a tunnel together may have on its way beyond yamux's 256 KiB each. Yamux gives it to those
+/// that are held up by the link's round trip, as on busy WiFi, where 256 KiB allow one of them 100 Mbit/s at 20 ms.
+pub const SPARE_WINDOW: usize = 1 << 20;
 
 /// Starts a stream that the computer's Kite itself opens, in place of SOCKS5's version: then comes one byte
 /// for what it wants, and the phone answers with the same two. No program can send it, since the computer passes
@@ -75,9 +79,9 @@ where
     // streams it dropped are still open here, so that limit leaves room to refuse just the new one.
     let mux_streams = 2 * cfg.max_streams;
     mux.set_max_num_streams(mux_streams);
-    // Streams start at yamux's fixed 256 KiB window. Capping the tunnel at exactly that per
-    // stream leaves no budget for auto-tuning, so windows never grow.
-    mux.set_max_connection_receive_window(Some(mux_streams * yamux::DEFAULT_CREDIT as usize));
+    mux.set_max_connection_receive_window(Some(
+        mux_streams * yamux::DEFAULT_CREDIT as usize + SPARE_WINDOW,
+    ));
     let mut conn = yamux::Connection::new(tunnel.compat(), mux, yamux::Mode::Server);
     let cfg = Arc::new(cfg);
     let mut sessions = JoinSet::new();
