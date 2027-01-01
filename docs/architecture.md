@@ -138,6 +138,26 @@ nothing came back for 6 s, the phone asks three well-known sites over HTTPS, whi
 a dead server is not taken for a dead Internet. It does not do so while anything arrives, and not more often than
 every 10 s. A phone without any network says so after 10 s.
 
+### Steady connection
+
+Off by default (`kite steady on`). Noticing that the phone's VPN is gone always comes a moment late, so nothing
+depends on it. With the option on, the relay ties every socket of the computer's tunnel to the VPN's own network
+(`Network.bindSocket`) before it connects, and looks names up on that network only (`Network.getAllByName`). When the
+VPN goes away the network does too, and what is tied to it fails; Android gives it no other way. A VPN that comes back is a new
+network, so sockets have to be made anew (`kite-relay::steady`):
+
+- TCP: the open connections are reset, so that programs connect again. New ones wait for up to 30 s, which the
+  computer passes on by holding back the SYN-ACK (see above).
+- UDP: the flow stays and its next datagram gets a new socket. Until then datagrams are lost.
+- Lookups: the phone waits, and the computer passes no SERVFAIL on, so programs ask again.
+
+It begins when a VPN carries the tunnel for the first time. What was opened before that ends then. The computer
+says what it wants by connecting to one of four reserved addresses, `192.0.2.1:7303` to `7306`: on, on again after a
+lost link, the same with a VPN seen, and off. It does so before anything else goes through a new tunnel, and after a lost
+link a phone that does not confirm gets no traffic. Both sides remember that a VPN was seen, so a lost link or a restart of
+either app does not end it. What the phone says of itself (see above) has two more bits: nothing goes out, and that
+this has lasted for 30 s. "Go on without VPN" turns the option off for the running connection.
+
 ### Encrypted DNS
 
 Off by default (`kite encrypted-dns on`). With it on, every flow to port 53 that comes out of the stack,

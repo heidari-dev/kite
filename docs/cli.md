@@ -452,6 +452,27 @@ lookups. It still sees the address of every site you open, and for most sites th
 browsers send in the clear at the start of a TLS connection. Only a second VPN on the computer hides
 both from it.
 
+## kite steady
+
+```
+kite steady [on | off | go-on]
+```
+
+"Steady connection" in the window. When the phone's VPN drops during a connection, Kite waits for it instead of
+breaking connections, and nothing goes out without it. Off until turned on. A change applies at once; turning
+it on while a VPN is there makes the open connections start again once.
+
+- It begins with the first moment a VPN of the phone carries the connection. Until then, and without a VPN,
+  everything is as without the option.
+- While the VPN is away, new connections wait up to 30 s, and name lookups get no answer, so programs ask again. UDP is lost
+  and goes on by itself when the VPN is back, so a UDP VPN on the computer (WireGuard, OpenVPN, IKEv2) does not have to
+  connect again. Open TCP connections cannot be saved, since the VPN's address is gone with it: they end at once, and
+  programs connect again.
+- A short loss is not shown. After 30 s the window asks, and `kite status` says so. `kite steady go-on` lets this
+  connection go on without the VPN. The next one waits again.
+- It holds through a lost link to the phone and when Kite's app on the phone is started anew.
+- It needs a phone app that knows it; `kite status` tells if not, and everything is as without it. iPhones do not.
+
 ## kite block-microsoft
 
 ```
@@ -527,6 +548,7 @@ Prints the tunnel of the daemon:
 ```
 auto-connect: off
 encrypted DNS: off
+steady connection: off
 block Microsoft connections: off
 data used: 3.2 GB of 5 GB
 state: connected
@@ -539,6 +561,7 @@ uptime: 42s
 
 `auto-connect` is `on` or `off`, see [kite auto-connect](#kite-auto-connect), and so is
 `encrypted DNS`, see [kite encrypted-dns](#kite-encrypted-dns).
+`steady connection`, see [kite steady](#kite-steady).
 `block Microsoft connections` is there on Windows only, see [kite block-microsoft](#kite-block-microsoft).
 `phone VPN: detected` is there while a VPN of the phone carries the connection. A line says when the phone has no
 Internet, or none through its VPN, once that has lasted for about 10 to 15 s. Both need a phone app that tells.
