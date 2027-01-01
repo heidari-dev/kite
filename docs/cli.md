@@ -14,6 +14,7 @@ kite disconnect
 kite devices
 kite auto-connect [on|off]
 kite encrypted-dns [on|off]
+kite steady [on|off|go-on]
 kite block-microsoft [on|off]
 kite data [reset | limit GB | limit off | speed MBPS | speed off]
 kite status
