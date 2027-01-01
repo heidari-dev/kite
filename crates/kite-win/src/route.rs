@@ -161,9 +161,15 @@ pub fn ways_out(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     // SAFETY: a writable out value; the table is freed below.
     check(unsafe { GetIfTable2(&mut table) })?;
-    // SAFETY: the system filled the table and says how many rows follow.
+    let Some(table) = std::ptr::NonNull::new(table) else {
+        return Err(io::Error::other("no table"));
+    };
+    // SAFETY: the system filled the table, and it lives until the call to free it.
+    let count = unsafe { table.as_ref() }.NumEntries as usize;
+    // SAFETY: as above; `count` rows follow each other from `Table` on.
     let rows = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+        let first = std::ptr::addr_of!((*table.as_ptr()).Table);
+        std::slice::from_raw_parts(first.cast::<MIB_IF_ROW2>(), count)
     };
     for row in rows {
         // The lowest bit: a real card, not one that software makes.
@@ -174,13 +180,19 @@ pub fn ways_out(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
         }
     }
     // SAFETY: the table came from the call above and is freed once, here.
-    unsafe { FreeMibTable(table.cast()) };
+    unsafe { FreeMibTable(table.as_ptr().cast()) };
     let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
     // SAFETY: as above.
     check(unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) })?;
-    // SAFETY: as above.
+    let Some(table) = std::ptr::NonNull::new(table) else {
+        return Err(io::Error::other("no table"));
+    };
+    // SAFETY: the system filled the table, and it lives until the call to free it.
+    let count = unsafe { table.as_ref() }.NumEntries as usize;
+    // SAFETY: as above; `count` rows follow each other from `Table` on.
     let rows = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+        let first = std::ptr::addr_of!((*table.as_ptr()).Table);
+        std::slice::from_raw_parts(first.cast::<MIB_IPFORWARD_ROW2>(), count)
     };
     let defaults: Vec<u64> = rows
         .iter()
@@ -189,7 +201,7 @@ pub fn ways_out(ours: Ipv4Addr) -> io::Result<Vec<u64>> {
         .map(|row| unsafe { row.InterfaceLuid.Value })
         .collect();
     // SAFETY: as above.
-    unsafe { FreeMibTable(table.cast()) };
+    unsafe { FreeMibTable(table.as_ptr().cast()) };
     for luid in defaults {
         let leads_out = match if_type(luid)? {
             // One that cannot be told counts as a way out until it can.
