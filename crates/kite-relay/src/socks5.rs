@@ -35,6 +35,8 @@ const REP_ATYP_UNSUPPORTED: u8 = 8;
 pub(crate) enum Target {
     Ip(SocketAddr),
     Domain(String, u16),
+    /// Not a target: the computer's Kite wants this of the phone, see [`crate::OWN`].
+    Own(u8),
 }
 
 /// Serves one SOCKS5 session on `client`: handshake, connect from this process, then relay
@@ -63,8 +65,11 @@ where
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return names::serve(Idle::new(client, cfg.idle_timeout), cfg).await;
     }
-    if target == Target::Ip(crate::NET_ADDR) {
-        let answer = reply(&mut client, REP_OK, Some(crate::NET_ADDR));
+    if let Target::Own(what) = target {
+        if what != crate::TELL_NET {
+            return Err(invalid("unknown wish"));
+        }
+        let answer = client.write_all(&[crate::OWN, what]);
         timeout(cfg.connect_timeout, answer).await??;
         return net::serve(client, cfg).await;
     }
@@ -94,6 +99,9 @@ where
 {
     let mut head = [0u8; 2];
     s.read_exact(&mut head).await?;
+    if head[0] == crate::OWN {
+        return Ok(Target::Own(head[1]));
+    }
     if head[0] != VER {
         return Err(invalid("not a SOCKS5 client"));
     }
@@ -156,6 +164,7 @@ pub(crate) async fn resolve(target: &Target) -> io::Result<Vec<SocketAddr>> {
             .await
             .map_err(|e| io::Error::new(ErrorKind::NotFound, e))?
             .collect()),
+        Target::Own(_) => Err(ErrorKind::InvalidInput.into()),
     }
 }
 

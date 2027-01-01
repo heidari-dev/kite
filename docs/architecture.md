@@ -124,10 +124,10 @@ asked. A lookup that a program sends to another server goes there, and so does w
 
 ### The phone's VPN and Internet
 
-On `192.0.2.1:7302`, a reserved address like the two above, the phone sends one byte, and another whenever
-it changes: whether its VPN carries the relay's connections, and whether its Internet has not worked for a
+On a stream that the computer's Kite opens for itself the phone sends one byte, and another whenever it changes: whether its VPN carries the relay's connections, and whether its Internet has not worked for a
 while (`kite-relay::net`). The computer asks once per tunnel and shows it in the window and in `kite status`.
-Phones from before it fail to reach the address, and nothing is shown.
+Such a stream does not begin like SOCKS5, and the computer passes nothing else on from programs, so none of them can open
+one. Phones from before it drop the stream, and nothing is shown.
 
 A VPN counts only if it carries Kite: the app looks which address its own connections leave from
 (`PhoneNetwork`), since a VPN may leave an app out or take a few addresses only. Android's word on the

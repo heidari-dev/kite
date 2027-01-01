@@ -490,8 +490,23 @@ async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Muxed> {
 
 /// Asks the phone how many streams it takes; `None` from one that does not know the question.
 async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
-    let (_, limit) = ask_phone(&opener, kite_relay::LIMIT_ADDR).await?;
-    Some(usize::from(limit))
+    let ask = async {
+        let mut s = open(&opener).await?;
+        let SocketAddr::V4(to) = kite_relay::LIMIT_ADDR else {
+            return None;
+        };
+        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+        request.extend_from_slice(&to.ip().octets());
+        request.extend_from_slice(&to.port().to_be_bytes());
+        s.write_all(&request).await.ok()?;
+        let mut reply = [0; 12];
+        s.read_exact(&mut reply).await.ok()?;
+        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
+            .then(|| usize::from(u16::from_be_bytes([reply[10], reply[11]])))
+    };
+    tokio::time::timeout(Duration::from_secs(15), ask)
+        .await
+        .ok()?
 }
 
 /// Keeps `net` at what the phone says of its Internet, until the tunnel is gone. A phone that does not know
@@ -500,8 +515,8 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
     let mut knows = false;
     loop {
         let next = Instant::now() + Duration::from_secs(10);
-        match ask_phone(&opener, kite_relay::NET_ADDR).await {
-            Some((mut s, port)) if port == kite_relay::NET_ADDR.port() => {
+        match ask_phone(&opener, kite_relay::TELL_NET).await {
+            Some(mut s) => {
                 knows = true;
                 let mut said = [0; 64];
                 // Only the last byte counts, however many it sends.
@@ -517,22 +532,16 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
     }
 }
 
-/// Opens a stream to one of the phone's own addresses: the stream, and the port in the answer. `None` from a
-/// phone that does not know `to`.
-async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, to: SocketAddr) -> Option<(Muxed, u16)> {
+/// Opens a stream for Kite itself, see [`kite_relay::OWN`]. `None` from a phone that does not know `what`.
+async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, what: u8) -> Option<Muxed> {
     let ask = async {
         let mut s = open(opener).await?;
-        let SocketAddr::V4(to) = to else {
-            return None;
-        };
-        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
-        request.extend_from_slice(&to.ip().octets());
-        request.extend_from_slice(&to.port().to_be_bytes());
+        let request = [kite_relay::OWN, what];
         s.write_all(&request).await.ok()?;
-        let mut reply = [0; 12];
+        s.flush().await.ok()?;
+        let mut reply = [0; 2];
         s.read_exact(&mut reply).await.ok()?;
-        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
-            .then(|| (s, u16::from_be_bytes([reply[10], reply[11]])))
+        (reply == request).then_some(s)
     };
     tokio::time::timeout(Duration::from_secs(15), ask)
         .await
@@ -861,7 +870,8 @@ async fn pipe<L>(
     // No stream is opened before the client speaks, so idle connections cannot hold slots forever.
     let mut first = [0u8; 512];
     let n = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, local.read(&mut first)).await {
-        Ok(Ok(n)) if n > 0 => n,
+        // Only SOCKS5 goes on: what Kite itself asks of the phone starts otherwise.
+        Ok(Ok(n)) if n > 0 && first[0] == 5 => n,
         _ => return,
     };
     let gone = async {
@@ -1200,7 +1210,7 @@ pub(crate) mod tests {
                         s.read_exact(&mut ip).await.unwrap();
                         SocketAddr::from((ip, s.read_u16().await.unwrap()))
                     };
-                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
+                    if to == kite_relay::LIMIT_ADDR {
                         return;
                     }
                     let granted = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -1288,7 +1298,7 @@ pub(crate) mod tests {
                     s.read_exact(&mut request).await.unwrap();
                     let ip = [request[7], request[8], request[9], request[10]];
                     let to = SocketAddr::from((ip, u16::from_be_bytes([request[11], request[12]])));
-                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
+                    if to == kite_relay::LIMIT_ADDR {
                         return;
                     }
                     notes.lock().unwrap().push(to);
@@ -1309,6 +1319,20 @@ pub(crate) mod tests {
             }
         });
         asked
+    }
+
+    /// What Kite itself asks of the phone is out of reach for programs, a web page's included.
+    #[tokio::test]
+    async fn programs_reach_the_phone_with_socks5_only() {
+        let (tunnel, _relay) = relay();
+        let p = proxy(tunnel).await;
+        let mut s = TcpStream::connect(p.addr).await.unwrap();
+        s.write_all(&[kite_relay::OWN, kite_relay::TELL_NET])
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = s.read_to_end(&mut got).await;
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[tokio::test]

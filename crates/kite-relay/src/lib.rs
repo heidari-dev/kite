@@ -38,9 +38,12 @@ pub const LIMIT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192,
 /// reach the address.
 pub const DNS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 53);
 
-/// CONNECT target where the phone tells of its Internet and its VPN, see `net`. Answered like
-/// [`LIMIT_ADDR`], with the address itself as the bound one; phones from before it fail to reach it.
-pub const NET_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7302);
+/// Starts a stream that the computer's Kite itself opens, in place of SOCKS5's version: then comes one byte
+/// for what it wants, and the phone answers with the same two. No program can send it, since the computer passes
+/// on SOCKS5 only. Phones from before it drop the stream at once.
+pub const OWN: u8 = 0x4b;
+/// After [`OWN`]: the phone tells of its Internet and its VPN, see `net`.
+pub const TELL_NET: u8 = 1;
 
 /// How long a tunnel that this side ends waits for the computer to hang up.
 const GOODBYE: Duration = Duration::from_secs(1);
