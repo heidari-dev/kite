@@ -353,7 +353,7 @@ impl Way {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{net, socks5, udpgw, Config};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -387,6 +387,10 @@ mod tests {
         fn servers(&self) -> &[SocketAddr] {
             &self.servers
         }
+    }
+
+    pub(crate) fn vpn() -> Option<Arc<dyn Vpn>> {
+        Some(Arc::new(Test::default()))
     }
 
     fn config() -> Config {
