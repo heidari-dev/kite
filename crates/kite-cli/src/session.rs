@@ -11,7 +11,7 @@
 //! meanwhile, because everything that enters the tunnel ends at a proxy with no tunnel behind it.
 
 use crate::microsoft::Microsoft;
-use crate::proxy::{Bytes, Dns, Flow, Source};
+use crate::proxy::{Bytes, Dns, Flow, PhoneNet, Source};
 use crate::store::Store;
 use crate::{dial, proxy, Transport, Tunnel};
 use kite_ipc::State;
@@ -49,6 +49,8 @@ pub fn stamp() -> String {
     )
 }
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
+/// The phone takes up to 14 s to be sure that it has no Internet.
+const DNS_WAIT: Duration = Duration::from_secs(15);
 
 pub struct Params {
     pub transport: Transport,
@@ -66,6 +68,8 @@ pub struct Shared {
     pub bytes: Arc<Bytes>,
     /// Encrypted DNS, which may change while the session runs.
     pub dns: Arc<Dns>,
+    /// What the phone says of its Internet.
+    pub net: Arc<PhoneNet>,
     /// "Block Microsoft connections", which may change while the session runs.
     pub microsoft: Microsoft,
     live: Mutex<Live>,
@@ -102,6 +106,7 @@ impl Default for Shared {
         Self {
             active: Arc::new(AtomicUsize::new(0)),
             bytes: Arc::default(),
+            net: Arc::default(),
             microsoft: Microsoft::new(dns.clone()),
             dns,
             live: Mutex::new(Live {
@@ -187,6 +192,17 @@ impl Shared {
     /// Whether the session was up and ended because the phone was gone for too long. True once.
     pub fn take_lost(&self) -> bool {
         self.lost.swap(false, Ordering::Relaxed)
+    }
+
+    /// Why encrypted DNS does not answer. Without Internet nothing does, so this waits until a phone that tells
+    /// would have said so.
+    pub fn dns_error(&self) -> Option<String> {
+        let wait = if self.net.told() {
+            DNS_WAIT
+        } else {
+            Duration::ZERO
+        };
+        self.dns.error(wait).filter(|_| !self.net.no_internet())
     }
 
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
@@ -523,6 +539,7 @@ async fn keep_until(
             shared.active.clone(),
             shared.bytes.clone(),
             shared.dns.clone(),
+            shared.net.clone(),
             shutdown.as_mut(),
         );
         // Dropping `run` closes the tunnel and every stream in it.

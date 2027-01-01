@@ -224,6 +224,35 @@ impl Relay {
         self.pairing.answer_usb(id, code.as_deref())
     }
 
+    /// The address that the relay's connections to the Internet leave from now, to tell which of the
+    /// phone's networks carries them.
+    pub fn source_address(&self) -> Option<String> {
+        kite_relay::net::source_address().map(|ip| ip.to_string())
+    }
+
+    /// For how many milliseconds nothing came back from the Internet although a computer asked for
+    /// something; 0 if nothing is waited for.
+    pub fn silence(&self) -> u64 {
+        self.shared.net.silence().as_millis() as u64
+    }
+
+    /// The app found by itself that the Internet works, so [`Relay::silence`] starts again.
+    pub fn internet_works(&self) {
+        self.shared.net.works();
+    }
+
+    /// Tells the computers whether the phone's VPN carries their connections, and that the Internet, or
+    /// the one behind that VPN, has not worked for a while.
+    pub fn tell_network(&self, vpn: bool, no_internet: bool) {
+        let vpn = if vpn { kite_relay::net::VPN } else { 0 };
+        let down = if no_internet {
+            kite_relay::net::NO_INTERNET
+        } else {
+            0
+        };
+        self.shared.net.tell(vpn | down);
+    }
+
     /// Public keys of the paired computers; the app stores them for the next start.
     pub fn peers(&self) -> Vec<Vec<u8>> {
         self.pairing.peers().iter().map(|k| k.to_vec()).collect()
@@ -353,6 +382,7 @@ struct Shared {
     pairing: Arc<Pairing>,
     counters: Arc<Counters>,
     admission: Admission,
+    net: Arc<kite_relay::net::Net>,
     /// Ends the tunnels over WiFi, see [`Relay::leave_wifi`].
     wifi_off: Arc<tokio::sync::watch::Sender<()>>,
     /// Ends the tunnels over USB, see [`Relay::unplugged`].
@@ -361,6 +391,13 @@ struct Shared {
 }
 
 impl Shared {
+    fn config(&self) -> kite_relay::Config {
+        kite_relay::Config {
+            net: self.net.clone(),
+            ..kite_relay::Config::default()
+        }
+    }
+
     /// One computer that reached a WiFi listener. The ticket is held until the handshake and any
     /// pairing are over; only then does the computer count as a tunnel, so strangers cannot use up
     /// the places of paired computers.
@@ -390,8 +427,7 @@ impl Shared {
         let off = async {
             let _ = off.changed().await;
         };
-        let cfg = kite_relay::Config::default();
-        let _ = kite_relay::pair::serve_until(session, cfg, &self.pairing, off).await;
+        let _ = kite_relay::pair::serve_until(session, self.config(), &self.pairing, off).await;
     }
 }
 
@@ -430,8 +466,7 @@ impl Shared {
             return;
         };
         let _usb = UsbSlot::new(&self.counters);
-        let _ =
-            kite_relay::pair::serve(session, kite_relay::Config::default(), &self.pairing).await;
+        let _ = kite_relay::pair::serve(session, self.config(), &self.pairing).await;
     }
 }
 
@@ -488,6 +523,7 @@ impl Relay {
             pairing: pairing.clone(),
             counters: counters.clone(),
             admission: Admission::default(),
+            net: Arc::default(),
             wifi_off: Arc::new(tokio::sync::watch::channel(()).0),
             usb_off: Arc::new(tokio::sync::watch::channel(()).0),
         };

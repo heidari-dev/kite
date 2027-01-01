@@ -263,6 +263,15 @@ fn on_off(on: bool) -> &'static str {
     }
 }
 
+/// As the window says it.
+pub fn no_internet(vpn: bool) -> &'static str {
+    if vpn {
+        "no Internet through the VPN: the phone's VPN is on, but nothing comes back; try another server in the VPN app"
+    } else {
+        "the phone has no Internet: check its mobile data, data plan or WiFi"
+    }
+}
+
 pub async fn status(socket: &Path) -> io::Result<()> {
     let s = state(socket).await?;
     println!("auto-connect: {}", on_off(s.auto_connect));
@@ -305,6 +314,12 @@ pub async fn status(socket: &Path) -> io::Result<()> {
     println!("uptime: {}s", stats.uptime_secs);
     if s.around_tunnel {
         println!("a network card carries traffic that should go through the phone; see its routes");
+    }
+    if s.phone_vpn {
+        println!("phone VPN: detected");
+    }
+    if s.no_internet {
+        println!("{}", no_internet(s.phone_vpn));
     }
     if let Some(error) = s.dns_error {
         println!("encrypted DNS: no server answers, so names do not resolve: {error}");

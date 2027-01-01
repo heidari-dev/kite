@@ -1,5 +1,6 @@
 //! SOCKS5 (RFC 1928) CONNECT without authentication; the tunnel carrying it is authenticated.
 
+use crate::net::{self, Net};
 use crate::{names, udpgw, Config};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -62,11 +63,17 @@ where
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return names::serve(Idle::new(client, cfg.idle_timeout), cfg).await;
     }
+    if target == Target::Ip(crate::NET_ADDR) {
+        let answer = reply(&mut client, REP_OK, Some(crate::NET_ADDR));
+        timeout(cfg.connect_timeout, answer).await??;
+        return net::serve(client, cfg).await;
+    }
     let (rep, outbound) = match timeout_at(deadline, connect(&target, cfg)).await {
         Ok(Ok(s)) => (REP_OK, Ok(s)),
         Ok(Err(e)) => (rep_code(&e), Err(e)),
         Err(elapsed) => (REP_HOST_UNREACHABLE, Err(elapsed.into())),
     };
+    let peer = outbound.as_ref().ok().and_then(|s| s.peer_addr().ok());
     let bound = outbound.as_ref().ok().and_then(|s| s.local_addr().ok());
     // A client that never reads the reply must not hold the session.
     timeout(cfg.connect_timeout, reply(&mut client, rep, bound)).await??;
@@ -75,6 +82,7 @@ where
     // Both sides see every byte, and whichever direction is still open polls one of them.
     let mut client = Idle::new(client, cfg.idle_timeout);
     let mut outbound = Idle::new(outbound, cfg.idle_timeout);
+    outbound.target = peer.map(|peer| (&*cfg.net, peer));
     tokio::io::copy_bidirectional_with_sizes(&mut client, &mut outbound, COPY_BUF, COPY_BUF)
         .await?;
     Ok(())
@@ -156,6 +164,7 @@ async fn connect(target: &Target, cfg: &Config) -> io::Result<TcpStream> {
     let mut last = None;
     for addr in resolve(target).await? {
         let attempt = if cfg.allows(addr.ip()) {
+            cfg.net.asked(addr);
             TcpStream::connect(addr).await
         } else {
             Err(io::Error::new(
@@ -221,19 +230,22 @@ fn invalid(msg: &'static str) -> io::Error {
 const HALF_CLOSED_LIMIT: Duration = Duration::from_secs(30);
 
 /// Fails a pending read or write with `TimedOut` once no bytes moved for `limit`.
-struct Idle<S> {
+struct Idle<'a, S> {
     inner: S,
     limit: Duration,
     sleep: Pin<Box<Sleep>>,
+    /// Who is told of data from it, if it is a target.
+    target: Option<(&'a Net, SocketAddr)>,
 }
 
-impl<S> Idle<S> {
+impl<S> Idle<'_, S> {
     fn new(inner: S, limit: Duration) -> Self {
         let sleep = Box::pin(tokio::time::sleep(limit));
         Self {
             inner,
             limit,
             sleep,
+            target: None,
         }
     }
 
@@ -248,16 +260,20 @@ impl<S> Idle<S> {
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Idle<S> {
+impl<S: AsyncRead + Unpin> AsyncRead for Idle<'_, S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        let before = buf.filled().len();
         match Pin::new(&mut this.inner).poll_read(cx, buf) {
             Poll::Ready(r) => {
                 this.touch();
+                if let Some((net, from)) = this.target.filter(|_| buf.filled().len() > before) {
+                    net.heard(from);
+                }
                 Poll::Ready(r)
             }
             Poll::Pending => this.expired(cx),
@@ -265,7 +281,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Idle<S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Idle<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Idle<'_, S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

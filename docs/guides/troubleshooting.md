@@ -129,6 +129,14 @@ To keep the real address from getting out when the VPN stops, see
   own connection by itself. Over WiFi Kite then goes on looking for the phone and connects again when it is
   back; Stop ends that.
 
+## Your phone has no Internet
+
+Kite says so when nothing has come back for 10 to 15 seconds. Turn on the phone's mobile data or WiFi, and check whether
+the data plan is used up: Android goes on showing a connection then.
+
+"No Internet through the VPN" means that the phone's VPN is on, but nothing comes back through it. Try another
+server in the VPN app, or turn the VPN off and on.
+
 ## No site opens with encrypted DNS on
 
 The Kite window says "Encrypted DNS gets no answer", and `kite status` "no server answers". The phone's network or VPN blocks the servers

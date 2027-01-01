@@ -10,7 +10,7 @@ use std::future::{poll_fn, Future};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -55,7 +55,8 @@ type OpenRequest = oneshot::Sender<yamux::Stream>;
 /// flow to port 53 is answered by [`dot`] through the same tunnel, and none of them goes on as it is.
 pub struct Dns {
     on: watch::Sender<bool>,
-    error: Mutex<Option<String>>,
+    /// With when it began.
+    error: Mutex<Option<(String, Instant)>>,
     /// "Block Microsoft connections" is up: the names of its list do not exist, encrypted or not.
     refuses: AtomicBool,
 }
@@ -102,14 +103,47 @@ impl Dns {
         let _ = self.on.subscribe().wait_for(|on| *on).await;
     }
 
-    /// Why no server answers, while it is on.
-    pub fn error(&self) -> Option<String> {
+    /// Why no server answers, while it is on and has been so for `lasting`.
+    pub fn error(&self, lasting: Duration) -> Option<String> {
         let error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
-        error.clone().filter(|_| self.on())
+        let (why, since) = error.as_ref().filter(|_| self.on())?;
+        (since.elapsed() >= lasting).then(|| why.clone())
     }
 
     fn say(&self, error: Option<String>) {
-        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = error;
+        let mut now = self.error.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = now.as_ref().map_or_else(Instant::now, |(_, since)| *since);
+        *now = error.map(|why| (why, since));
+    }
+}
+
+/// What the phone last said of its Internet on this tunnel, see `kite_relay::net`.
+#[derive(Default)]
+pub struct PhoneNet(AtomicU8);
+
+impl PhoneNet {
+    /// Set once the phone said something; one from before it never does.
+    const TOLD: u8 = 0x80;
+
+    fn hear(&self, facts: Option<u8>) {
+        let facts = facts.map_or(0, |facts| facts | Self::TOLD);
+        self.0.store(facts, Ordering::Relaxed);
+    }
+
+    fn has(&self, fact: u8) -> bool {
+        self.0.load(Ordering::Relaxed) & fact != 0
+    }
+
+    pub fn told(&self) -> bool {
+        self.has(Self::TOLD)
+    }
+
+    pub fn vpn(&self) -> bool {
+        self.has(kite_relay::net::VPN)
+    }
+
+    pub fn no_internet(&self) -> bool {
+        self.has(kite_relay::net::NO_INTERNET)
     }
 }
 
@@ -352,7 +386,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
 
 /// Serves local connections from `source` through a tunnel to the relay until the tunnel fails
 /// or `shutdown` completes (`Ok`). `active` tracks the number of open streams and `bytes` what
-/// they carry. `dns` decides what happens to in-memory flows to port 53. The source stays open when
+/// they carry. `dns` decides what happens to in-memory flows to port 53, and `net` gets what the phone says of
+/// its Internet. The source stays open when
 /// this returns, so the caller can serve it through a new tunnel.
 pub async fn run<T>(
     tunnel: T,
@@ -360,11 +395,13 @@ pub async fn run<T>(
     active: Arc<AtomicUsize>,
     bytes: Arc<Bytes>,
     dns: Arc<Dns>,
+    net: Arc<PhoneNet>,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
+    net.hear(None);
     let (opener, requests) = mpsc::channel::<OpenRequest>(1);
     let driver = drive(tunnel, requests);
     tokio::pin!(driver, shutdown);
@@ -393,6 +430,7 @@ where
         bytes.clone(),
         dns.clone(),
     ));
+    resolver.spawn(hear_phone(opener.clone(), net));
     let ask = Askers {
         encrypted: ask,
         plain: ask_plain,
@@ -451,9 +489,39 @@ async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Muxed> {
 
 /// Asks the phone how many streams it takes; `None` from one that does not know the question.
 async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
+    let (_, limit) = ask_phone(&opener, kite_relay::LIMIT_ADDR).await?;
+    Some(usize::from(limit))
+}
+
+/// Keeps `net` at what the phone says of its Internet, until the tunnel is gone. A phone that does not know
+/// the question is asked once.
+async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
+    let mut knows = false;
+    loop {
+        let next = Instant::now() + Duration::from_secs(10);
+        match ask_phone(&opener, kite_relay::NET_ADDR).await {
+            Some((mut s, port)) if port == kite_relay::NET_ADDR.port() => {
+                knows = true;
+                let mut said = [0; 64];
+                // Only the last byte counts, however many it sends.
+                while let Ok(n @ 1..) = s.read(&mut said).await {
+                    net.hear(said[..n].last().copied());
+                }
+            }
+            _ if knows => net.hear(None),
+            _ => return,
+        }
+        // The phone ends the stream after minutes, so one that ends it at once is not asked all the time.
+        tokio::time::sleep_until(next).await;
+    }
+}
+
+/// Opens a stream to one of the phone's own addresses: the stream, and the port in the answer. `None` from a
+/// phone that does not know `to`.
+async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, to: SocketAddr) -> Option<(Muxed, u16)> {
     let ask = async {
-        let mut s = open(&opener).await?;
-        let SocketAddr::V4(to) = kite_relay::LIMIT_ADDR else {
+        let mut s = open(opener).await?;
+        let SocketAddr::V4(to) = to else {
             return None;
         };
         let mut request = vec![5, 1, 0, 5, 1, 0, 1];
@@ -463,7 +531,7 @@ async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
         let mut reply = [0; 12];
         s.read_exact(&mut reply).await.ok()?;
         (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
-            .then(|| usize::from(u16::from_be_bytes([reply[10], reply[11]])))
+            .then(|| (s, u16::from_be_bytes([reply[10], reply[11]])))
     };
     tokio::time::timeout(Duration::from_secs(15), ask)
         .await
@@ -1061,8 +1129,9 @@ pub(crate) mod tests {
         let (stop, stopped) = oneshot::channel::<()>();
         let dns = Arc::new(Dns::default());
         let (a, b, d) = (active.clone(), bytes.clone(), dns.clone());
+        let net = Arc::default();
         let task = tokio::spawn(async move {
-            run(tunnel, &mut source, a, b, d, async {
+            run(tunnel, &mut source, a, b, d, net, async {
                 let _ = stopped.await;
             })
             .await
@@ -1130,7 +1199,7 @@ pub(crate) mod tests {
                         s.read_exact(&mut ip).await.unwrap();
                         SocketAddr::from((ip, s.read_u16().await.unwrap()))
                     };
-                    if to == kite_relay::LIMIT_ADDR {
+                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
                         return;
                     }
                     let granted = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -1167,7 +1236,7 @@ pub(crate) mod tests {
             assert_eq!(answer[4..6], [0x81, 0x82]);
             assert_eq!(answer[6..], LOOKUP[6..]);
         }
-        assert!(p.dns.error().is_some());
+        assert!(p.dns.error(Duration::ZERO).is_some());
         let seen = std::mem::take(&mut *noted.lock().unwrap());
         assert!(seen.len() >= 3);
         for (to, sent) in seen {
@@ -1185,7 +1254,7 @@ pub(crate) mod tests {
         assert_eq!(s.read(&mut [0; 1]).await.unwrap(), 0);
         // Off, for the running tunnel: as before.
         p.dns.set(false);
-        assert_eq!(p.dns.error(), None);
+        assert_eq!(p.dns.error(Duration::ZERO), None);
         let plain = "192.0.2.9:53".parse().unwrap();
         let mut s = open_flow(&flows, plain).await;
         s.write_all(LOOKUP).await.unwrap();
@@ -1218,7 +1287,7 @@ pub(crate) mod tests {
                     s.read_exact(&mut request).await.unwrap();
                     let ip = [request[7], request[8], request[9], request[10]];
                     let to = SocketAddr::from((ip, u16::from_be_bytes([request[11], request[12]])));
-                    if to == kite_relay::LIMIT_ADDR {
+                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
                         return;
                     }
                     notes.lock().unwrap().push(to);

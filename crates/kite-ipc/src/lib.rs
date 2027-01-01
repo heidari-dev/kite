@@ -349,6 +349,12 @@ pub struct Status {
     /// Encrypted DNS is on and no server answers, and why; names do not resolve then.
     #[serde(default)]
     pub dns_error: Option<String>,
+    /// A VPN of the phone carries this connection.
+    #[serde(default)]
+    pub phone_vpn: bool,
+    /// The phone's Internet, or with `phone_vpn` the one behind the VPN, has not worked for a while.
+    #[serde(default)]
+    pub no_internet: bool,
     /// All traffic should go through the tunnel, and a network card carries some of it.
     #[serde(default)]
     pub around_tunnel: bool,
@@ -702,6 +708,8 @@ mod tests {
                 kill_switch_setting: None,
                 encrypted_dns: true,
                 dns_error: Some("timed out".into()),
+                phone_vpn: true,
+                no_internet: false,
                 around_tunnel: false,
                 block_microsoft: Some(true),
                 block_microsoft_error: Some("the filtering engine is not running".into()),
