@@ -333,6 +333,8 @@ mod tests {
     fn up(cfg: &Config) -> Arc<Test> {
         let vpn = Arc::new(Test::default());
         cfg.net.set_vpn(Some(vpn.clone()));
+        // As the stream that tells the computer does.
+        cfg.steady.look(&cfg.net);
         vpn
     }
 
@@ -344,14 +346,16 @@ mod tests {
         let mut request = vec![5, 1, 0, 5, 1, 0];
         socks5::put_address(&mut request, to);
         client.write_all(&request).await.unwrap();
+        let mut greeting = [0; 2];
+        client.read_exact(&mut greeting).await.unwrap();
         client
     }
 
     /// The code of the answer.
     async fn answer(client: &mut DuplexStream) -> u8 {
-        let mut reply = [0; 12];
+        let mut reply = [0; 10];
         client.read_exact(&mut reply).await.unwrap();
-        reply[3]
+        reply[1]
     }
 
     async fn is_quiet(client: &mut DuplexStream) -> bool {
