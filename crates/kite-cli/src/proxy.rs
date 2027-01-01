@@ -186,12 +186,26 @@ impl PhoneNet {
         self.steady.send_if_modified(|steady| {
             let news = *steady != on;
             if news {
-                self.known.store(false, Ordering::Relaxed);
-                self.seen.store(false, Ordering::Relaxed);
+                self.forget();
             }
             *steady = on;
             news
         });
+    }
+
+    /// Goes on where the connection before was: its link was lost for long, and this one starts by itself.
+    pub fn follow(&self, before: &Self) {
+        if *self.steady.borrow() && *before.steady.borrow() {
+            for (flag, was) in [(&self.known, &before.known), (&self.seen, &before.seen)] {
+                flag.store(was.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The connection is over, and the next one starts from nothing.
+    pub fn forget(&self) {
+        self.known.store(false, Ordering::Relaxed);
+        self.seen.store(false, Ordering::Relaxed);
     }
 
     pub fn old_phone(&self) -> bool {
@@ -1436,6 +1450,32 @@ pub(crate) mod tests {
             }
         });
         asked
+    }
+
+    #[test]
+    fn only_a_connection_that_starts_by_itself_goes_on_waiting() {
+        let steady = || {
+            let net = PhoneNet::default();
+            net.set_steady(true);
+            net
+        };
+        let net = steady();
+        assert_eq!(net.wish(), Wish::On);
+        net.hear(Some(net::VPN));
+        // The link is lost.
+        net.hear(None);
+        assert_eq!(net.wish(), Wish::AgainInVpn);
+        let next = steady();
+        next.follow(&net);
+        assert_eq!(next.wish(), Wish::AgainInVpn);
+        // "Go on without VPN", or a Disconnect.
+        net.set_steady(false);
+        next.forget();
+        for before in [net, next] {
+            let next = steady();
+            next.follow(&before);
+            assert_eq!(next.wish(), Wish::On);
+        }
     }
 
     #[tokio::test]

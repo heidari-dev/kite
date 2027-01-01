@@ -472,6 +472,9 @@ it on while a VPN is there makes the open connections start again once.
 - A short loss is not shown. After 30 s the window asks, and `kite status` says so. `kite steady go-on` lets this
   connection go on without the VPN. The next one waits again.
 - It holds through a lost link to the phone and when Kite's app on the phone is started anew.
+- It is not the kill switch, which acts on the computer when the phone is gone and does not guard against the phone's VPN
+  going away. Both can be on together: `go-on` never lifts the kill switch, and `kite disconnect` never turns this option
+  off. If the phone is lost while Kite waits, the kill switch blocks; once the phone is back, Kite waits again.
 - It needs a phone app that knows it; `kite status` tells if not, and everything is as without it. iPhones do not.
 
 ## kite block-microsoft

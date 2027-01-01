@@ -210,6 +210,16 @@ fn changes_trust(req: &Request) -> bool {
     )
 }
 
+/// Who wants a connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The user at this computer.
+    Here,
+    ByPhone,
+    /// It starts by itself: a cable was plugged in, or a lost phone is back.
+    ByNobody,
+}
+
 /// What the log says of a request, without keys, codes, addresses or the caller's identity (CodeQL treats
 /// peer credentials as secrets). None for one that changes nothing, such as the window's looks each second.
 fn log_line(req: &Request) -> Option<String> {
@@ -802,7 +812,14 @@ impl Daemon {
         kill_switch: bool,
         listen: Option<SocketAddr>,
     ) -> Response {
-        self.start_connection(transport, mode, kill_switch, listen, false, kill_switch)
+        self.start_connection(
+            transport,
+            mode,
+            kill_switch,
+            listen,
+            Asked::Here,
+            kill_switch,
+        )
     }
 
     /// The kill switch of a connection that nobody at this computer asks for right now: as the user set it, or
@@ -824,7 +841,12 @@ impl Daemon {
             return Response::err("not a connection");
         };
         let armed = kill_switch || mode == Mode::Tun && crate::tun::blocked().await.unwrap_or(true);
-        self.start_connection(transport, mode, armed, listen, from_phone, kill_switch)
+        let asked = if from_phone {
+            Asked::ByPhone
+        } else {
+            Asked::ByNobody
+        };
+        self.start_connection(transport, mode, armed, listen, asked, kill_switch)
     }
 
     fn start_connection(
@@ -833,11 +855,11 @@ impl Daemon {
         mode: Mode,
         kill_switch: bool,
         listen: Option<SocketAddr>,
-        from_phone: bool,
+        asked: Asked,
         remembered_kill_switch: bool,
     ) -> Response {
         let mut inner = self.inner();
-        if from_phone && (!self.store.allow_phone_connect() || inner.phone_held) {
+        if asked == Asked::ByPhone && (!self.store.allow_phone_connect() || inner.phone_held) {
             return Response::err("connections requested by a phone are disabled");
         }
         if inner.closing {
@@ -879,6 +901,9 @@ impl Daemon {
         let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
         shared.net.set_steady(self.store.steady());
+        if let Some(old) = inner.session.as_ref().filter(|_| asked != Asked::Here) {
+            shared.net.follow(&old.shared.net);
+        }
         // Nothing is connected yet, so nothing to put up that could fail.
         let _ = shared.microsoft.set(self.store.block_microsoft());
         let (stop, stopped) = oneshot::channel();
