@@ -26,7 +26,7 @@ pub mod wifi;
 
 /// Most concurrent streams (TCP connections plus UDP gateways) per tunnel; one more is reset. A busy
 /// computer needs several hundred. Each stream may buffer up to 256 KiB, but only while its target
-/// takes no data, so a paired computer can make the phone hold at most 260 MiB, [`SPARE_WINDOW`] included.
+/// takes no data, so a paired computer can make the phone hold at most 257 MiB, [`SPARE_WINDOW`] included.
 pub const MAX_STREAMS: usize = 1024;
 
 /// SOCKS5 CONNECT target that answers with the stream limit, as the port of the bound address. Phones
@@ -39,7 +39,7 @@ pub const DNS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0
 
 /// What the streams of a tunnel together may have on its way beyond yamux's 256 KiB each. Yamux gives it to those
 /// that are held up by the link's round trip, as on busy WiFi, where 256 KiB allow one of them 100 Mbit/s at 20 ms.
-pub const SPARE_WINDOW: usize = 4 << 20;
+pub const SPARE_WINDOW: usize = 1 << 20;
 
 /// How long a tunnel that this side ends waits for the computer to hang up.
 const GOODBYE: Duration = Duration::from_secs(1);
