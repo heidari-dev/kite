@@ -26,11 +26,13 @@ const NEWS: Duration = Duration::from_secs(1);
 pub trait Vpn: Send + Sync {
     /// Ties a socket that is not connected yet to this network for good. False if the network is gone.
     fn tie(&self, fd: i32) -> bool;
+    /// The phone's IPv4 or IPv6 address in the VPN.
+    fn source(&self, v6: bool) -> Option<IpAddr>;
     /// Looks a name up on this network and no other, waiting for the answer. Empty if there is none.
     fn look_up(&self, name: String) -> Vec<IpAddr>;
 }
 
-/// What a computer wants of its tunnel; each has an address of its own, so there is nothing to parse.
+/// What a computer wants of its tunnel, said after [`crate::OWN`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     /// The option is on, and the user has just connected.
@@ -46,13 +48,12 @@ pub enum Wish {
 impl Wish {
     const ALL: [Self; 4] = [Self::On, Self::Again, Self::AgainInVpn, Self::Off];
 
-    /// The CONNECT target that says it. Answered like [`crate::LIMIT_ADDR`], with the address itself.
-    pub fn address(self) -> SocketAddr {
-        SocketAddr::new(crate::LIMIT_ADDR.ip(), 7303 + self as u16)
+    pub fn code(self) -> u8 {
+        crate::TELL_NET + 1 + self as u8
     }
 
-    pub(crate) fn of(address: SocketAddr) -> Option<Self> {
-        Self::ALL.into_iter().find(|w| w.address() == address)
+    pub(crate) fn of(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.code() == code)
     }
 }
 
@@ -226,8 +227,8 @@ impl Steady {
 }
 
 impl Way {
-    /// Ties `socket` to this way. Nothing may have been sent on it.
-    pub(crate) fn tie(&self, socket: &Socket) -> io::Result<()> {
+    /// Ties a new `socket` for `to` to this way.
+    pub(crate) fn tie(&self, socket: &Socket, to: SocketAddr) -> io::Result<()> {
         let Self::Vpn(vpn) = self else {
             return Ok(());
         };
@@ -239,11 +240,15 @@ impl Way {
             let _ = socket;
             -1
         };
-        if vpn.tie(fd) {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::NetworkDown.into())
+        if !vpn.tie(fd) {
+            return Err(io::ErrorKind::NetworkDown.into());
         }
+        // While a VPN is being taken down, Android may for a moment send what was meant for it over the network
+        // below (the rule for VPNs that carry a part only). The address goes with the VPN's card, and without it the
+        // system finds no way for this socket.
+        let source = vpn.source(to.is_ipv6());
+        let source = source.ok_or(io::ErrorKind::NetworkUnreachable)?;
+        socket.bind(&SocketAddr::new(source, 0).into())
     }
 
     pub(crate) async fn connect(&self, to: SocketAddr) -> io::Result<TcpStream> {
@@ -252,7 +257,7 @@ impl Way {
         }
         let socket = Socket::new(Domain::for_address(to), Type::STREAM, None)?;
         socket.set_nonblocking(true)?;
-        self.tie(&socket)?;
+        self.tie(&socket, to)?;
         TcpSocket::from_std_stream(socket.into()).connect(to).await
     }
 
@@ -295,6 +300,10 @@ mod tests {
         fn tie(&self, _: i32) -> bool {
             self.tied.fetch_add(1, Ordering::Relaxed);
             !self.gone.load(Ordering::Relaxed)
+        }
+
+        fn source(&self, v6: bool) -> Option<IpAddr> {
+            (!v6).then_some([127, 0, 0, 1].into())
         }
 
         fn look_up(&self, name: String) -> Vec<IpAddr> {
@@ -340,9 +349,20 @@ mod tests {
         timeout(Duration::from_millis(300), read).await.is_err()
     }
 
+    /// A stream of the computer's Kite itself.
+    async fn own(cfg: &Config, what: u8) -> DuplexStream {
+        let (mut client, server) = duplex(64);
+        let cfg = cfg.clone();
+        tokio::spawn(async move { socks5::serve(server, &cfg).await });
+        client.write_all(&[crate::OWN, what]).await.unwrap();
+        let mut reply = [0; 2];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [crate::OWN, what]);
+        client
+    }
+
     async fn say(cfg: &Config, wish: Wish) {
-        let mut client = ask(cfg, wish.address()).await;
-        assert_eq!(answer(&mut client).await, 0);
+        own(cfg, wish.code()).await;
     }
 
     #[tokio::test]
@@ -465,8 +485,7 @@ mod tests {
         cfg.net.tell(net::VPN);
         say(&cfg, Wish::On).await;
         up(&cfg);
-        let mut told = ask(&cfg, crate::NET_ADDR).await;
-        assert_eq!(answer(&mut told).await, 0);
+        let mut told = own(&cfg, crate::TELL_NET).await;
         assert_eq!(told.read_u8().await.unwrap(), net::VPN);
         // Short losses look as before.
         cfg.net.set_vpn(None);

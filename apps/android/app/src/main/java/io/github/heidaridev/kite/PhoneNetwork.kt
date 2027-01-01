@@ -43,7 +43,9 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     // The ones below belong to `thread`.
     private var network: Network? = null
-    private var vpn: Network? = null
+
+    /** The VPN that carries the relay, and the relay's addresses in it. */
+    private var vpn: Pair<Network, List<String>>? = null
     private var stale = false
     private var offlineSince = 0L
     private var down = false
@@ -103,7 +105,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         // First: a tunnel that goes out through the VPN only has to know which one that is.
         val carrier = carrier(relay)
         if (carrier != vpn) {
-            relay.setVpn(carrier?.let(::Path))
+            relay.setVpn(carrier?.let { Path(it.first) }, carrier?.second.orEmpty())
             vpn = carrier
         }
         stale = false
@@ -142,13 +144,15 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
      * The VPN that the relay's connections leave through: one may be on and leave this app out, or take
      * only a few addresses. So it is the address they leave from that counts.
      */
-    private fun carrier(relay: Relay): Network? {
-        val from = relay.sourceAddresses().map { InetAddress.getByName(it) }
-        if (from.isEmpty()) return null
-        return networks().firstOrNull { (network, capabilities) ->
+    private fun carrier(relay: Relay): Pair<Network, List<String>>? {
+        val sources = relay.sourceAddresses()
+        if (sources.isEmpty()) return null
+        val from = sources.map { InetAddress.getByName(it) }
+        val network = networks().firstOrNull { (network, capabilities) ->
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }.containsAll(from)
         }?.first
+        return network?.let { it to sources }
     }
 
     /** The network of a VPN, for the relay: once it is gone nothing on it works, and nothing takes another way. */

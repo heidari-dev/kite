@@ -36,6 +36,8 @@ const REP_ATYP_UNSUPPORTED: u8 = 8;
 pub(crate) enum Target {
     Ip(SocketAddr),
     Domain(String, u16),
+    /// Not a target: the computer's Kite wants this of the phone, see [`crate::OWN`].
+    Own(u8),
 }
 
 /// Serves one SOCKS5 session on `client`: handshake, connect from this process, then relay
@@ -64,16 +66,22 @@ where
         timeout(cfg.connect_timeout, reply(&mut client, REP_OK, None)).await??;
         return names::serve(Idle::new(client, cfg.idle_timeout), cfg).await;
     }
-    if target == Target::Ip(crate::NET_ADDR) {
-        let answer = reply(&mut client, REP_OK, Some(crate::NET_ADDR));
-        timeout(cfg.connect_timeout, answer).await??;
-        return net::serve(client, cfg).await;
-    }
-    if let Target::Ip(to) = target {
-        if let Some(wish) = Wish::of(to) {
+    if let Target::Own(what) = target {
+        let wish = Wish::of(what);
+        if let Some(wish) = wish {
             cfg.steady.wish(wish, &cfg.net);
-            return timeout(cfg.connect_timeout, reply(&mut client, REP_OK, Some(to))).await?;
+        } else if what != crate::TELL_NET {
+            return Err(invalid("unknown wish"));
         }
+        let answer = async {
+            client.write_all(&[crate::OWN, what]).await?;
+            client.flush().await
+        };
+        timeout(cfg.connect_timeout, answer).await??;
+        if wish.is_some() {
+            return timeout(cfg.connect_timeout, client.shutdown()).await?;
+        }
+        return net::serve(client, cfg).await;
     }
     // While the phone's VPN is waited for, and again if it goes away before the target is reached.
     let waited = Instant::now() + steady::PATIENCE;
@@ -126,6 +134,9 @@ where
 {
     let mut head = [0u8; 2];
     s.read_exact(&mut head).await?;
+    if head[0] == crate::OWN {
+        return Ok(Target::Own(head[1]));
+    }
     if head[0] != VER {
         return Err(invalid("not a SOCKS5 client"));
     }
@@ -190,6 +201,7 @@ pub(crate) async fn resolve(target: &Target, way: &Way) -> io::Result<Vec<Socket
             let with_port = |ip| SocketAddr::new(ip, *port);
             Ok(found.into_iter().map(with_port).collect())
         }
+        Target::Own(_) => Err(ErrorKind::InvalidInput.into()),
     }
 }
 

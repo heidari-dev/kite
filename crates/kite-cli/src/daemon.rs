@@ -901,8 +901,9 @@ impl Daemon {
         let shared = Arc::new(Shared::counting(self.data.clone()));
         shared.dns.set(self.store.encrypted_dns());
         shared.net.set_steady(self.store.steady());
-        if let Some(old) = inner.session.as_ref().filter(|_| asked != Asked::Here) {
-            shared.net.follow(&old.shared.net);
+        if asked != Asked::Here {
+            let before = inner.session.as_ref().map(|old| &*old.shared.net);
+            shared.net.follow(before);
         }
         // Nothing is connected yet, so nothing to put up that could fail.
         let _ = shared.microsoft.set(self.store.block_microsoft());

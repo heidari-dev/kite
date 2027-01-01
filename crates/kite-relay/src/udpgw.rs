@@ -176,6 +176,13 @@ async fn send(
     let Some(way) = cfg.steady.now(&cfg.net) else {
         return Ok(());
     };
+    // Not on a socket from before the VPN that now counts.
+    if sessions
+        .get(&id)
+        .is_some_and(|s| cfg.steady.is_closed(&s.way, &cfg.net))
+    {
+        sessions.remove(&id);
+    }
     let full = sessions.len() >= MAX_SESSIONS;
     let session = match sessions.entry(id) {
         Entry::Occupied(e) if e.get().target == target => e.into_mut(),
@@ -218,12 +225,15 @@ async fn open(id: u16, target: Target, cfg: &Config, way: Way) -> io::Result<Ses
     // iOS and macOS cap datagrams at the send buffer size, 9216 bytes by default.
     sock.set_send_buffer_size(u16::MAX as usize)?;
     sock.set_nonblocking(true)?;
-    way.tie(&sock)?;
-    let any: IpAddr = match peer {
-        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    sock.bind(&SocketAddr::new(any, 0).into())?;
+    if let Way::Any = way {
+        let any: IpAddr = match peer {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        sock.bind(&SocketAddr::new(any, 0).into())?;
+    } else {
+        way.tie(&sock, peer)?;
+    }
     let sock = UdpSocket::from_std(sock.into())?;
     sock.connect(peer).await?;
 

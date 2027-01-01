@@ -187,18 +187,20 @@ impl PhoneNet {
             let news = *steady != on;
             if news {
                 self.forget();
+                // The phone says it again only when it changes.
+                self.seen.store(on && self.vpn(), Ordering::Relaxed);
             }
             *steady = on;
             news
         });
     }
 
-    /// Goes on where the connection before was: its link was lost for long, and this one starts by itself.
-    pub fn follow(&self, before: &Self) {
-        if *self.steady.borrow() && *before.steady.borrow() {
-            for (flag, was) in [(&self.known, &before.known), (&self.seen, &before.seen)] {
-                flag.store(was.load(Ordering::Relaxed), Ordering::Relaxed);
-            }
+    /// For a connection that starts by itself. `before` ended with a lost link, or there is none and the phone
+    /// remembers: this computer, or Kite on it, may have crashed.
+    pub fn follow(&self, before: Option<&Self>) {
+        self.known.store(true, Ordering::Relaxed);
+        if before.is_some_and(|b| *b.steady.borrow() && b.seen.load(Ordering::Relaxed)) {
+            self.seen.store(true, Ordering::Relaxed);
         }
     }
 
@@ -511,7 +513,7 @@ where
     resolver.spawn(keep_steady(opener.clone(), net.clone(), settled));
     let mut ready = false;
     let ask = Askers {
-        net,
+        net: net.clone(),
         encrypted: ask,
         plain: ask_plain,
     };
@@ -557,6 +559,14 @@ where
             () = &mut shutdown => {
                 conns.shutdown().await;
                 resolver.shutdown().await;
+                // The user ended it, so the phone need not remember that a VPN carried it.
+                if *net.steady.borrow() {
+                    let off = ask_phone(&opener, Wish::Off.code());
+                    tokio::select! {
+                        _ = &mut driver => return Ok(()),
+                        _ = tokio::time::timeout(Duration::from_millis(500), off) => {}
+                    }
+                }
                 drop(opener);
                 // The relay gets a clean close unless it stopped answering.
                 let _ = tokio::time::timeout(Duration::from_secs(2), driver).await;
@@ -575,8 +585,23 @@ async fn open(opener: &mpsc::Sender<OpenRequest>) -> Option<Muxed> {
 
 /// Asks the phone how many streams it takes; `None` from one that does not know the question.
 async fn ask_limit(opener: mpsc::Sender<OpenRequest>) -> Option<usize> {
-    let (_, limit) = ask_phone(&opener, kite_relay::LIMIT_ADDR).await?;
-    Some(usize::from(limit))
+    let ask = async {
+        let mut s = open(&opener).await?;
+        let SocketAddr::V4(to) = kite_relay::LIMIT_ADDR else {
+            return None;
+        };
+        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
+        request.extend_from_slice(&to.ip().octets());
+        request.extend_from_slice(&to.port().to_be_bytes());
+        s.write_all(&request).await.ok()?;
+        let mut reply = [0; 12];
+        s.read_exact(&mut reply).await.ok()?;
+        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
+            .then(|| usize::from(u16::from_be_bytes([reply[10], reply[11]])))
+    };
+    tokio::time::timeout(Duration::from_secs(15), ask)
+        .await
+        .ok()?
 }
 
 /// Keeps `net` at what the phone says of its Internet, until the tunnel is gone. A phone that does not know
@@ -585,8 +610,8 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
     let mut knows = false;
     loop {
         let next = Instant::now() + Duration::from_secs(10);
-        match ask_phone(&opener, kite_relay::NET_ADDR).await {
-            Some((mut s, port)) if port == kite_relay::NET_ADDR.port() => {
+        match ask_phone(&opener, kite_relay::TELL_NET).await {
+            Some(mut s) => {
                 knows = true;
                 let mut said = [0; 64];
                 // Only the last byte counts, however many it sends.
@@ -601,9 +626,6 @@ async fn hear_phone(opener: mpsc::Sender<OpenRequest>, net: Arc<PhoneNet>) {
         tokio::time::sleep_until(next).await;
     }
 }
-
-/// How long a new connection is held up by a phone that may not know of "Steady connection".
-const OLD_PHONE_WAIT: Duration = Duration::from_secs(3);
 
 /// Tells the phone of "Steady connection" before anything goes out, and whenever it changes. Drops `settled` if
 /// the phone does not confirm that it still keeps this session to its VPN: then nothing may go out.
@@ -620,24 +642,16 @@ async fn keep_steady(
         steady.mark_unchanged();
         let wish = net.wish();
         if told || wish != Wish::Off {
-            let to = wish.address();
-            let ask = ask_phone(&opener, to);
-            tokio::pin!(ask);
-            let said = match tokio::time::timeout(OLD_PHONE_WAIT, &mut ask).await {
-                Ok(said) => said,
-                Err(_) => {
-                    if wish == Wish::On {
-                        settle();
-                    }
-                    ask.await
-                }
-            };
-            let said = said.is_some_and(|(_, port)| port == to.port());
+            let asked = Instant::now();
+            let said = ask_phone(&opener, wish.code()).await.is_some();
             net.old.store(!said, Ordering::Relaxed);
             if said {
                 told = true;
                 net.known.store(wish != Wish::Off, Ordering::Relaxed);
-            } else if matches!(wish, Wish::Again | Wish::AgainInVpn) {
+            } else if wish == Wish::AgainInVpn
+                || wish == Wish::Again && asked.elapsed() > Duration::from_secs(5)
+            {
+                // A phone that does not know the option says no at once. This one does, or says nothing.
                 return;
             }
         }
@@ -648,22 +662,16 @@ async fn keep_steady(
     }
 }
 
-/// Opens a stream to one of the phone's own addresses: the stream, and the port in the answer. `None` from a
-/// phone that does not know `to`.
-async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, to: SocketAddr) -> Option<(Muxed, u16)> {
+/// Opens a stream for Kite itself, see [`kite_relay::OWN`]. `None` from a phone that does not know `what`.
+async fn ask_phone(opener: &mpsc::Sender<OpenRequest>, what: u8) -> Option<Muxed> {
     let ask = async {
         let mut s = open(opener).await?;
-        let SocketAddr::V4(to) = to else {
-            return None;
-        };
-        let mut request = vec![5, 1, 0, 5, 1, 0, 1];
-        request.extend_from_slice(&to.ip().octets());
-        request.extend_from_slice(&to.port().to_be_bytes());
+        let request = [kite_relay::OWN, what];
         s.write_all(&request).await.ok()?;
-        let mut reply = [0; 12];
+        s.flush().await.ok()?;
+        let mut reply = [0; 2];
         s.read_exact(&mut reply).await.ok()?;
-        (reply[3] == 0 && reply[5] == 1 && reply[6..10] == to.ip().octets())
-            .then(|| (s, u16::from_be_bytes([reply[10], reply[11]])))
+        (reply == request).then_some(s)
     };
     tokio::time::timeout(Duration::from_secs(15), ask)
         .await
@@ -1002,7 +1010,8 @@ async fn pipe<L>(
     // No stream is opened before the client speaks, so idle connections cannot hold slots forever.
     let mut first = [0u8; 512];
     let n = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, local.read(&mut first)).await {
-        Ok(Ok(n)) if n > 0 => n,
+        // Only SOCKS5 goes on: what Kite itself asks of the phone starts otherwise.
+        Ok(Ok(n)) if n > 0 && first[0] == 5 => n,
         _ => return,
     };
     let gone = async {
@@ -1341,7 +1350,7 @@ pub(crate) mod tests {
                         s.read_exact(&mut ip).await.unwrap();
                         SocketAddr::from((ip, s.read_u16().await.unwrap()))
                     };
-                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
+                    if to == kite_relay::LIMIT_ADDR {
                         return;
                     }
                     let granted = [5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -1429,7 +1438,7 @@ pub(crate) mod tests {
                     s.read_exact(&mut request).await.unwrap();
                     let ip = [request[7], request[8], request[9], request[10]];
                     let to = SocketAddr::from((ip, u16::from_be_bytes([request[11], request[12]])));
-                    if [kite_relay::LIMIT_ADDR, kite_relay::NET_ADDR].contains(&to) {
+                    if to == kite_relay::LIMIT_ADDR {
                         return;
                     }
                     notes.lock().unwrap().push(to);
@@ -1466,16 +1475,35 @@ pub(crate) mod tests {
         net.hear(None);
         assert_eq!(net.wish(), Wish::AgainInVpn);
         let next = steady();
-        next.follow(&net);
+        next.follow(Some(&net));
         assert_eq!(next.wish(), Wish::AgainInVpn);
         // "Go on without VPN", or a Disconnect.
         net.set_steady(false);
         next.forget();
         for before in [net, next] {
             let next = steady();
-            next.follow(&before);
-            assert_eq!(next.wish(), Wish::On);
+            next.follow(Some(&before));
+            assert_eq!(next.wish(), Wish::Again);
         }
+        // Turned on while a VPN is there.
+        let net = PhoneNet::default();
+        net.hear(Some(net::VPN));
+        net.set_steady(true);
+        assert_eq!(net.wish(), Wish::AgainInVpn);
+    }
+
+    /// What Kite itself asks of the phone is out of reach for programs, a web page's included.
+    #[tokio::test]
+    async fn programs_reach_the_phone_with_socks5_only() {
+        let (tunnel, _relay) = relay();
+        let p = proxy(tunnel).await;
+        let mut s = TcpStream::connect(p.addr).await.unwrap();
+        s.write_all(&[kite_relay::OWN, kite_relay::TELL_NET])
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = s.read_to_end(&mut got).await;
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[tokio::test]
