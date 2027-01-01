@@ -284,6 +284,17 @@ try:
     ask("set_auto_connect", on=True)
     time.sleep(5)  # auto-connect has seen the tunnel up
 
+    # The phone loses its Internet: the computer hears it once it lasts, and that it is back.
+    if status()["phone_vpn"] or status()["no_internet"]:
+        fail(f"wrong about the phone: {status()}")
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    time.sleep(6)
+    if status()["no_internet"]:
+        fail("a short loss is told")
+    until("the computer hears that the phone has no Internet", lambda: status()["no_internet"], 12)
+    adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+    until("and that it is back", lambda: not status()["no_internet"], 40)
+
     ask("disconnect")
     stays_idle("Disconnect on the computer, with auto-connect on")
     connect_from_phone()

@@ -327,6 +327,7 @@ mod tests {
                 active,
                 bytes,
                 dns,
+                Arc::default(),
                 std::future::pending(),
             )
             .await

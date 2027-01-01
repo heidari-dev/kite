@@ -39,6 +39,7 @@ class RelayService : Service() {
     private var wifiAt = 0L
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var network: PhoneNetwork? = null
 
     private val tick = object : Runnable {
         override fun run() {
@@ -108,6 +109,8 @@ class RelayService : Service() {
         watchingCable = true
         handler.removeCallbacks(tick)
         handler.post(tick)
+        val network = PhoneNetwork(this) { running }
+        this.network = network
         val context = applicationContext
         worker.execute {
             if (active !== this) return@execute
@@ -127,6 +130,7 @@ class RelayService : Service() {
                 paired = peers
                 loaded = true
                 running = started
+                network.look()
                 if (active === this) WifiShare.sync(context, started)
             } catch (e: Exception) {
                 fail(e)
@@ -143,6 +147,8 @@ class RelayService : Service() {
         if (watchingCable) unregisterReceiver(cable)
         watchingCable = false
         handler.removeCallbacks(tick)
+        network?.close()
+        network = null
         release()
         val context = applicationContext
         worker.execute {
