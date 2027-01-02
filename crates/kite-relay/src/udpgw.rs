@@ -82,7 +82,7 @@ impl Session {
         let Ok(mine) = self.sock.local_addr() else {
             return false;
         };
-        net::source_to(self.peer).is_some_and(|now| now != mine.ip())
+        net::source_to(self.peer).is_some_and(|now| now != mine.ip().to_canonical())
     }
 }
 
