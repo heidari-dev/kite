@@ -2218,6 +2218,95 @@ mod tests {
     }
 
     #[test]
+    fn pictures() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        screen.set_size(PhysicalSize::new(396, 524));
+        ui.show().unwrap();
+        std::fs::create_dir_all("pictures").unwrap();
+        let mut kite = Kite::new();
+        let shot = |name: &str| {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+            for _ in 0..12 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, 396);
+                });
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if name.is_empty() {
+                return;
+            }
+            let mut out = b"P6 396 524 255\n".to_vec();
+            out.extend(pixels.iter().flat_map(|p| [p.r, p.g, p.b]));
+            std::fs::write(format!("pictures/{name}.ppm"), out).unwrap();
+        };
+        let _ = &mut kite;
+        let phones = |n: usize| {
+            let all = ["Anna's Galaxy A54", "Leo's Pixel 8", "The phone with the very long name of somebody's whole family"];
+            ModelRc::new(VecModel::from(all.iter().take(n).map(|name| PairedPhone { key: (*name).into(), name: (*name).into(), fingerprint: "51C2 0B7E 94AD 66F0".into() }).collect::<Vec<_>>()))
+        };
+        ui.set_version("0.1.0".into());
+        ui.set_counts_data(true);
+        ui.set_data_since("28 December".into());
+        ui.set_data_used("0.9 GB".into());
+        ui.set_data_limit_on(true);
+        ui.set_data_limit("5".into());
+        ui.set_steady(true);
+        ui.set_can_block_microsoft(true);
+        ui.set_allow_phone_connect(true);
+        ui.set_speed_limits(ModelRc::new(VecModel::from(vec![SharedString::from("No limit")])));
+        ui.set_pair_enabled(true);
+        for (theme, pick) in [("light", ThemePick::Light), ("dark", ThemePick::Dark)] {
+            apply_theme(&ui, pick);
+            for (name, way, count) in [("auto", 0, 1), ("usb", 1, 1), ("wifi", 2, 1), ("several", 0, 3), ("none", 0, 0)] {
+                ui.set_way(way);
+                ui.set_phones_note("No phone found. Plug it in with USB debugging turned on".into());
+                ui.set_paired_phones(phones(count));
+                ui.set_settings_page(true);
+                shot(&format!("settings-{name}-{theme}"));
+            }
+            ui.set_paired_phones(phones(3));
+            ui.set_sub("phones".into());
+            shot(&format!("settings-phones-{theme}"));
+            ui.set_sub("advanced".into());
+            shot(&format!("settings-advanced-{theme}"));
+            ui.set_settings_page(false);
+            ui.set_link_pill("WiFi · Waiting".into());
+            ui.set_headline("Phone not found on WiFi".into());
+            ui.set_detail("Open Kite on your phone and turn on Share over WiFi. If it has a VPN on, allow LAN access in it".into());
+            ui.set_next_label("Use the cable".into());
+            ui.set_other_label("Show me how".into());
+            shot(&format!("stuck-wifi-{theme}"));
+            ui.set_next_label("".into());
+            ui.set_link_pill("USB · Waiting".into());
+            ui.set_headline("Not connected".into());
+            ui.set_detail("The phone did not answer.\nOpen Kite on the phone and turn it on".into());
+            ui.set_details("Kite 0.1.0 · Windows\nTransport: USB · Mode: Full\nError: handshake timed out".into());
+            ui.set_details_title("Not connected".into());
+            ui.set_details_says("The phone did not answer.\nOpen Kite on the phone and turn it on".into());
+            ui.set_more_details(true);
+            ui.set_action_label("Try again".into());
+            ui.set_action_enabled(true);
+            shot(&format!("failed-{theme}"));
+            let at = |y: f32| {
+                let (position, button) = (LogicalPosition::new(198.0, y), PointerEventButton::Left);
+                screen.dispatch_event(WindowEvent::PointerMoved { position });
+                screen.dispatch_event(WindowEvent::PointerPressed { position, button });
+                screen.dispatch_event(WindowEvent::PointerReleased { position, button });
+            };
+            at(362.0);
+            shot(&format!("wrong-{theme}"));
+            ui.set_details("".into());
+            ui.set_settings_page(false);
+            ui.set_more_details(false);
+            shot("");
+        }
+    }
+
+    #[test]
     fn everyday_settings_fit_without_a_scroll() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
