@@ -14,6 +14,7 @@ import io.github.heidaridev.kite.ffi.VpnFacts
 import io.github.heidaridev.kite.ffi.VpnNetwork
 import java.io.IOException
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Callable
@@ -106,7 +107,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         // First: a tunnel that goes out through the VPN only has to know which one that is.
         val carrier = carrier(relay)
         if (carrier != vpn) {
-            relay.setVpn(carrier?.let { Path(it.network) }, VpnFacts(carrier?.addresses.orEmpty(), carrier?.card.orEmpty(), carrier?.dns.orEmpty()))
+            relay.setVpn(carrier?.let { Path(it.network) }, VpnFacts(carrier?.addresses.orEmpty(), carrier?.card.orEmpty(), carrier?.index?.toUInt() ?: 0u, carrier?.dns.orEmpty()))
             vpn = carrier
         }
         stale = false
@@ -159,12 +160,20 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         }?.first
         return network?.let {
             val link = connectivity.getLinkProperties(it)
-            Carrier(it, sources, link?.interfaceName.orEmpty(), link?.dnsServers.orEmpty().mapNotNull { server -> server.hostAddress })
+            val card = link?.interfaceName.orEmpty()
+            Carrier(it, sources, card, indexOf(card), link?.dnsServers.orEmpty().mapNotNull { server -> server.hostAddress })
         }
     }
 
-    /** A VPN that carries the relay, the relay's addresses in it, its interface and its name servers. */
-    private data class Carrier(val network: Network, val addresses: List<String>, val card: String, val dns: List<String>)
+    /** The system's number of an interface, or 0. */
+    private fun indexOf(card: String): Int = try {
+        NetworkInterface.getByName(card)?.index ?: 0
+    } catch (e: IOException) {
+        0 // it is just going away
+    }
+
+    /** A VPN that carries the relay, the relay's addresses in it, its interface with its number, and its name servers. */
+    private data class Carrier(val network: Network, val addresses: List<String>, val card: String, val index: Int, val dns: List<String>)
 
     /** The network of a VPN, for the relay: once it is gone nothing on it works, and nothing takes another way. */
     private class Path(private val network: Network) : VpnNetwork {

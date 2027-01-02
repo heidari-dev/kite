@@ -10,7 +10,7 @@ use crate::net::Net;
 use crate::noise::KEY_LEN;
 use socket2::{Domain, Socket, Type};
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -34,20 +34,50 @@ pub trait Vpn: Send + Sync {
     fn source(&self, v6: bool) -> Option<IpAddr>;
     /// The name of the VPN's network card.
     fn card(&self) -> &str;
+    /// The system's number of that card, which no other one gets later; 0 if it is not known.
+    fn index(&self) -> u32;
     /// The VPN's name servers; without any, lookups wait.
     fn servers(&self) -> &[SocketAddr];
 }
 
-/// Whether the system lets this app tie a socket to a network card, which Linux does from 5.7 on. Without it some packets
-/// of a connection that breaks can still leave outside the VPN. It is tried, since the number of the version does
-/// not tell what a phone's maker changed.
+/// Whether the system lets this app tie a socket to a network card. Without it some packets of a connection that breaks
+/// can still leave outside the VPN. It is tried, since the number of the version does not tell what a phone's
+/// maker changed.
 pub(crate) fn can_hold() -> bool {
     #[cfg(any(target_os = "android", target_os = "linux"))]
-    return Socket::new(Domain::IPV4, Type::DGRAM, None)
-        .and_then(|socket| socket.bind_device(Some(b"lo")))
-        .is_ok();
+    return [Type::STREAM, Type::DGRAM]
+        .iter()
+        .all(|kind| on_card(Domain::IPV4, *kind, "lo", 1).is_ok());
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     cfg!(test)
+}
+
+/// A new socket tied to the network card `name`. Whatever the system sends for it, also after this app has closed it,
+/// leaves through that card or not at all. True if it is an IPv6 socket in place of an IPv4 one.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn on_card(domain: Domain, kind: Type, name: &str, index: u32) -> io::Result<(Socket, bool)> {
+    let socket = Socket::new(domain, kind, None)?;
+    // Before Linux 5.7 this is for root alone.
+    if socket.bind_device(Some(name.as_bytes())).is_ok() {
+        return Ok((socket, false));
+    }
+    let socket = Socket::new(Domain::IPV6, kind, None)?;
+    by_scope(&socket, name, index)?;
+    Ok((socket, domain == Domain::IPV4))
+}
+
+/// The same for an IPv6 socket on an older system. Binding to a link-local address names the card too, and the card stays
+/// when the address then turns out to be none of this phone's.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn by_scope(socket: &Socket, name: &str, index: u32) -> io::Result<()> {
+    socket.set_only_v6(false)?;
+    let nobody = Ipv6Addr::new(0xfe80, 0, 0, 0, 0x6b69, 0x7465, 0x6b69, 0x7465);
+    let bound = socket.bind(&SocketAddrV6::new(nobody, 0, 0, index).into());
+    // What counts is what the system says of the socket now.
+    if bound.is_err() && socket.device()?.as_deref() == Some(name.as_bytes()) {
+        return Ok(());
+    }
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// What a computer wants of its tunnel, said after [`crate::OWN`].
@@ -245,44 +275,49 @@ impl Steady {
 }
 
 impl Way {
-    /// Ties a new `socket` for `to` to this way.
-    pub(crate) fn tie(&self, socket: &Socket, to: SocketAddr) -> io::Result<()> {
+    /// A new socket that sends to `to` this way and no other, and `to` as the socket takes it.
+    pub(crate) fn socket(&self, to: SocketAddr, kind: Type) -> io::Result<(Socket, SocketAddr)> {
         let Self::Vpn(vpn) = self else {
-            return Ok(());
+            let socket = Socket::new(Domain::for_address(to), kind, None)?;
+            socket.set_nonblocking(true)?;
+            return Ok((socket, to));
         };
-        #[cfg(unix)]
-        let fd = std::os::fd::AsRawFd::as_raw_fd(socket);
-        // Only tests run the relay elsewhere.
-        #[cfg(not(unix))]
-        let fd = {
-            let _ = socket;
-            -1
-        };
-        if !vpn.tie(fd) {
+        if vpn.card().is_empty() {
+            // It would mean any card.
             return Err(io::ErrorKind::NetworkDown.into());
         }
         // While a VPN is being taken down, Android may for a moment send what was meant for it over the network
         // below (the rule for VPNs that carry a part only). The address goes with the VPN's card, and without it the
         // system finds no way for this socket.
         // The card itself does the same for what the system still sends when the connections break.
-        if vpn.card().is_empty() {
-            // It would mean any card.
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let (socket, mapped) = on_card(Domain::for_address(to), kind, vpn.card(), vpn.index())?;
+        // Only tests run the relay elsewhere.
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        let (socket, mapped) = (Socket::new(Domain::for_address(to), kind, None)?, false);
+        socket.set_nonblocking(true)?;
+        #[cfg(unix)]
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&socket);
+        #[cfg(not(unix))]
+        let fd = -1;
+        if !vpn.tie(fd) {
             return Err(io::ErrorKind::NetworkDown.into());
         }
-        #[cfg(any(target_os = "android", target_os = "linux"))]
-        socket.bind_device(Some(vpn.card().as_bytes()))?;
         let source = vpn.source(to.is_ipv6());
         let source = source.ok_or(io::ErrorKind::NetworkUnreachable)?;
-        socket.bind(&SocketAddr::new(source, 0).into())
+        let fit = |at: SocketAddr| match at.ip() {
+            IpAddr::V4(ip) if mapped => SocketAddr::new(ip.to_ipv6_mapped().into(), at.port()),
+            _ => at,
+        };
+        socket.bind(&fit(SocketAddr::new(source, 0)).into())?;
+        Ok((socket, fit(to)))
     }
 
     pub(crate) async fn connect(&self, to: SocketAddr) -> io::Result<TcpStream> {
         if matches!(self, Self::Any) {
             return TcpStream::connect(to).await;
         }
-        let socket = Socket::new(Domain::for_address(to), Type::STREAM, None)?;
-        socket.set_nonblocking(true)?;
-        self.tie(&socket, to)?;
+        let (socket, to) = self.socket(to, Type::STREAM)?;
         TcpSocket::from_std_stream(socket.into()).connect(to).await
     }
 
@@ -334,9 +369,7 @@ impl Way {
     }
 
     async fn ask_one(&self, server: SocketAddr, question: &[u8]) -> io::Result<Vec<u8>> {
-        let socket = Socket::new(Domain::for_address(server), Type::DGRAM, None)?;
-        socket.set_nonblocking(true)?;
-        self.tie(&socket, server)?;
+        let (socket, server) = self.socket(server, Type::DGRAM)?;
         let socket = tokio::net::UdpSocket::from_std(socket.into())?;
         socket.connect(server).await?;
         socket.send(question).await?;
@@ -382,6 +415,10 @@ pub(crate) mod tests {
 
         fn card(&self) -> &str {
             "lo"
+        }
+
+        fn index(&self) -> u32 {
+            1
         }
 
         fn servers(&self) -> &[SocketAddr] {
@@ -448,6 +485,31 @@ pub(crate) mod tests {
 
     async fn say(cfg: &Config, wish: Wish) {
         own(cfg, wish.code()).await;
+    }
+
+    /// What phones before Linux 5.7 use, where the other way is for root alone.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[tokio::test]
+    async fn an_older_system_ties_a_socket_by_the_number_of_the_card() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let to = listener.local_addr().unwrap();
+        let tie = |name, index| {
+            let socket = Socket::new(Domain::IPV6, Type::STREAM, None).unwrap();
+            by_scope(&socket, name, index).map(|()| socket)
+        };
+        let socket = tie("lo", 1).unwrap();
+        // It still takes an address and reaches what is on that card, here over IPv4.
+        let mapped = |ip: [u8; 4], port| {
+            SocketAddr::new(std::net::Ipv4Addr::from(ip).to_ipv6_mapped().into(), port)
+        };
+        socket.bind(&mapped([127, 0, 0, 1], 0).into()).unwrap();
+        socket
+            .connect(&mapped([127, 0, 0, 1], to.port()).into())
+            .unwrap();
+        // A card that is gone, or another one than was meant, is no card.
+        for (name, index) in [("lo", 4_000_000), ("tun0", 1), ("lo", 0)] {
+            assert!(tie(name, index).is_err());
+        }
     }
 
     #[tokio::test]

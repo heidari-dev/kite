@@ -114,6 +114,8 @@ where
     };
     let peer = outbound.as_ref().ok().and_then(|s| s.peer_addr().ok());
     let bound = outbound.as_ref().ok().and_then(|s| s.local_addr().ok());
+    // IPv4 on an IPv6 socket is still IPv4.
+    let bound = bound.map(|at| SocketAddr::new(at.ip().to_canonical(), at.port()));
     // A client that never reads the reply must not hold the session.
     timeout(cfg.connect_timeout, reply(&mut client, rep, bound)).await??;
     let outbound = outbound?;

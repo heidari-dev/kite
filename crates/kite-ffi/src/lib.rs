@@ -115,6 +115,8 @@ pub struct VpnFacts {
     pub addresses: Vec<String>,
     /// The name of its network interface.
     pub card: String,
+    /// The number of that interface, or 0.
+    pub index: u32,
     /// Its name servers.
     pub dns: Vec<String>,
 }
@@ -123,6 +125,7 @@ struct AppVpn {
     network: Arc<dyn VpnNetwork>,
     addresses: Vec<IpAddr>,
     card: String,
+    index: u32,
     servers: Vec<SocketAddr>,
 }
 
@@ -137,6 +140,10 @@ impl kite_relay::steady::Vpn for AppVpn {
 
     fn card(&self) -> &str {
         &self.card
+    }
+
+    fn index(&self) -> u32 {
+        self.index
     }
 
     fn servers(&self) -> &[SocketAddr] {
@@ -320,6 +327,7 @@ impl Relay {
                 network,
                 addresses: ips(&facts.addresses),
                 card: facts.card,
+                index: facts.index,
                 servers: dns.into_iter().map(|ip| SocketAddr::new(ip, 53)).collect(),
             }) as Arc<dyn kite_relay::steady::Vpn>
         });
