@@ -407,7 +407,7 @@ try:
     ask("set_allow_phone_connect", on=False)
     time.sleep(16)  # the phone forgets the computer it saw on the cable
     # As the open window does. The phone has no Connect for WiFi and says where it is.
-    until("the phone sees the computer", lambda: ask("probe", transport=wifi) and shows("Click Connect on your computer."))
+    until("the phone sees the computer", lambda: ask("probe", transport=wifi) and shows("Click Connect on your computer"))
     if offers_connect():
         fail("the phone offers Connect over WiFi")
     shot("wifi-ready")

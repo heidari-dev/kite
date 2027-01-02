@@ -54,22 +54,22 @@ impl Link {
     fn hint(self) -> &'static str {
         match self {
             Self::Ready | Self::WifiUnseen => "",
-            Self::UsbMissing => "Use a data cable, and turn on USB debugging on the phone.",
+            Self::UsbMissing => "Use a data cable, and turn on USB debugging on the phone",
             Self::UsbNoAdb => {
                 "Turn it on in Developer options. Already on? Plug the cable in again and pick File \
-                 transfer on the phone."
+                 transfer on the phone"
             }
-            Self::UsbNotReady => "Turn it on in Developer options.",
+            Self::UsbNotReady => "Turn it on in Developer options",
             Self::UsbNoDriver => {
-                "Install the USB driver of the phone's maker on this computer, or use WiFi."
+                "Install the USB driver of the phone's maker on this computer, or use WiFi"
             }
-            Self::UsbUnauthorized => "Unlock the phone and approve the prompt.",
-            Self::UsbOffline => "Unplug the phone and plug it in again.",
-            Self::UsbRelay => "Open Kite on the phone and turn it on.",
-            Self::WifiAddress => "Use Auto or enter the phone's IP address.",
+            Self::UsbUnauthorized => "Unlock the phone and approve the prompt",
+            Self::UsbOffline => "Unplug the phone and plug it in again",
+            Self::UsbRelay => "Open Kite on the phone and turn it on",
+            Self::WifiAddress => "Use Auto or enter the phone's IP address",
             Self::WifiRelay => {
                 "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a \
-                 VPN on, allow LAN access in it."
+                 VPN on, allow LAN access in it"
             }
         }
     }
@@ -144,10 +144,10 @@ pub fn pick<'a>(devices: &'a [Device], picked: Option<&str>) -> Option<&'a str> 
 pub fn phone_note(state: &str) -> String {
     match state {
         state if probeable(state) => String::new(),
-        "no-adb" => "USB media device. On Android, turn on USB debugging.".into(),
-        "no-driver" => "Windows has no driver for this phone's USB debugging.".into(),
-        "unauthorized" => "Allow USB debugging on the phone.".into(),
-        "offline" => "Offline. Unplug the phone and plug it in again.".into(),
+        "no-adb" => "USB media device. On Android, turn on USB debugging".into(),
+        "no-driver" => "Windows has no driver for this phone's USB debugging".into(),
+        "unauthorized" => "Allow USB debugging on the phone".into(),
+        "offline" => "Offline. Unplug the phone and plug it in again".into(),
         other => format!("State: {other}"),
     }
 }
@@ -158,7 +158,7 @@ pub fn phones_note(v: &View) -> String {
     }
     v.devices_error
         .clone()
-        .unwrap_or_else(|| "No phone found. Plug it in with USB debugging turned on.".into())
+        .unwrap_or_else(|| "No phone found. Plug it in with USB debugging turned on".into())
 }
 
 /// What the kite shows: the same story as the icon, but a link that is being retried is the fall
@@ -178,15 +178,15 @@ pub fn kite_state(v: &View, previous: Option<State>, stopping: bool) -> Show {
 }
 
 /// How long the user is told to look at the phone while connecting goes on.
-pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn it on.";
+pub const SLOW_HINT: &str = "Taking long? Open Kite on the phone and turn it on";
 
 /// The WiFi link was lost for long, with the kill switch off.
 const LOOKING: &str =
-    "Kite connects again by itself. Until then this computer uses its own connection.";
+    "Kite connects again by itself. Until then this computer uses its own connection";
 
 /// The link was lost with the kill switch on.
 const BLOCKED_MEANWHILE: &str =
-    "The phone dropped out. The kill switch blocks the Internet until it is back or you click Stop.";
+    "The phone dropped out. The kill switch blocks the Internet until it is back or you click Stop";
 
 /// What the kill switch means for the user now, for someone who does not see the window. `previous` is the state
 /// before, None when the app has just started. A lost link is told of by [`BLOCKED_NOTICE`], once it lasts.
@@ -196,7 +196,7 @@ pub fn kill_switch_notice(previous: Option<State>, v: &View) -> Option<&'static 
         (Some(State::Connected | State::Reconnecting), State::Connected) => None,
         (_, State::Connected) => Some(
             "Connected, with the kill switch on. If the phone goes away, this computer has no Internet \
-             until you disconnect in Kite.",
+             until you disconnect in Kite",
         ),
         // Blocked since before the app started.
         (None, State::Idle | State::Reconnecting) => Some(BLOCKED_NOTICE),
@@ -205,18 +205,18 @@ pub fn kill_switch_notice(previous: Option<State>, v: &View) -> Option<&'static 
 }
 
 pub const BLOCKED_NOTICE: &str =
-    "The phone is gone, and Kite's kill switch blocks the Internet. Open Kite to lift it.";
+    "The phone is gone, and Kite's kill switch blocks the Internet. Open Kite to lift it";
 
-const NO_INTERNET: &str = "Check its mobile data, data plan or WiFi.";
+const NO_INTERNET: &str = "Check its mobile data, data plan or WiFi";
 const NO_INTERNET_IN_VPN: &str =
-    "Your phone's VPN is on, but nothing comes back.\nTry another server in the VPN app.";
+    "Your phone's VPN is on, but nothing comes back\nTry another server in the VPN app";
 
 /// Encrypted DNS is on and no server answers. The connection itself is up, and so is the phone's Internet.
 const DNS_DOWN: &str =
     "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
-                        it off in Settings.";
+                        it off in Settings";
 
-const NO_ANSWER: &str = "The phone did not answer. Open Kite on the phone and turn it on.";
+const NO_ANSWER: &str = "The phone did not answer. Open Kite on the phone and turn it on";
 
 /// A link that was cut or says nothing, in words that are not the program's own.
 pub fn link_error(raw: &str) -> Option<&'static str> {
@@ -232,7 +232,7 @@ pub fn link_error(raw: &str) -> Option<&'static str> {
         "early eof",
         "unexpected end of file",
     ]) {
-        Some("The connection to the phone was cut. Check the cable or the WiFi, then try again.")
+        Some("The connection to the phone was cut. Check the cable or the WiFi, then try again")
     } else {
         None
     }
@@ -245,36 +245,36 @@ pub fn explain(raw: &str) -> (String, String) {
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     // First: it matters more than why the tunnel ended.
     let plain = if has(&["stays blocked"]) {
-        "The kill switch blocks the Internet. Try again, or click Unblock the Internet."
+        "The kill switch blocks the Internet. Try again, or click Unblock the Internet"
     } else if has(&["unauthorized"]) {
-        "Allow USB debugging on the phone, then try again."
+        "Allow USB debugging on the phone, then try again"
     } else if has(&["several of your phones"]) {
-        "Several of your phones are on this WiFi. The button below lets you pick one."
+        "Several of your phones are on this WiFi. The button below lets you pick one"
     } else if has(&["several new phones"]) {
-        "Several phones that are not paired are on this WiFi. Turn Share over WiFi off on all but one."
+        "Several phones that are not paired are on this WiFi. Turn Share over WiFi off on all but one"
     } else if has(&["not paired", "no paired"]) {
-        "This computer is not paired with the phone yet."
+        "This computer is not paired with the phone yet"
     } else if has(&["no phone answered"]) {
         "The phone was not found on this network. Turn on Share over WiFi on it. If it has a VPN on, \
-         allow LAN access in it, or use USB."
+         allow LAN access in it, or use USB"
     } else if has(&["not found", "no device", "no phone"]) {
-        "The phone was not found. Check the cable and that USB debugging is on."
+        "The phone was not found. Check the cable and that USB debugging is on"
     } else if let Some(plain) = link_error(raw) {
         plain
     } else if has(&["did not answer", "not listening"]) {
         NO_ANSWER
     } else if has(&["no driver"]) {
         "Windows has no driver for this phone's USB debugging. Install the USB driver of the phone's maker, \
-         or use WiFi."
+         or use WiFi"
     } else if raw.chars().count() <= 80 {
         // Already a short sentence of ours, in the daemon's lower case.
-        let mut c = raw.chars();
+        let mut c = raw.trim_end_matches('.').chars();
         let first = c
             .next()
             .map(|f| f.to_uppercase().chain(c).collect::<String>());
         return (first.unwrap_or_default(), String::new());
     } else {
-        "Something went wrong."
+        "Something went wrong"
     };
     (plain.into(), raw.into())
 }
@@ -327,7 +327,7 @@ pub fn near_note(d: &DataUse) -> String {
     match d.limit {
         Some(limit) if level(d) == Level::Near => {
             format!(
-                "Almost at your limit. {} left.",
+                "Almost at your limit. {} left",
                 format_bytes(limit - d.used)
             )
         }
@@ -345,11 +345,11 @@ pub fn data_notice(old: Option<&DataUse>, new: Option<&DataUse>) -> Option<Strin
     }
     Some(match level(new) {
         Level::Full => format!(
-            "Data limit reached. Kite disconnected at {}.",
+            "Data limit reached. Kite disconnected at {}",
             format_limit(limit)
         ),
         _ => format!(
-            "Almost at your data limit: {} left of {}.",
+            "Almost at your data limit: {} left of {}",
             format_bytes(limit - new.used),
             format_limit(limit)
         ),
@@ -364,10 +364,10 @@ pub fn first_limit(used: u64) -> u64 {
 
 /// The limit someone typed. One that is used up already would only end the connection.
 pub fn typed_limit(text: &str, used: u64) -> Result<u64, String> {
-    let bytes = kite_ipc::bytes_from_gb(text).ok_or("Type a number of GB, such as 5 or 0.5.")?;
+    let bytes = kite_ipc::bytes_from_gb(text).ok_or("Type a number of GB, such as 5 or 0.5")?;
     if bytes <= used {
         return Err(format!(
-            "{} is used already. Type more than that, or reset the counter.",
+            "{} is used already. Type more than that, or reset the counter",
             format_bytes(used)
         ));
     }
@@ -399,9 +399,9 @@ fn limit_card(v: &View, data: &DataUse) -> Card {
         icon: v.icon(),
         headline: "Data limit reached",
         detail: if v.blocked() {
-            format!("Kite disconnected at {at}. The kill switch keeps the Internet blocked.")
+            format!("Kite disconnected at {at}. The kill switch keeps the Internet blocked")
         } else {
-            format!("Kite disconnected at {at} and uses no more of the phone's data.")
+            format!("Kite disconnected at {at} and uses no more of the phone's data")
         },
         vpn: false,
         waits: false,
@@ -432,15 +432,10 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
         .as_ref()
         .and_then(|s| s.listen)
         .map_or_else(String::new, |at| {
-            format!("Set your browser's SOCKS5 proxy to {at}.")
+            format!("Set your browser's SOCKS5 proxy to {at}")
         });
     let status = v.status.as_ref();
     let vpn = status.is_some_and(|s| s.phone_vpn);
-    let too_old = status.is_some_and(|s| s.steady && s.steady_cannot);
-    let proxy = match too_old {
-        true => format!("{proxy} {TOO_OLD}"),
-        false => proxy,
-    };
     match v.state() {
         Some(State::Connected) if status.is_some_and(|s| s.no_internet) => {
             if vpn {
@@ -462,9 +457,8 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 "Connected",
                 // What runs is what the daemon says, which may have been started from the command line.
                 match status.and_then(|s| s.mode).unwrap_or(mode) {
-                    Mode::Tun if too_old => TOO_OLD,
                     Mode::Tun if vpn => "",
-                    Mode::Tun => "All traffic goes through the phone.",
+                    Mode::Tun => "All traffic goes through the phone",
                     Mode::Proxy => &proxy,
                 },
             )
@@ -484,7 +478,7 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 if v.status.as_ref().is_some_and(|s| s.kill_switch) {
                     BLOCKED_MEANWHILE
                 } else {
-                    "The phone dropped out. Trying again."
+                    "The phone dropped out. Trying again"
                 },
             )
         },
@@ -495,12 +489,12 @@ pub fn card(v: &View, mode: Mode, link: Link) -> Card {
                 (link.hint().into(), String::new())
             } else if v.paired == 0 {
                 (
-                    "It is not paired with this computer yet.".into(),
+                    "It is not paired with this computer yet".into(),
                     String::new(),
                 )
             } else {
                 (
-                    "Your phone is ready to share its connection.".into(),
+                    "Your phone is ready to share its connection".into(),
                     String::new(),
                 )
             };
@@ -563,8 +557,7 @@ pub fn ask_to_open_kite(wifi: bool, found: Option<&Discovery>) -> bool {
     wifi && found.is_some_and(|d| !d.paired && !d.pair_requested)
 }
 
-const TOO_OLD: &str = "This phone is too old for Phone VPN only.";
-pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone.";
+pub const OPEN_KITE: &str = "Open Kite on your phone, then click Pair this phone";
 
 /// A paired phone's name in Settings, or its USB serial, when the daemon knows one of them.
 pub fn phone_name(name: Option<&str>) -> &str {
@@ -609,7 +602,7 @@ pub fn choice_detail(phones: usize) -> String {
         4 => "Four",
         _ => "Several",
     };
-    format!("{count} of your phones are on this WiFi.")
+    format!("{count} of your phones are on this WiFi")
 }
 
 /// The phone a running link goes to: its name. For one that tells none the serial for USB, else the address
@@ -727,7 +720,7 @@ mod tests {
         );
         assert_eq!(amount(&data(32 * GB / 10, None)), "3.2 GB");
         let d = data(45 * GB / 10, Some(5 * GB));
-        assert_eq!(near_note(&d), "Almost at your limit. 0.5 GB left.");
+        assert_eq!(near_note(&d), "Almost at your limit. 0.5 GB left");
         // Whatever error the daemon reports, the limit is not a failure.
         let mut v = view(Some(State::Idle), Some("the data limit is reached"));
         v.status.as_mut().unwrap().data = Some(d);
@@ -752,14 +745,14 @@ mod tests {
     #[test]
     fn a_notice_comes_once_for_each_step_to_the_limit() {
         let at = |used| data(used * GB / 10, Some(5 * GB));
-        let near = "Almost at your data limit: 0.5 GB left of 5 GB.";
+        let near = "Almost at your data limit: 0.5 GB left of 5 GB";
         assert_eq!(data_notice(None, Some(&at(45))), None);
         assert_eq!(
             data_notice(Some(&at(44)), Some(&at(45))).as_deref(),
             Some(near)
         );
         assert_eq!(data_notice(Some(&at(45)), Some(&at(46))), None);
-        let full = "Data limit reached. Kite disconnected at 5 GB.";
+        let full = "Data limit reached. Kite disconnected at 5 GB";
         assert_eq!(
             data_notice(Some(&at(46)), Some(&at(50))).as_deref(),
             Some(full)
@@ -844,7 +837,7 @@ mod tests {
             let c = card(&v, mode, USB);
             (c.headline, c.detail, c.vpn)
         };
-        let all = "All traffic goes through the phone.";
+        let all = "All traffic goes through the phone";
         assert_eq!(
             shown(false, false, Mode::Tun),
             ("Connected", all.into(), false)
@@ -868,15 +861,12 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_too_old_for_the_option_is_said_only_if_that_is_on() {
+    fn a_phone_too_old_for_the_option_is_not_said_on_the_main_page() {
         let mut v = view(Some(State::Connected), None);
         let status = v.status.as_mut().unwrap();
-        (status.phone_vpn, status.steady_cannot) = (true, true);
-        assert_eq!(card(&v, Mode::Tun, USB).detail, "");
-        v.status.as_mut().unwrap().steady = true;
+        (status.phone_vpn, status.steady, status.steady_cannot) = (true, true, true);
         let c = card(&v, Mode::Tun, USB);
-        assert_eq!((c.detail.as_str(), c.vpn), (TOO_OLD, true));
-        assert!(card(&v, Mode::Proxy, USB).detail.ends_with(TOO_OLD));
+        assert_eq!((c.detail.as_str(), c.vpn), ("", true));
     }
 
     #[test]
@@ -1084,7 +1074,7 @@ mod tests {
         );
         assert_eq!(c.icon, Icon::Error);
         assert_eq!(c.headline, "Not connected");
-        assert_eq!(c.detail, "This computer is not paired with the phone yet.");
+        assert_eq!(c.detail, "This computer is not paired with the phone yet");
         assert_eq!(c.details, "not paired with a phone yet");
         let mut v = view(Some(State::Idle), None);
         v.message = Some("already connected; disconnect first".into());
@@ -1103,7 +1093,7 @@ mod tests {
     fn a_long_error_is_cut_to_a_sentence_and_kept_whole() {
         let raw = "could not open the phone: adb failed with a very long message from the platform tools that nobody can act on";
         let (plain, whole) = explain(raw);
-        assert!(plain == "Something went wrong.");
+        assert!(plain == "Something went wrong");
         assert_eq!(whole, raw);
         let (plain, whole) = explain("error: device 'R58M1234ABC' not found");
         assert!(plain.contains("USB debugging"));
@@ -1115,14 +1105,14 @@ mod tests {
             "early eof",
         ] {
             let (plain, whole) = explain(cut);
-            assert!(plain.starts_with("The connection to the phone was cut."));
+            assert!(plain.starts_with("The connection to the phone was cut"));
             assert_eq!(whole, cut);
         }
         assert!(explain("handshake timed out").0.contains("did not answer"));
         // That the way out is closed comes before why the tunnel ended.
         let (plain, _) =
             explain("no phone answered; traffic stays blocked until `kite disconnect`");
-        assert!(plain.starts_with("The kill switch blocks the Internet."));
+        assert!(plain.starts_with("The kill switch blocks the Internet"));
     }
 
     #[test]
@@ -1172,7 +1162,7 @@ mod tests {
                 "Phone "
             ]
         );
-        assert_eq!(choice_detail(2), "Two of your phones are on this WiFi.");
+        assert_eq!(choice_detail(2), "Two of your phones are on this WiFi");
         assert_eq!(choice_detail(1), "");
         let (plain, _) = explain(
             "several of your phones are on this network (Galaxy S22 at 192.168.1.7:47810, LG G5 at \
@@ -1221,7 +1211,7 @@ mod tests {
         assert_eq!(kite_state(&v, None, false), Show::Disconnected);
         let c = card(&v, Mode::Tun, USB);
         assert_eq!(c.headline, "New phone found");
-        assert_eq!(c.detail, "It is not paired with this computer yet.");
+        assert_eq!(c.detail, "It is not paired with this computer yet");
         assert_eq!(c.icon, Icon::Disconnected);
         assert!(!c.enabled);
 

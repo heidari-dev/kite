@@ -1031,9 +1031,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         let mut answer = [0u8; 1];
         tokio::time::timeout_at(deadline, self.session.read_exact(&mut answer))
             .await
-            .map_err(|_| denied("The code expired. Try pairing again."))??;
+            .map_err(|_| denied("The code expired. Try pairing again"))??;
         if answer[0] != DISPLAY {
-            return Err(denied("The phone declined pairing. Try pairing again."));
+            return Err(denied("The phone declined pairing. Try pairing again"));
         }
         self.accepted = true;
         Ok(self.phone)
@@ -1048,7 +1048,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         }
         send(&mut self.session, &[OK]).await?;
         if status(&mut self.session).await? != OK {
-            return Err(denied("Pairing ended on the phone. Try pairing again."));
+            return Err(denied("Pairing ended on the phone. Try pairing again"));
         }
         let name = read_name(&mut self.session).await;
         let key = self.phone;

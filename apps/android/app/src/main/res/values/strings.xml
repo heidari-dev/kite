@@ -12,11 +12,11 @@
     <string name="status_waiting">Waiting for a computer</string>
     <string name="status_ready">Ready to connect</string>
     <!-- Over WiFi the phone has no Connect. -->
-    <string name="connect_there">Click Connect on your computer.</string>
+    <string name="connect_there">Click Connect on your computer</string>
     <!-- Over USB, with the switch of that name off in the settings of the computer's Kite, or after Quit there. -->
-    <string name="connect_there_or_allow">Open Kite on your computer and click Connect. To connect from here, \"Let the phone start the connection\" must be on in its Settings.</string>
+    <string name="connect_there_or_allow">Open Kite on your computer and click Connect. To connect from here, \"Let the phone start the connection\" must be on in its Settings</string>
     <string name="status_connected">Connected</string>
-    <string name="error_plain">Tap the kite to try again.</string>
+    <string name="error_plain">Tap the kite to try again</string>
     <string name="stop_hint">Tap the kite to turn it off</string>
     <string name="disconnect_hint">Tap the kite to disconnect</string>
     <!-- Under "Connected": the way (USB or WiFi) and for how long, as in "USB · 12 min". -->
@@ -27,16 +27,16 @@
     <string name="minutes">%1$d min</string>
     <string name="hours">%1$d h %2$d min</string>
     <string name="connecting">Connecting</string>
-    <string name="relay_timeout">Kite did not start in time.</string>
+    <string name="relay_timeout">Kite did not start in time</string>
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>
     <string name="speed">%1$s/s</string>
-    <string name="link_lost">The computer disconnected.</string>
-    <string name="connect_timeout">The computer did not connect. Check that Kite is open on it.</string>
+    <string name="link_lost">The computer disconnected</string>
+    <string name="connect_timeout">The computer did not connect. Check that Kite is open on it</string>
 
     <string name="developer_options">Open Developer options</string>
     <string name="developer_help_title">Developer options are hidden</string>
-    <string name="developer_help">Open About phone and tap Build number seven times. Then come back here for USB debugging.\n\nOn a Samsung, Build number is under Software information. On a Xiaomi, tap OS version instead.</string>
+    <string name="developer_help">Open About phone and tap Build number seven times. Then come back here for USB debugging\n\nOn a Samsung, Build number is under Software information. On a Xiaomi, tap OS version instead</string>
     <string name="about_phone">Open About phone</string>
 
     <!-- First run: three steps, a dot each. -->
@@ -48,8 +48,8 @@
     <string name="need_usb_debugging">Turn on USB debugging &#8250;</string>
     <!-- Later builds of Android 17 do not tell apps whether it is on. -->
     <string name="check_usb_debugging">Check that USB debugging is on &#8250;</string>
-    <string name="need_wifi">Join a WiFi network or turn on the hotspot.</string>
-    <string name="wifi_blocked">Your VPN blocks WiFi. USB still works.</string>
+    <string name="need_wifi">Join a WiFi network or turn on the hotspot</string>
+    <string name="wifi_blocked">Your VPN blocks WiFi. USB still works</string>
     <string name="wifi_blocked_fix">Your VPN blocks WiFi. How to fix &#8250;</string>
     <string name="how_to_fix">How to fix &#8250;</string>
     <!-- Under "WiFi" on its card, one short line. -->
@@ -59,19 +59,19 @@
     <string name="root_title">Use root when a VPN blocks WiFi</string>
     <string name="vpn_help_title">WiFi with a VPN</string>
     <!-- The names of the setting in the installed VPN apps follow, one per line. -->
-    <string name="vpn_help">While this VPN is on, Android keeps computers on WiFi and the hotspot out.\n\nIn your VPN app, turn on the setting that allows the local network, often called Allow LAN. Then turn the VPN off and on.\n\nNo such setting? Use USB.</string>
+    <string name="vpn_help">While this VPN is on, Android keeps computers on WiFi and the hotspot out\n\nIn your VPN app, turn on the setting that allows the local network, often called Allow LAN. Then turn the VPN off and on\n\nNo such setting? Use USB</string>
     <!-- For a computer that cannot find the phone by itself. -->
     <string name="wifi_address">This phone\'s address: %1$s</string>
     <string name="open_kite">Open Kite on your computer</string>
     <!-- %1$s is pair_this_phone, set in semi-bold. -->
-    <string name="open_kite_hint">Click %1$s, then type the code it shows.</string>
+    <string name="open_kite_hint">Click %1$s, then type the code it shows</string>
     <string name="pair_this_phone">Pair this phone</string>
     <string name="code_accepted">&#x2713; Code accepted</string>
     <!-- %1$s is done, set in semi-bold. -->
-    <string name="click_done">Click %1$s on your computer.</string>
+    <string name="click_done">Click %1$s on your computer</string>
     <string name="done">Done</string>
     <!-- Over the cable the computer needs no click. -->
-    <string name="finishes_itself">Your computer finishes by itself.</string>
+    <string name="finishes_itself">Your computer finishes by itself</string>
 
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>
@@ -79,13 +79,13 @@
 
     <string name="usb_code_hint">6-digit code</string>
     <plurals name="usb_code_retries">
-        <item quantity="one">Wrong code. %d try left.</item>
-        <item quantity="other">Wrong code. %d tries left.</item>
+        <item quantity="one">Wrong code. %d try left</item>
+        <item quantity="other">Wrong code. %d tries left</item>
     </plurals>
-    <string name="pairing_ended">Pairing ended. Start again on your computer.</string>
-    <string name="pairing_type">Type this code on your computer.</string>
+    <string name="pairing_ended">Pairing ended. Start again on your computer</string>
+    <string name="pairing_type">Type this code on your computer</string>
     <string name="allow_title">Allow this computer?</string>
-    <string name="allow_message">Computer %1$s wants to use this phone\'s connection.\n\nAllow it only if you started pairing on your computer and it shows the same fingerprint.</string>
+    <string name="allow_message">Computer %1$s wants to use this phone\'s connection\n\nAllow it only if you started pairing on your computer and it shows the same fingerprint</string>
     <string name="allow">Allow</string>
     <string name="deny">Don\'t allow</string>
 
@@ -97,12 +97,12 @@
     <string name="remove">Remove</string>
     <string name="remove_computer">Remove %1$s</string>
     <string name="remove_title">Remove %1$s?</string>
-    <string name="remove_message">It must be paired again before it can use this phone\'s connection.</string>
+    <string name="remove_message">It must be paired again before it can use this phone\'s connection</string>
 
     <string name="settings">Settings</string>
     <string name="back">Back</string>
     <string name="wifi_title">Share over WiFi</string>
-    <string name="wifi_error">Kite could not listen on WiFi.</string>
+    <string name="wifi_error">Kite could not listen on WiFi</string>
     <string name="battery_title">Keep running in the background</string>
     <string name="wifi_and_background">WiFi and background</string>
     <string name="theme_light">Light</string>

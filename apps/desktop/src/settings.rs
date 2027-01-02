@@ -53,7 +53,7 @@ impl Default for Settings {
 pub fn for_kill_switch(addr: Option<String>) -> Result<Option<String>, &'static str> {
     match addr {
         Some(a) if a.parse::<SocketAddr>().is_err() && a.parse::<IpAddr>().is_err() => {
-            Err("The kill switch needs the phone's IP address, not a name.")
+            Err("The kill switch needs the phone's IP address, not a name")
         }
         other => Ok(other),
     }
@@ -65,7 +65,7 @@ pub fn for_kill_switch(addr: Option<String>) -> Result<Option<String>, &'static 
 pub fn clean_addr(text: &str) -> Result<Option<String>, &'static str> {
     let text = text.trim();
     if text.len() > MAX_ADDR {
-        return Err("The address is too long.");
+        return Err("The address is too long");
     }
     let hidden = |c: char| {
         c.is_control()
@@ -76,7 +76,7 @@ pub fn clean_addr(text: &str) -> Result<Option<String>, &'static str> {
             )
     };
     if text.chars().any(hidden) {
-        return Err("The address has spaces or hidden characters. Remove them.");
+        return Err("The address has spaces or hidden characters. Remove them");
     }
     Ok((!text.is_empty()).then(|| text.to_string()))
 }
@@ -233,7 +233,7 @@ mod tests {
             r#"{"path":"/etc"}"#.into(),
             " ".repeat(MAX_FILE as usize + 1),
             r#"{"wifi":"yes"}"#.into(),
-            r#"{"wifi_addr":"10.0.\n0.2"}"#.into(),
+            r#"{"wifi_addr":"10.0\n0.2"}"#.into(),
             r#"{"wifi_addr":"a\u0007b"}"#.into(),
             r#"{"wifi_addr":"a\u202eb"}"#.into(),
             format!(r#"{{"wifi_addr":"{}"}}"#, "a".repeat(MAX_ADDR + 1)),

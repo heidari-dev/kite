@@ -18,17 +18,17 @@ pub const NOT_RUNNING: &str = "The Kite service is not running. Start it with: s
      kickstart system/io.github.heidari-dev.kite";
 #[cfg(target_os = "macos")]
 pub const NO_PERMISSION: &str = "You are not allowed to use the Kite service. Only administrator \
-     accounts may use it; ask an administrator to make your account one.";
+     accounts may use it; ask an administrator to make your account one";
 #[cfg(target_os = "linux")]
 pub const NO_PERMISSION: &str = "You are not allowed to use the Kite service. Add yourself to the \
-     kite group with: sudo usermod -aG kite $USER, then log out and in again.";
+     kite group with: sudo usermod -aG kite $USER, then log out and in again";
 #[cfg(windows)]
 pub const NOT_RUNNING: &str =
-    "The Kite service is not running. Start it from Services (Kite), or reinstall Kite.";
+    "The Kite service is not running. Start it from Services (Kite), or reinstall Kite";
 #[cfg(windows)]
 pub const NO_PERMISSION: &str =
     "You are not allowed to use the Kite service. Ask an administrator \
-     to add you to the Windows group kite, then sign out and in again.";
+     to add you to the Windows group kite, then sign out and in again";
 
 /// Why a request did not give an answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub async fn call(socket: &Path, req: &Request, wait: Duration) -> Result<Respon
     };
     let response = tokio::time::timeout(wait, exchange)
         .await
-        .map_err(|_| CallError::Unreachable("The Kite service did not answer in time.".into()))?
+        .map_err(|_| CallError::Unreachable("The Kite service did not answer in time".into()))?
         .map_err(unreachable)?;
     let response = clean(response);
     if response.ok {
@@ -74,7 +74,7 @@ pub async fn call(socket: &Path, req: &Request, wait: Duration) -> Result<Respon
         Err(CallError::Refused(
             response
                 .error
-                .unwrap_or_else(|| "The Kite service refused.".into()),
+                .unwrap_or_else(|| "The Kite service refused".into()),
         ))
     }
 }

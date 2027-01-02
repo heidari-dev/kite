@@ -1560,7 +1560,7 @@ impl Daemon {
             return Response::ok();
         }
         if Instant::now() >= deadline {
-            return Response::err("The code expired. Try pairing again.");
+            return Response::err("The code expired. Try pairing again");
         }
         let result = match attempt.confirm_display_with_io().await {
             Ok((phone, stream)) => {
@@ -1595,7 +1595,7 @@ fn still_blocked(e: io::Error) -> io::Error {
 }
 
 fn pairing_ended() -> Response {
-    Response::err("This pairing has ended. Try pairing again.")
+    Response::err("This pairing has ended. Try pairing again")
 }
 
 fn peers(keys: Vec<String>) -> Response {
