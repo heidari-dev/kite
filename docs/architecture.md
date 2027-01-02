@@ -167,9 +167,12 @@ The socket is also bound to the phone's address in the VPN. Android has a rule t
 take the network below, and while a VPN is being taken down that could catch a new connection; without its address
 the kernel finds no way for it at all.
 
-Linux lets apps bind to an interface from 5.7 on. Without that some packets of the connections that break can still leave
-over the network below, so the relay tries it on each start (`steady::can_hold`) instead of trusting a version. A phone
-where it fails takes no such wish from the computer and says so in what it tells of itself (see above). The option is
+Linux lets apps bind to an interface by its name from 5.7 on. On older kernels the relay uses an IPv6 socket, for IPv4
+targets too: a bind to a link-local address names the interface by its number, and the kernel keeps that although it
+then refuses the address, which is none of the phone's. The relay asks the kernel for the interface of each such
+socket and uses none that has no answer. Without a bound interface some packets of the connections that break can still
+leave over the network below, so the relay tries both ways on each start (`steady::can_hold`) instead of trusting a version.
+A phone where they fail takes no such wish from the computer and says so in what it tells of itself (see above). The option is
 then off and locked while that phone is connected, and everything is as without it.
 
 When a VPN comes back, Android resets connections of every app that are left from before. Such resets hold no data,

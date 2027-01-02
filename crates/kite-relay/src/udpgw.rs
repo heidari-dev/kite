@@ -7,7 +7,7 @@
 use crate::socks5::{put_address, read_address, resolve, Target};
 use crate::steady::Way;
 use crate::{net, Config};
-use socket2::{Domain, Socket, Type};
+use socket2::Type;
 use std::collections::hash_map::{Entry, HashMap};
 use std::future::poll_fn;
 use std::io::{self, ErrorKind};
@@ -82,7 +82,7 @@ impl Session {
         let Ok(mine) = self.sock.local_addr() else {
             return false;
         };
-        net::source_to(self.peer).is_some_and(|now| now != mine.ip())
+        net::source_to(self.peer).is_some_and(|now| now != mine.ip().to_canonical())
     }
 }
 
@@ -268,21 +268,18 @@ async fn open(id: u16, target: Target, cfg: &Config, way: Way) -> io::Result<Ses
         .into_iter()
         .find(|a| cfg.allows(a.ip()))
         .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "target not allowed"))?;
-    let sock = Socket::new(Domain::for_address(peer), Type::DGRAM, None)?;
+    let (sock, to) = way.socket(peer, Type::DGRAM)?;
     // iOS and macOS cap datagrams at the send buffer size, 9216 bytes by default.
     sock.set_send_buffer_size(u16::MAX as usize)?;
-    sock.set_nonblocking(true)?;
     if let Way::Any = way {
         let any: IpAddr = match peer {
             SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
         sock.bind(&SocketAddr::new(any, 0).into())?;
-    } else {
-        way.tie(&sock, peer)?;
     }
     let sock = UdpSocket::from_std(sock.into())?;
-    sock.connect(peer).await?;
+    sock.connect(to).await?;
 
     let mut head = vec![DATA];
     head.extend_from_slice(&id.to_be_bytes());
@@ -318,6 +315,7 @@ fn poll_recv_any(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use socket2::{Domain, Socket};
     use tokio::io::{duplex, DuplexStream};
 
     #[tokio::test(start_paused = true)]
