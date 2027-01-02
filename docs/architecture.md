@@ -134,6 +134,9 @@ while (`kite-relay::net`). The computer asks once per tunnel and shows it in the
 Such a stream does not begin like SOCKS5, and the computer passes nothing else on from programs, so none of them can open
 one. Phones from before it drop the stream, and nothing is shown.
 
+On another such stream the computer says what it is called, once per tunnel, for the phone's list of computers. The phone keeps
+the name by the computer's key. A computer that says none is "Computer", or a number if there are several.
+
 The system keeps the addresses of names for as long as their answers say. When the phone's VPN came or went during a
 connection in TUN mode, Kite clears them on Windows and with systemd-resolved, at most once in 10 s, so that names which
 the other way out answers differently are asked again. It does so on Windows when it connects and disconnects too;

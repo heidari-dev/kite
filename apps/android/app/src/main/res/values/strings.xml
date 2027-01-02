@@ -96,7 +96,7 @@
 
     <string name="computers">Computers</string>
     <string name="add_another">Add another computer</string>
-    <!-- The desktop sends no name, so paired computers are numbered; the fingerprint goes under it. -->
+    <!-- For a computer that does not say its name: an older Kite, or one that has not connected yet; the fingerprint goes under it. -->
     <string name="computer_name">Computer</string>
     <string name="computer_numbered">Computer %1$d</string>
     <string name="remove">Remove</string>

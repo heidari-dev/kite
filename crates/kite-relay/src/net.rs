@@ -4,13 +4,14 @@
 //! second it needs to know whether anything comes back, which only the relay sees.
 
 use crate::noise::KEY_LEN;
+use crate::pair::clean_name;
 use crate::steady::{self, Vpn};
 use crate::Config;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
@@ -42,6 +43,10 @@ pub struct Net {
     /// The tunnels that go out through a VPN or not at all.
     pub(crate) holding: AtomicUsize,
     pub(crate) can_hold: bool,
+    /// What the computers call themselves, by their keys. At most the paired ones.
+    names: Mutex<HashMap<[u8; KEY_LEN], String>>,
+    /// The computers that are connected, in the order they came; one that reconnects can be here twice.
+    online: Mutex<Vec<[u8; KEY_LEN]>>,
 }
 
 /// The VPN that carries the app, and since when that is so.
@@ -73,6 +78,8 @@ impl Default for Net {
             held: Mutex::default(),
             holding: AtomicUsize::new(0),
             can_hold: steady::can_hold(),
+            names: Mutex::default(),
+            online: Mutex::default(),
         }
     }
 }
@@ -90,6 +97,69 @@ impl Net {
             can_hold: false,
             ..Self::default()
         }
+    }
+
+    /// What the computer with this key said that it is called, since the app started.
+    pub fn name_of(&self, computer: &[u8; KEY_LEN]) -> Option<String> {
+        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        names.get(computer).cloned()
+    }
+
+    /// The keys of the computers that are connected now.
+    pub fn online(&self) -> Vec<[u8; KEY_LEN]> {
+        let online = self.online.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut once: Vec<[u8; KEY_LEN]> = Vec::new();
+        for key in online.iter() {
+            if !once.contains(key) {
+                once.push(*key);
+            }
+        }
+        once
+    }
+
+    /// The computer is connected until what this returns is dropped.
+    pub(crate) fn join(&self, computer: [u8; KEY_LEN]) -> impl Drop + '_ {
+        struct Online<'a>(&'a Net, [u8; KEY_LEN]);
+        impl Drop for Online<'_> {
+            fn drop(&mut self) {
+                let online = self.0.online.lock();
+                let mut online = online.unwrap_or_else(PoisonError::into_inner);
+                if let Some(at) = online.iter().position(|key| *key == self.1) {
+                    online.remove(at);
+                }
+            }
+        }
+        let online = self.online.lock();
+        online
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(computer);
+        Online(self, computer)
+    }
+
+    /// Takes the name of a tunnel's computer, which may be anything.
+    pub(crate) async fn hear_name<S: AsyncRead + Unpin>(
+        &self,
+        computer: Option<[u8; KEY_LEN]>,
+        stream: &mut S,
+    ) -> io::Result<()> {
+        let mut name = vec![0; stream.read_u8().await?.into()];
+        stream.read_exact(&mut name).await?;
+        let name = std::str::from_utf8(&name).ok().and_then(clean_name);
+        if let Some((computer, name)) = computer.zip(name) {
+            let names = self.names.lock();
+            names
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(computer, name);
+        }
+        Ok(())
+    }
+
+    /// The computer is not paired any more.
+    pub fn forget_name(&self, computer: &[u8; KEY_LEN]) {
+        let names = self.names.lock();
+        names
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(computer);
     }
 
     /// Tells every computer, also those that come later: [`VPN`] and [`NO_INTERNET`].
@@ -299,6 +369,47 @@ mod tests {
         net.asked(at("25.1.1.1:443"));
         net.heard(at("[2606:4700::1111]:443"));
         assert!(net.silence() == Duration::ZERO && net.data_since());
+    }
+
+    #[tokio::test]
+    async fn a_computers_name_is_made_safe_and_kept_by_its_key() {
+        let net = Net::default();
+        let (ours, other) = ([1; KEY_LEN], [2; KEY_LEN]);
+        let say = async |computer, bytes: &[u8]| net.hear_name(computer, &mut &*bytes).await;
+        say(Some(ours), b"\x0bANNA-LAPTOP").await.unwrap();
+        assert_eq!(net.name_of(&ours).as_deref(), Some("ANNA-LAPTOP"));
+        assert_eq!(net.name_of(&other), None);
+        // Nothing to show, or not text: the last good one stays.
+        for bad in [&b"\x00"[..], b"\x02\xff\xfe", b"\x03 \n\t"] {
+            say(Some(ours), bad).await.unwrap();
+        }
+        assert_eq!(net.name_of(&ours).as_deref(), Some("ANNA-LAPTOP"));
+        // Shorter than it says.
+        assert!(say(Some(ours), b"\x09abc").await.is_err());
+        // Another direction, another line, and far too long.
+        let text = format!("a\u{202e}b\n{}", "c".repeat(200));
+        let mut long = vec![text.len() as u8];
+        long.extend(text.as_bytes());
+        say(Some(ours), &long).await.unwrap();
+        let name = net.name_of(&ours).unwrap();
+        assert!(name.starts_with("abcc") && name.len() <= crate::pair::MAX_NAME);
+        say(None, b"\x01x").await.unwrap();
+        net.forget_name(&ours);
+        assert_eq!(net.name_of(&ours), None);
+    }
+
+    #[test]
+    fn a_computer_that_comes_again_stays_until_its_last_tunnel_ends() {
+        let net = Net::default();
+        let first = net.join([1; KEY_LEN]);
+        let other = net.join([2; KEY_LEN]);
+        let again = net.join([1; KEY_LEN]);
+        assert_eq!(net.online(), [[1; KEY_LEN], [2; KEY_LEN]]);
+        drop(first);
+        drop(other);
+        assert_eq!(net.online(), [[1; KEY_LEN]]);
+        drop(again);
+        assert!(net.online().is_empty());
     }
 
     #[tokio::test]

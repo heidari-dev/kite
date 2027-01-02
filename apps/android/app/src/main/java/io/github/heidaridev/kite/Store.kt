@@ -58,6 +58,18 @@ internal object Store {
         write(AtomicFile(File(context.noBackupFilesDir, "peers")), peers.fold(ByteArray(0)) { all, k -> all + k })
     }
 
+    /** What the paired computers call themselves, by their keys. Only for the lists on the screen. */
+    fun names(context: Context): Map<String, String> = prefs(context).all.mapNotNull { (key, name) ->
+        (name as? String)?.let { key to it }
+    }.toMap()
+
+    /** Replaces them all, so that a computer that was removed leaves no name behind. */
+    fun saveNames(context: Context, names: Map<String, String>) {
+        prefs(context).edit().clear().apply { names.forEach { (key, name) -> putString(key, name) } }.apply()
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("computers", Context.MODE_PRIVATE)
+
     private fun write(file: AtomicFile, data: ByteArray) {
         val out = file.startWrite()
         try {

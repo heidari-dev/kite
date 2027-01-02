@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A paired computer: a numbered name, its fingerprint (as the desktop app and `kite pair` show it), and remove. -->
+<!-- A paired computer: its name, or a number for one that does not say, its fingerprint (as the desktop app and `kite pair` show it), and remove. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -22,6 +22,8 @@
             android:id="@+id/name"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="2"
             android:textColor="@color/kite_text"
             android:textSize="16sp" />
 

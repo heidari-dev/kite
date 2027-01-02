@@ -535,6 +535,7 @@ where
     }
     let (settled, mut settles) = oneshot::channel();
     resolver.spawn(keep_steady(opener.clone(), net.clone(), settled));
+    resolver.spawn(tell_name(opener.clone()));
     let mut ready = false;
     let ask = Askers {
         net: net.clone(),
@@ -708,6 +709,34 @@ async fn keep_steady(
             return;
         }
     }
+}
+
+/// Tells the phone what this computer is called, for its list of computers. One whose app does not know this drops
+/// the stream, and nothing is lost.
+async fn tell_name(opener: mpsc::Sender<OpenRequest>) {
+    let Some(name) = own_name() else {
+        return;
+    };
+    if let Answer::Yes(mut s) = ask_phone(&opener, kite_relay::MY_NAME).await {
+        let mut said = vec![name.len() as u8];
+        said.extend_from_slice(name.as_bytes());
+        let _ = async {
+            s.write_all(&said).await?;
+            s.flush().await?;
+            // The phone ends the stream once it has read the name.
+            s.read(&mut [0]).await
+        }
+        .await;
+    }
+}
+
+/// The computer's name as its user knows it. Nothing on macOS, where the system's file has none.
+fn own_name() -> Option<String> {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    kite_relay::pair::clean_name(&name?)
 }
 
 /// What comes back to a question of Kite itself.

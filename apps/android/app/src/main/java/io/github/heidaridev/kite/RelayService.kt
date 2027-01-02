@@ -117,6 +117,7 @@ class RelayService : Service() {
             try {
                 val key = Store.privateKey(context)
                 val peers = Store.peers(context)
+                names = Store.names(context)
                 val started = try {
                     Relay.start(SOCKET_NAME, key, peers)
                 } finally {
@@ -329,6 +330,13 @@ class RelayService : Service() {
         var loaded = false
             private set
 
+        /** What the paired computers call themselves, by [id]. */
+        @Volatile
+        var names: Map<String, String> = emptyMap()
+            private set
+
+        fun id(key: ByteArray): String = key.joinToString("") { "%02x".format(it) }
+
         /** When the first computer of the current run of connections came in (elapsedRealtime), or 0. Main thread. */
         var connectedSince = 0L
 
@@ -337,7 +345,10 @@ class RelayService : Service() {
             val app = context.applicationContext
             worker.execute {
                 try {
-                    guarded { if (relay == null) paired = Store.peers(app) }
+                    guarded {
+                        names = Store.names(app)
+                        if (relay == null) paired = Store.peers(app)
+                    }
                 } finally {
                     loaded = true
                 }
@@ -369,6 +380,8 @@ class RelayService : Service() {
                         val rest = Store.peers(app).filterNot { it.contentEquals(key) }
                         Store.savePeers(app, rest)
                         paired = rest
+                        names = names - id(key)
+                        Store.saveNames(app, names)
                     }
                 }
             }
@@ -388,6 +401,15 @@ class RelayService : Service() {
 
         private fun save(context: Context, running: Relay? = relay) {
             val peers = running?.peers() ?: return
+            // One that has not connected since the start keeps the name it had.
+            val told = peers.mapNotNull { key ->
+                val name = running.computerName(key) ?: names[id(key)]
+                name?.let { id(key) to it }
+            }.toMap()
+            if (told != names) {
+                Store.saveNames(context, told)
+                names = told
+            }
             val saved = paired
             if (peers.size == saved.size && peers.zip(saved).all { (a, b) -> a.contentEquals(b) }) return
             Store.savePeers(context, peers)

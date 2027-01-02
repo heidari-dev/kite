@@ -88,7 +88,7 @@ pub(crate) enum Mode {
 pub struct Steady {
     mode: watch::Sender<Mode>,
     /// The computer, where it is known.
-    computer: Option<[u8; KEY_LEN]>,
+    pub(crate) computer: Option<[u8; KEY_LEN]>,
 }
 
 impl Default for Steady {
