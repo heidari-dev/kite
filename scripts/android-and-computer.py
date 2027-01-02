@@ -161,7 +161,7 @@ def until(what, check, seconds=30):
 
 
 def shows(text):
-    return any(t.startswith(text) for _, t, _ in screen())
+    return any(line.startswith(text) for _, t, _ in screen() for line in t.split("\n"))
 
 
 def is_off():
@@ -401,6 +401,7 @@ try:
         ask("connect", transport=wifi, mode="proxy", listen="127.0.0.1:0")
         until("connected over WiFi", is_state("connected"), 15)
         until("the phone says WiFi", lambda: shows("Connected") and shows("WiFi ·"), 10)
+        until("the phone shows the name of this computer", lambda: shows(socket.gethostname()), 5)
 
     pair("pair_display_wifi_start", addr=wifi["addr"])
     # The emulator is on a cable too, where the daemon would look for it: only WiFi from here on.
