@@ -91,8 +91,10 @@ def serve(place, dns):
 
     class Page(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            asked[place].append(self.path)
-            callers[place].append(self.client_address[0])
+            # 8444 is the plain app's, which Kite has nothing to do with.
+            if self.server.server_address[1] != 8444:
+                asked[place].append(self.path)
+                callers[place].append(self.client_address[0])
             self.send_response(200)
             self.end_headers()
             try:

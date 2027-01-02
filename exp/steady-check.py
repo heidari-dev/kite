@@ -149,7 +149,10 @@ def captured(cards):
         part = log.split("Timestamp: ")
         print("\n".join(x[:400].replace("\n", " | ") for x in part if stamp in x)[:5000], flush=True)
     note(f"captured {total} packets; outside the VPN: {whose}")
-    return total, whose.get("KITE", 0)
+    # Empty resets for old connections are Android's own, once a VPN is back; any other packet counts.
+    resets = sum(n for k, (n, *_) in kinds.items() if k[0] == "KITE" and k[2] in ("tcp R", "tcp RA") and k[3] == "empty" and k[5] == "after on")
+    note(f"SUM Kite outside the VPN: {whose.get('data', 0)} with data, {whose.get('KITE', 0) - resets} other, {resets} empty resets after the VPN came back")
+    return total, whose.get("KITE", 0) - resets
 
 
 # When the VPN was told to go or to come, by the phone's clock.
@@ -737,7 +740,8 @@ def part_always():
     for package, block in (("-", "false"), ("t.vpn", "false"), ("t.vpn", "true")):
         out = adb("shell", f"CLASSPATH=/data/local/tmp/lock.jar app_process / t.lock.Main {package} {block} 2>&1; true").decode().strip()
         time.sleep(4)
-        adb("logcat", "-c")
+        subprocess.run(["adb", "logcat", "-c"])
+        time.sleep(1)
         adb("shell", "am", "force-stop", "t.plain")
         adb("shell", "am", "start", "-n", "t.plain/.Main")
         time.sleep(3)

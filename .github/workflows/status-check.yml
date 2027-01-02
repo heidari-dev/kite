@@ -9,24 +9,18 @@ jobs:
       matrix:
         include:
           - { part: leak, api: 26, apk: "", deb: "", n: 0 }
-          - { part: leak, api: 27, apk: "", deb: "", n: 1 }
-          - { part: leak, api: 28, apk: "", deb: "", n: 2 }
-          - { part: leak, api: 29, apk: "", deb: "", n: 3 }
-          - { part: leak, api: 30, apk: "", deb: "", n: 4 }
-          - { part: leak, api: 31, apk: "", deb: "", n: 5 }
-          - { part: leak, api: 29, apk: "", deb: "", n: 6 }
-          - { part: leak, api: 30, apk: "", deb: "", n: 7 }
-          - { part: vpns, api: 29, apk: "", deb: "", n: 8 }
-          - { part: mark, api: 29, apk: "", deb: "", n: 9 }
-          - { part: mark, api: 30, apk: "", deb: "", n: 10 }
-          - { part: mark, api: 34, apk: "", deb: "", n: 11 }
-          - { part: always, api: 26, apk: "", deb: "", n: 12 }
-          - { part: always, api: 29, apk: "", deb: "", n: 13 }
-          - { part: always, api: 30, apk: "", deb: "", n: 14 }
-          - { part: always, api: 31, apk: "", deb: "", n: 15 }
-          - { part: lockoff, api: 26, apk: "old", deb: "old", n: 16 }
-          - { part: lockoff, api: 29, apk: "old", deb: "old", n: 17 }
-          - { part: lockoff, api: 30, apk: "old", deb: "old", n: 18 }
+          - { part: leak, api: 28, apk: "", deb: "", n: 1 }
+          - { part: leak, api: 29, apk: "", deb: "", n: 2 }
+          - { part: leak, api: 30, apk: "", deb: "", n: 3 }
+          - { part: leak, api: 34, apk: "", deb: "", n: 4 }
+          - { part: leak, api: 36, apk: "", deb: "", n: 5 }
+          - { part: drops, api: 29, apk: "", deb: "", n: 6 }
+          - { part: drops, api: 34, apk: "", deb: "", n: 7 }
+          - { part: ask, api: 29, apk: "", deb: "", n: 8 }
+          - { part: both11, api: 29, apk: "", deb: "", n: 9 }
+          - { part: both01, api: 29, apk: "", deb: "", n: 10 }
+          - { part: always, api: 26, apk: "", deb: "", n: 11 }
+          - { part: always, api: 29, apk: "", deb: "", n: 12 }
     name: ${{ matrix.part }} api ${{ matrix.api }} ${{ matrix.apk }}${{ matrix.deb }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
