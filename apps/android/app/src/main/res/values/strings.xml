@@ -23,6 +23,11 @@
     <string name="connected_one">%1$s · %2$s</string>
     <!-- Always two or more computers. -->
     <string name="connected_many">%1$d computers · %2$s · %3$s</string>
+    <!-- Under it, only while the phone's VPN carries what the computers do. -->
+    <plurals name="uses_your_vpn">
+        <item quantity="one">Your computer uses your VPN</item>
+        <item quantity="other">Your computers use your VPN</item>
+    </plurals>
     <string name="usb_and_wifi">USB and WiFi</string>
     <string name="minutes">%1$d min</string>
     <string name="hours">%1$d h %2$d min</string>

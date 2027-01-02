@@ -69,6 +69,12 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         }
     }
 
+    /** What the computers are told, and the screen of this phone shows. */
+    private fun tell(relay: Relay, vpn: Boolean, noInternet: Boolean) {
+        relay.tellNetwork(vpn, noInternet)
+        vpnCarries = vpn && !noInternet
+    }
+
     /** Follows the network of this app, which is the VPN's only if the VPN covers the app. */
     private val changes = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = changed()
@@ -92,6 +98,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
     }
 
     override fun close() {
+        vpnCarries = false
         connectivity.unregisterNetworkCallback(changes)
         handler.removeCallbacksAndMessages(null)
         thread.quit()
@@ -101,7 +108,10 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
 
     private fun look(relay: Relay) {
         val alone = relay.stats().tunnels == 0u
-        if (alone) offlineSince = 0L
+        if (alone) {
+            offlineSince = 0L
+            vpnCarries = false
+        }
         if (alone && !stale) return // nobody to tell
         // First: a tunnel that goes out through the VPN only has to know which one that is.
         val carrier = carrier(relay)
@@ -128,7 +138,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
             if (offlineSince == 0L) offlineSince = now
             val lasts = now - offlineSince >= OFFLINE_MS
             // A VPN without a network under it carries nothing.
-            relay.tellNetwork(!lasts && through, lasts)
+            tell(relay, !lasts && through, lasts)
             return
         }
         offlineSince = 0L
@@ -136,7 +146,7 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         if (down && relay.dataSince()) down = false
         // The pause is for one dead server that is asked again and again while nothing else is.
         if ((down || silence >= SILENCE_MS) && (now >= nextCheck || !down && relay.dataSince()) && !checking) check(relay)
-        relay.tellNetwork(through, down)
+        tell(relay, through, down)
     }
 
     /** Whether the phone has any network to the Internet, other than a VPN that needs one itself. */
@@ -242,25 +252,30 @@ internal class PhoneNetwork(context: Context, private val relay: () -> Relay?) :
         }
     }
 
-    private companion object {
+    companion object {
+        /** The phone's VPN carries a computer's connections, and something comes back through it. */
+        @Volatile
+        var vpnCarries = false
+            private set
+
         /** Of different owners, since any of them may be blocked where the phone is. */
-        val SITES = listOf(
+        private val SITES = listOf(
             "https://www.google.com/generate_204",
             "https://www.cloudflare.com/cdn-cgi/trace",
             "https://www.microsoft.com/robots.txt",
         )
 
-        const val LOOK_MS = 1000L
+        private const val LOOK_MS = 1000L
 
         /** Longer than a change from WiFi to mobile data takes. */
-        const val OFFLINE_MS = 10_000L
+        private const val OFFLINE_MS = 10_000L
 
         /** With [CHECK_MS] it takes 13 to 14 s until the computer says that there is no Internet. */
-        const val SILENCE_MS = 6000L
-        const val CHECK_MS = 7000L
+        private const val SILENCE_MS = 6000L
+        private const val CHECK_MS = 7000L
 
         /** Until the next check, after one that found the Internet and one that did not. */
-        const val WORKS_MS = 30_000L
-        const val DOWN_MS = 10_000L
+        private const val WORKS_MS = 30_000L
+        private const val DOWN_MS = 10_000L
     }
 }

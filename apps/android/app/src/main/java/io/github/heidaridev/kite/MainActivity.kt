@@ -695,6 +695,9 @@ class MainActivity : Activity() {
                 else -> getString(R.string.open_kite)
             },
         )
+        // Nothing is said in any other state: a VPN that is off is no fault.
+        val carries = step == 0 && error == null && tunnels > 0 && !stopping && PhoneNetwork.vpnCarries
+        label(R.id.vpn_chip, if (carries) resources.getQuantityString(R.plurals.uses_your_vpn, tunnels) else "")
         findViewById<View>(R.id.choices).visibility = if (step == 2) View.VISIBLE else View.GONE
         if (step == 2) {
             // With the switch off nothing else looks at the networks.
