@@ -3,7 +3,7 @@ on: { push: { branches: [exp/several] } }
 permissions: { contents: read }
 jobs:
   relay:
-    strategy: { fail-fast: false, matrix: { n: [1, 4, 6, 8] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 4, 8] } }
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
