@@ -75,7 +75,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
                 nearby: r.nearby.unwrap_or_default(),
                 new_phone: r.new_phone,
             })
-            .ok_or_else(|| "The Kite service did not report phone readiness.".into()),
+            .ok_or_else(|| "The Kite service did not report phone readiness".into()),
         Err(CallError::Refused(why))
             if why == "the phone is already in use"
                 || why == "discovery is already in progress" =>
@@ -88,7 +88,7 @@ fn probe_result(reply: Result<kite_ipc::Response, CallError>) -> Option<ProbeRes
 
 pub(crate) const NO_FINGERPRINT: &str =
     "The Kite service did not say which computer this is, so the phone's \
-     fingerprint cannot be checked. Update Kite and try again.";
+     fingerprint cannot be checked. Update Kite and try again";
 
 #[cfg(any(test, target_os = "linux"))]
 fn linux_pair_command(transport: &Transport, refusal: Option<&str>) -> Option<String> {
@@ -726,7 +726,7 @@ impl Worker {
                                 if let Some(attempt) = r.display_pairing {
                                     if !crate::valid_pair_code(&attempt.code) {
                                         self.view.pair = Pair::Failed(
-                                            "The Kite service returned an invalid pairing code."
+                                            "The Kite service returned an invalid pairing code"
                                                 .into(),
                                         );
                                         return;
@@ -759,7 +759,7 @@ impl Worker {
                             self.view.pair = Pair::Idle;
                             return;
                         }
-                        self.pair_failed("Could not start pairing. Try again.");
+                        self.pair_failed("Could not start pairing. Try again");
                     }
                 }
             }
@@ -772,7 +772,7 @@ impl Worker {
                             self.view.pair = Pair::Done(key.chars().take(8).collect());
                             self.read_peers().await;
                         }
-                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                        None => self.pair_failed("Pairing could not be completed. Start it again"),
                     }
                     self.slow_at = None;
                 }
@@ -791,7 +791,7 @@ impl Worker {
                             self.view.pair = Pair::Done(key.chars().take(8).collect());
                             self.read_peers().await;
                         }
-                        None => self.pair_failed("Pairing could not be completed. Start it again."),
+                        None => self.pair_failed("Pairing could not be completed. Start it again"),
                     }
                 }
                 self.view.pair_answers = self.view.pair_answers.wrapping_add(1);
@@ -821,7 +821,7 @@ impl Worker {
                 }
                 self.view.pair = if matches!(self.view.pair, Pair::Waiting { .. }) {
                     Pair::Failed(
-                        "Pairing closed. The unused code expires within two minutes.".into(),
+                        "Pairing closed. The unused code expires within two minutes".into(),
                     )
                 } else {
                     Pair::Idle
@@ -841,9 +841,9 @@ impl Worker {
         let why = self.view.message.take().unwrap_or_else(|| fallback.into());
         self.view.pair = Pair::Failed(if why.starts_with("changing the paired phones needs") {
             if cfg!(windows) {
-                "Pairing needs an administrator. Ask an administrator to pair this phone."
+                "Pairing needs an administrator. Ask an administrator to pair this phone"
             } else {
-                "Only the system administrator or the account running the Kite service can pair a phone."
+                "Only the system administrator or the account running the Kite service can pair a phone"
             }
             .into()
         } else {
@@ -866,12 +866,10 @@ impl Worker {
                         fingerprint,
                         attempt,
                     },
-                    _ => {
-                        Pair::Failed("The Kite service did not confirm pairing. Try again.".into())
-                    }
+                    _ => Pair::Failed("The Kite service did not confirm pairing. Try again".into()),
                 },
                 Ok(Err(CallError::Refused(why) | CallError::Unreachable(why))) => Pair::Failed(why),
-                Err(_) => Pair::Failed("Pairing stopped. Try again.".into()),
+                Err(_) => Pair::Failed("Pairing stopped. Try again".into()),
             };
             self.slow_at = None;
         }
@@ -943,7 +941,7 @@ impl Worker {
         #[cfg(windows)]
         let confirming = false;
         if (matches!(self.view.pair, Pair::Waiting { .. }) || confirming) && !waiting && started {
-            self.view.pair = Pair::Failed("The pairing expired. Start it again.".into());
+            self.view.pair = Pair::Failed("The pairing expired. Start it again".into());
         }
         if !open {
             // A reading from before the window closed would give a wrong speed on reopening, and
@@ -1630,7 +1628,7 @@ mod tests {
         w.poll(false).await;
         assert_eq!(
             w.view.pair,
-            Pair::Failed("The pairing expired. Start it again.".into())
+            Pair::Failed("The pairing expired. Start it again".into())
         );
     }
 

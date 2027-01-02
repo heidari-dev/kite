@@ -1469,7 +1469,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let detail = if ask_to_open {
             present::OPEN_KITE
         } else if unpaired && discovery(s).is_some_and(|phone| phone.pair_requested) {
-            "Your phone is asking to pair."
+            "Your phone is asking to pair"
         } else {
             card.detail.as_str()
         };
@@ -1970,7 +1970,7 @@ mod tests {
             ui.set_data_part(1.0);
             ui.set_headline("Data limit reached".into());
             ui.set_detail(
-                "Kite disconnected at 0.003 GB and uses no more of the phone's data.".into(),
+                "Kite disconnected at 0.003 GB and uses no more of the phone's data".into(),
             );
         };
         let failed = |ui: &AppWindow| {
@@ -1978,7 +1978,7 @@ mod tests {
             ui.set_headline("Phone not found on WiFi".into());
             ui.set_detail(
                 "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a VPN on, \
-                 allow LAN access in it."
+                 allow LAN access in it"
                     .into(),
             );
         };
@@ -1987,7 +1987,7 @@ mod tests {
             ui.set_counts_data(true);
             ui.set_data_amount("4.9 GB of 5 GB".into());
             ui.set_data_part(0.98);
-            ui.set_data_note("Almost at your limit. 99 MB left.".into());
+            ui.set_data_note("Almost at your limit. 99 MB left".into());
             ui.set_show_speed(true);
             ui.set_summary_name(
                 "The phone with the very long name of somebody's whole family".into(),
@@ -1996,7 +1996,7 @@ mod tests {
             ui.set_phone_vpn(true);
             ui.set_headline("No Internet through the VPN".into());
             ui.set_detail(
-                "Encrypted DNS gets no answer. Sites will not open until it does, or you turn it off in Settings."
+                "Encrypted DNS gets no answer. Sites will not open until it does, or you turn it off in Settings"
                     .into(),
             );
             ui.set_action_label("Disconnect".into());

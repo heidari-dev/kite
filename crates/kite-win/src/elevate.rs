@@ -201,7 +201,7 @@ fn verify_reader(pipe: &NamedPipeClient, parent: u32, installed: &Path) -> io::R
 fn wrong_process() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "Could not verify the pairing channel.",
+        "Could not verify the pairing channel",
     )
 }
 
@@ -244,7 +244,7 @@ pub fn launch_pairing(args: &str) -> io::Result<PairingProcess> {
     let exe = installed_desktop(&program_files()?, &std::env::current_exe()?).map_err(|_| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "Open the installed copy of Kite from the Start menu to pair.",
+            "Open the installed copy of Kite from the Start menu to pair",
         )
     })?;
     let dir = exe
@@ -282,7 +282,7 @@ pub fn launch_pairing(args: &str) -> io::Result<PairingProcess> {
         return if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
             Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Windows consent was canceled.",
+                "Windows consent was canceled",
             ))
         } else {
             Err(error)

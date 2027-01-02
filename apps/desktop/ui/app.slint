@@ -510,7 +510,7 @@ component PairDone inherits Btn {
     border-width: 0px;
     accessible-label: root.label;
     description: root.paired || root.saving ? ""
-        : root.by-itself ? "Clicks itself in " + root.steps + " seconds. Cancel stops it."
+        : root.by-itself ? "Clicks itself in " + root.steps + " seconds. Cancel stops it"
         : "My phone says Code accepted";
     Timer {
         interval: 1s;
@@ -827,7 +827,7 @@ component PhoneRow inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: "It must be paired again to connect.";
+                text: "It must be paired again to connect";
                 font-size: 14px * Theme.text-scale;
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -874,19 +874,19 @@ component BlockMicrosoftCard inherits Rectangle {
             wrap: word-wrap;
         }
         Text {
-            text: "Security updates of Windows and Defender stop too.";
+            text: "Security updates of Windows and Defender stop too";
             font-size: 14px * Theme.text-scale;
             color: Theme.text;
             wrap: word-wrap;
         }
         Text {
-            text: "OneDrive, Office, Outlook and Teams work offline only. Edge keeps browsing, but is not updated. Some other programs, like Firefox, are not updated either.";
+            text: "OneDrive, Office, Outlook and Teams work offline only. Edge keeps browsing, but is not updated. Some other programs, like Firefox, are not updated either";
             font-size: 14px * Theme.text-scale;
             color: Theme.muted;
             wrap: word-wrap;
         }
         Text {
-            text: "It is your choice. When you turn this off, Windows may download everything it missed.";
+            text: "It is your choice. When you turn this off, Windows may download everything it missed";
             font-size: 14px * Theme.text-scale;
             color: Theme.muted;
             wrap: word-wrap;
@@ -920,7 +920,7 @@ component UnblockCard inherits Rectangle {
     in property <length> page-height;
     changed page-height => { root.revealed(root.absolute-position.y, root.height); }
     property <string> question: "Unblock the Internet?";
-    property <string> cost: "This computer then goes online without the phone and its VPN.";
+    property <string> cost: "This computer then goes online without the phone and its VPN";
 
     border-radius: 8px;
     border-width: 2px;
@@ -1177,7 +1177,7 @@ component PairForm inherits VerticalLayout {
     callback submit(string);
     callback revealed(length, length);
 
-    property <string> instructions: "Check that the phone shows " + root.fingerprint + ". Allow the request on the phone, then enter its 6-digit code.";
+    property <string> instructions: "Check that the phone shows " + root.fingerprint + ". Allow the request on the phone, then enter its 6-digit code";
 
     spacing: 8px;
     Text {
@@ -1236,7 +1236,7 @@ component PairForm inherits VerticalLayout {
     Btn {
         text: "Confirm code";
         enabled: !root.pending && root.code-valid(code.text);
-        description: "Type all 6 digits from the phone.";
+        description: "Type all 6 digits from the phone";
         clicked => { root.submit(code.text); }
         revealed(y, h) => { root.revealed(y, h); }
     }
@@ -1439,7 +1439,7 @@ export component AppWindow inherits Window {
     property <string> primary-label: root.pair-step == 2 ? "Done"
         : root.pairing || root.choosing ? "Cancel"
         : root.action-pending != "" ? root.action-pending : root.action-label;
-    property <string> wifi-hint: "Same WiFi as the phone, or the phone's hotspot.";
+    property <string> wifi-hint: "Same WiFi as the phone, or the phone's hotspot";
     // The kite pauses once it is scrolled out of sight.
     out property <bool> show-kite: !root.settings-page
         && content.content-y + 62px + root.sky-height > 0px;
@@ -1629,7 +1629,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if (root.phone-vpn || root.waits-for-vpn) && root.blocker == "" && !root.pairing: HorizontalLayout {
-                    property <string> says: root.waits-for-vpn ? "The VPN is off. Nothing goes out without it." : "Phone VPN detected";
+                    property <string> says: root.waits-for-vpn ? "The VPN is off. Nothing goes out without it" : "Phone VPN detected";
                     alignment: center;
                     spacing: 6px;
                     accessible-role: AccessibleRole.text;
@@ -1672,7 +1672,7 @@ export component AppWindow inherits Window {
                 }
                 if (!root.pairing || root.pair-step == 2) && !((root.phone-vpn || root.waits-for-vpn) && root.detail == "" && root.blocker == ""): Note {
                     text: root.blocker != "" ? root.blocker
-                        : root.pair-step == 2 ? "You can now connect your phone." : root.detail;
+                        : root.pair-step == 2 ? "You can now connect your phone" : root.detail;
                     accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                     wrap: word-wrap;
@@ -1708,7 +1708,7 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
             if !root.settings-page && root.pair-pending && root.pair-step == 0: Note {
-                text: "Open Kite on your phone and look for the pairing request.";
+                text: "Open Kite on your phone and look for the pairing request";
                 horizontal-alignment: center;
             }
             if !root.settings-page && root.pair-display-code != "" && root.pair-phone-fingerprint == "": VerticalLayout {
@@ -1753,9 +1753,9 @@ export component AppWindow inherits Window {
             if !root.settings-page && root.pair-phone-fingerprint != "": VerticalLayout {
                 spacing: 6px;
                 Note {
-                    text: root.pair-paired ? "Your phone is paired with this computer."
-                        : root.pair-by-cable ? "Finishing by itself. Click Cancel if this was not you."
-                        : "Click Done only if your phone says Code accepted.";
+                    text: root.pair-paired ? "Your phone is paired with this computer"
+                        : root.pair-by-cable ? "Finishing by itself. Click Cancel if this was not you"
+                        : "Click Done only if your phone says Code accepted";
                     accessible-live-region: AccessibleLiveness.polite;
                     horizontal-alignment: center;
                 }
@@ -1771,7 +1771,7 @@ export component AppWindow inherits Window {
             if !root.settings-page && !root.pairing && root.pair-command != "": VerticalLayout {
                 spacing: 4px;
                 Note {
-                    text: "Pairing needs administrator access.";
+                    text: "Pairing needs administrator access";
                     horizontal-alignment: center;
                 }
                 command := TextInput {
@@ -1782,7 +1782,7 @@ export component AppWindow inherits Window {
                 }
                 Btn {
                     text: root.command-copied ? "Copied" : "Copy pairing command";
-                    description: "Run the command in a terminal with administrator access.";
+                    description: "Run the command in a terminal with administrator access";
                     clicked => {
                         command.select-all();
                         command.copy();
@@ -2209,8 +2209,8 @@ export component AppWindow inherits Window {
                     if root.can-block-microsoft && !root.asking-microsoft: Toggle {
                         text: "Block Microsoft connections";
                         subtitle: !root.block-microsoft ? "Updates, Store, OneDrive, Office and more"
-                            : root.block-microsoft-failed ? "Not blocked: Windows refused it. Turn it off and on again."
-                            : "While Kite is connected. No security updates.";
+                            : root.block-microsoft-failed ? "Not blocked: Windows refused it. Turn it off and on again"
+                            : "While Kite is connected. No security updates";
                         checked: root.block-microsoft;
                         toggled(on) => {
                             if on {

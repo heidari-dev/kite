@@ -153,7 +153,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
                 if let Some(ui) = handle.upgrade().filter(|ui| ui.get_pair_elevating()) {
                     ui.set_pair_canceling(true);
                     clear(&ui);
-                    ui.set_pair_elevation_note("Canceling pairing.".into());
+                    ui.set_pair_elevation_note("Canceling pairing".into());
                 }
             }
         }
@@ -208,7 +208,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
             return;
         };
         let Some(args) = arguments(&transport) else {
-            ui.set_pair_elevation_note("Check the selected phone address and try again.".into());
+            ui.set_pair_elevation_note("Check the selected phone address and try again".into());
             return;
         };
         let (cancel, canceled) = oneshot::channel();
@@ -216,7 +216,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
         let (clicked, confirmed) = oneshot::channel();
         done.replace(Some(clicked));
         ui.set_pair_by_cable(crate::present::by_cable(&transport));
-        ui.set_pair_elevation_note("Approve the Windows administrator prompt.".into());
+        ui.set_pair_elevation_note("Approve the Windows administrator prompt".into());
         clear(&ui);
         ui.set_pair_elevating(true);
         let (handle, cmds) = (ui.as_weak(), commands.clone());
@@ -233,11 +233,11 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
                             match update {
                                 Update::Fingerprint(fingerprint) => {
                                     ui.set_pair_display_fingerprint(fingerprint.into());
-                                    ui.set_pair_elevation_note("Waiting for your phone.".into());
+                                    ui.set_pair_elevation_note("Waiting for your phone".into());
                                 }
                                 Update::Code(code) => {
                                     ui.set_pair_elevation_note(
-                                        "Enter this code in Kite on your phone.".into(),
+                                        "Enter this code in Kite on your phone".into(),
                                     );
                                     ui.set_pair_display_code(code.into());
                                 }
@@ -255,7 +255,7 @@ pub fn wire(ui: &AppWindow, cmds: &UnboundedSender<Cmd>) -> impl Fn() + 'static 
         if started.is_err() {
             active.replace(None);
             ui.set_pair_elevating(false);
-            ui.set_pair_elevation_note("Could not start pairing.".into());
+            ui.set_pair_elevation_note("Could not start pairing".into());
         }
     });
     let handle = ui.as_weak();
@@ -291,9 +291,9 @@ fn finish(
     ui.set_pair_canceling(false);
 
     let (note, cmd) = match result {
-        Ok(true) if canceled => ("Phone paired.".into(), Cmd::DismissRecovery),
-        _ if canceled => ("Pairing canceled.".into(), Cmd::DismissRecovery),
-        Ok(false) => ("Pairing canceled.".into(), Cmd::DismissRecovery),
+        Ok(true) if canceled => ("Phone paired".into(), Cmd::DismissRecovery),
+        _ if canceled => ("Pairing canceled".into(), Cmd::DismissRecovery),
+        Ok(false) => ("Pairing canceled".into(), Cmd::DismissRecovery),
         Ok(true) => {
             if let Some(request @ Request::Connect { .. }) = retry {
                 let command = crate::with_state(|s| {
@@ -325,7 +325,7 @@ fn finish(
                 }
                 return;
             }
-            ("Phone paired.".into(), Cmd::Refresh)
+            ("Phone paired".into(), Cmd::Refresh)
         }
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
             (error.to_string(), Cmd::DismissRecovery)
@@ -375,12 +375,12 @@ async fn receive(
                         connected = listener.connect() => return connected,
                         () = sleep(Duration::from_millis(100)) => {
                             if process.exit_code()?.is_some() {
-                                return Err(io::Error::other("Could not start the pairing helper."));
+                                return Err(io::Error::other("Could not start the pairing helper"));
                             }
                         }
                     }
                 }
-            }).await.map_err(|_| io::Error::other("The pairing helper did not connect."))?;
+            }).await.map_err(|_| io::Error::other("The pairing helper did not connect"))?;
             if let Err(error) = connected {
                 return match process.exit_code()? {
                     Some(status) => pairing_result(status, None),
@@ -393,7 +393,7 @@ async fn receive(
                 COMMAND_WAIT * 2 + ANSWER_WAIT,
                 read_channel(reader, writer, done, show),
             )
-            .await.map_err(|_| io::Error::other("Pairing timed out."))??;
+            .await.map_err(|_| io::Error::other("Pairing timed out"))??;
             if outcome.is_some() {
                 // The helper keeps the writer open until the result has been read.
                 listener.disconnect()?;
@@ -418,10 +418,10 @@ fn pairing_result(status: u32, outcome: Option<Outcome>) -> io::Result<bool> {
         (PAIRED_EXIT_CODE, Some(Outcome::Paired)) => Ok(true),
         (0, None) => Ok(false),
         (1, Some(Outcome::Legacy)) => Err(io::Error::other(
-            "This phone shows its own code. Wait up to 2 minutes for this request to expire, then run kite pair --usb or kite pair --wifi in an administrator terminal.",
+            "This phone shows its own code. Wait up to 2 minutes for this request to expire, then run kite pair --usb or kite pair --wifi in an administrator terminal",
         )),
         (1, Some(Outcome::Failed(Some(why)))) => Err(io::Error::other(why)),
-        _ => Err(io::Error::other("Could not pair. Open Kite on your phone and try again.")),
+        _ => Err(io::Error::other("Could not pair. Open Kite on your phone and try again")),
     }
 }
 
@@ -435,7 +435,7 @@ async fn wait_for_exit(process: &PairingProcess, wait: Duration) -> io::Result<u
         }
     })
     .await
-    .map_err(|_| io::Error::other("The pairing helper did not exit."))?
+    .map_err(|_| io::Error::other("The pairing helper did not exit"))?
 }
 
 /// Reads the helper's reports in order and sends [`DONE`] once `done` fires after the phone
@@ -520,10 +520,7 @@ async fn read_channel(
 }
 
 fn invalid_message() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "Invalid pairing helper message.",
-    )
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid pairing helper message")
 }
 
 pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
@@ -531,7 +528,7 @@ pub fn run_if_requested() -> Option<Result<(), PlatformError>> {
     let flag = args.next()?;
     if flag == OsStr::new("--pair-dialog") {
         return Some(Err(PlatformError::Other(
-            "Use the installed Kite app to pair.".into(),
+            "Use the installed Kite app to pair".into(),
         )));
     }
     if flag != OsStr::new(FLAG) {
@@ -617,7 +614,7 @@ async fn exchange(
         result = &mut start => match result {
             Ok(response) => response,
             Err(CallError::Refused(why)) => return Ok(Some(Outcome::Failed(Some(why)))),
-            Err(CallError::Unreachable(_)) => return Err(io::Error::other("Could not start pairing.")),
+            Err(CallError::Unreachable(_)) => return Err(io::Error::other("Could not start pairing")),
         },
     };
     let fingerprint = response
@@ -779,7 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_daemons_reason_reaches_the_window_and_nothing_else_does() {
-        let lockout = "Too many pairing attempts. Wait one minute, then try pairing again.";
+        let lockout = "Too many pairing attempts. Wait one minute, then try pairing again";
         let (failed, _) = channel(&failed_frame(Some(lockout)), false, |_| {}).await;
         let failed = failed.unwrap();
         assert_eq!(failed, Some(Outcome::Failed(Some(lockout.into()))));

@@ -954,17 +954,17 @@ where
         PAIR => false,
         DISPLAY if usb_display => true,
         USB_FOREGROUND_REQUIRED if usb_display => return Err(denied(
-            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then try pairing again.",
+            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then try pairing again",
         )),
         USB_BUSY if usb_display => return Err(denied(
-            "Another pairing is in progress. Close it or wait for it to expire, then try pairing again.",
+            "Another pairing is in progress. Close it or wait for it to expire, then try pairing again",
         )),
         USB_LOCKED if usb_display => return Err(denied(
-            "Too many pairing attempts. Wait one minute, then try pairing again.",
+            "Too many pairing attempts. Wait one minute, then try pairing again",
         )),
         // Android over WiFi, or an iPhone: neither takes a computer before its user opens pairing.
         DENIED if usb_display => return Err(denied(
-            "The phone is not ready to pair. On Android pick WiFi, in the first steps or in Settings under Add another computer. On iPhone tap Pair a computer. Then try again.",
+            "The phone is not ready to pair. On Android pick WiFi, in the first steps or in Settings under Add another computer. On iPhone tap Pair a computer. Then try again",
         )),
         OK => {
             return Err(io::Error::new(
@@ -1031,9 +1031,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         let mut answer = [0u8; 1];
         tokio::time::timeout_at(deadline, self.session.read_exact(&mut answer))
             .await
-            .map_err(|_| denied("The code expired. Try pairing again."))??;
+            .map_err(|_| denied("The code expired. Try pairing again"))??;
         if answer[0] != DISPLAY {
-            return Err(denied("The phone declined pairing. Try pairing again."));
+            return Err(denied("The phone declined pairing. Try pairing again"));
         }
         self.accepted = true;
         Ok(self.phone)
@@ -1048,7 +1048,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PairAttempt<T> {
         }
         send(&mut self.session, &[OK]).await?;
         if status(&mut self.session).await? != OK {
-            return Err(denied("Pairing ended on the phone. Try pairing again."));
+            return Err(denied("Pairing ended on the phone. Try pairing again"));
         }
         let name = read_name(&mut self.session).await;
         let key = self.phone;
