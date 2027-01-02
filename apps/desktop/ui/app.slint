@@ -2071,8 +2071,7 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         for name[i] in ["Automatic", "USB", "WiFi"]: Choice {
                             // The same width, whatever the word.
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
+                            width: (root.width - 44px) / 3;
                             text: name;
                             selected: root.way == i;
                             enabled: !root.locked;
