@@ -1,0 +1,13 @@
+name: several
+on: { push: { branches: [exp/several] } }
+permissions: { contents: read }
+jobs:
+  relay:
+    strategy: { fail-fast: false, matrix: { n: [1, 4, 6, 8] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --release --locked -p kite-cli && cargo build --release --locked -p kite-relay --example relay-dev
+      - run: sudo timeout 300 python3 -u exp/several.py target/release/kite target/release/examples/relay-dev ${{ matrix.n }}
