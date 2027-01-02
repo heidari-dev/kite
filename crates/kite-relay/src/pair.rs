@@ -954,17 +954,17 @@ where
         PAIR => false,
         DISPLAY if usb_display => true,
         USB_FOREGROUND_REQUIRED if usb_display => return Err(denied(
-            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then try pairing again.",
+            "On Android, open Kite and tap the kite if it is not sharing. Keep Kite open, then try pairing again",
         )),
         USB_BUSY if usb_display => return Err(denied(
-            "Another pairing is in progress. Close it or wait for it to expire, then try pairing again.",
+            "Another pairing is in progress. Close it or wait for it to expire, then try pairing again",
         )),
         USB_LOCKED if usb_display => return Err(denied(
-            "Too many pairing attempts. Wait one minute, then try pairing again.",
+            "Too many pairing attempts. Wait one minute, then try pairing again",
         )),
         // Android over WiFi, or an iPhone: neither takes a computer before its user opens pairing.
         DENIED if usb_display => return Err(denied(
-            "The phone is not ready to pair. On Android pick WiFi, in the first steps or in Settings under Add another computer. On iPhone tap Pair a computer. Then try again.",
+            "The phone is not ready to pair. On Android pick WiFi, in the first steps or in Settings under Add another computer. On iPhone tap Pair a computer. Then try again",
         )),
         OK => {
             return Err(io::Error::new(
