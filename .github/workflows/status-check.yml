@@ -1,0 +1,61 @@
+name: status check
+on: { push: { branches: [exp/phone-check] } }
+permissions: { contents: read, actions: read }
+env: { NEW: "53278310317", OLD: "53213214380", MAIN: "53164360432", BASE: "53182230024" }
+jobs:
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: leak, api: 26, apk: "", deb: "", n: 0 }
+          - { part: leak, api: 27, apk: "", deb: "", n: 1 }
+          - { part: leak, api: 28, apk: "", deb: "", n: 2 }
+          - { part: leak, api: 29, apk: "", deb: "", n: 3 }
+          - { part: leak, api: 30, apk: "", deb: "", n: 4 }
+          - { part: leak, api: 31, apk: "", deb: "", n: 5 }
+          - { part: leak, api: 29, apk: "", deb: "", n: 6 }
+          - { part: leak, api: 30, apk: "", deb: "", n: 7 }
+          - { part: vpns, api: 29, apk: "", deb: "", n: 8 }
+          - { part: mark, api: 29, apk: "", deb: "", n: 9 }
+          - { part: mark, api: 30, apk: "", deb: "", n: 10 }
+          - { part: mark, api: 34, apk: "", deb: "", n: 11 }
+          - { part: always, api: 26, apk: "", deb: "", n: 12 }
+          - { part: always, api: 29, apk: "", deb: "", n: 13 }
+          - { part: always, api: 30, apk: "", deb: "", n: 14 }
+          - { part: always, api: 31, apk: "", deb: "", n: 15 }
+          - { part: lockoff, api: 26, apk: "old", deb: "old", n: 16 }
+          - { part: lockoff, api: 29, apk: "old", deb: "old", n: 17 }
+          - { part: lockoff, api: 30, apk: "old", deb: "old", n: 18 }
+    name: ${{ matrix.part }} api ${{ matrix.api }} ${{ matrix.apk }}${{ matrix.deb }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          gh run download "$APK" -R "$GITHUB_REPOSITORY" -n kite-debug-apk -D apk
+          gh run download "$DEB" -R "$GITHUB_REPOSITORY" -n kite-linux-packages -D deb
+          mv "$(find apk -name '*.apk' | head -1)" kite.apk; mv "$(find deb -name '*.deb' | head -1)" kite.deb
+          sudo apt-get update -q
+          sudo apt-get install -yq ./kite.deb xvfb imagemagick wireguard-tools openvpn strongswan strongswan-starter
+          bash exp/vpn/build.sh
+          bash exp/plain/build.sh
+          bash exp/lock/build.sh
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK: ${{ matrix.apk == 'old' && env.OLD || matrix.apk == 'main' && env.MAIN || matrix.apk == 'base' && env.BASE || env.NEW }}
+          DEB: ${{ matrix.deb == 'old' && env.OLD || matrix.deb == 'base' && env.BASE || env.NEW }}
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash exp/steady.sh ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "${{ matrix.part }}-${{ matrix.api }}-${{ matrix.apk }}${{ matrix.n }}", path: shots/, if-no-files-found: ignore }
