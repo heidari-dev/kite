@@ -26,7 +26,7 @@ If you do not want that, turn the VPN off on the phone. Kite then uses the mobil
 The same happens when the VPN drops by itself: until it is back, the computer's traffic leaves through
 the plain mobile network, and the Kite window only stops saying "Phone VPN detected". To prevent that, turn on
 **Phone VPN only** in the window's Settings (or [`kite phone-vpn-only on`](../cli.md#kite-phone-vpn-only)): Kite then
-waits for the VPN, and nothing of the computer goes out without it. Older phones cannot do that; the window says so.
+waits for the VPN, and nothing of the computer goes out without it. If a phone cannot do that, the window says so.
 For the whole phone, open Android's VPN settings and turn on **Always-on VPN** and **Block connections without VPN** for your VPN app. If that app chooses
 which apps use the VPN, make sure Kite is one of them.
 

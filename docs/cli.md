@@ -480,8 +480,8 @@ connections start again once.
   off. If the phone is lost while Kite waits, the kill switch blocks; once the phone is back, Kite waits again.
 - When the VPN comes back, Android sends empty resets for the old connections of every app, which can leave outside the
   VPN. They hold no data and no names.
-- It needs a phone whose Android can tie a connection to the VPN (Linux 5.7 or newer inside, which most phones that came
-  out with Android 13 or later have) and an app on it that knows the option. The phone finds out by itself. If it cannot,
+- It needs a phone whose Android can tie a connection to the VPN and an app on it that knows the option. Android 8 to 16
+  could in our tests, but a phone's maker may have changed that. The phone finds out by itself. If it cannot,
   the option stays off while that phone is connected, everything is as without it, and the window and `kite status` say
   so. iPhones cannot.
 
