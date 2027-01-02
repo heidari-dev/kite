@@ -212,6 +212,7 @@ mod tests {
             mode: Mode::Proxy,
             kill_switch: true,
             wifi: true,
+            automatic: true,
             wifi_addr: "192.168.1.20:47810".into(),
             theme: Some(ThemePick::Dark),
         };
