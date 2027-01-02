@@ -333,7 +333,22 @@ impl Relay {
 
     /// Unpairs a computer and ends the tunnels it has up.
     pub fn remove_peer(&self, key: Vec<u8>) -> bool {
-        key.try_into().is_ok_and(|k| self.pairing.remove(&k))
+        key.try_into().is_ok_and(|k| {
+            self.shared.net.forget_name(&k);
+            self.pairing.remove(&k)
+        })
+    }
+
+    /// What a paired computer said that it is called, or None: it has not connected since the start, or it does not
+    /// say. Safe to show; the app keeps it for the next start.
+    pub fn computer_name(&self, key: Vec<u8>) -> Option<String> {
+        self.shared.net.name_of(&key.try_into().ok()?)
+    }
+
+    /// The public keys of the computers that are connected now, in the order they came.
+    pub fn connected_computers(&self) -> Vec<Vec<u8>> {
+        let online = self.shared.net.online();
+        online.iter().map(|k| k.to_vec()).collect()
     }
 
     /// Ends every tunnel and tells the computers that the user meant it, so they do not dial again.

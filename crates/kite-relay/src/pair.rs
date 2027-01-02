@@ -754,6 +754,7 @@ where
     };
     let (steady, net) = (cfg.steady.clone(), cfg.net.clone());
     let _end = steady.until_dropped(&net);
+    let _online = net.join(key);
     let mut left = pairing.left.subscribe();
     let leave = async {
         tokio::select! {

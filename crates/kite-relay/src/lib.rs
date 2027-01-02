@@ -49,6 +49,9 @@ pub const SPARE_WINDOW: usize = 1 << 20;
 pub const OWN: u8 = 0x4b;
 /// After [`OWN`]: the phone tells of its Internet and its VPN, see `net`.
 pub const TELL_NET: u8 = 1;
+/// After [`OWN`]: once the phone has answered, the computer says what it is called, as one byte for the length and
+/// then the name.
+pub const MY_NAME: u8 = 6;
 
 /// How long a tunnel that this side ends waits for the computer to hang up.
 const GOODBYE: Duration = Duration::from_secs(1);

@@ -73,7 +73,7 @@ where
         }
         if let Some(wish) = wish {
             cfg.steady.wish(wish, &cfg.net);
-        } else if what != crate::TELL_NET {
+        } else if ![crate::TELL_NET, crate::MY_NAME].contains(&what) {
             return Err(invalid("unknown wish"));
         }
         let answer = async {
@@ -83,6 +83,10 @@ where
         timeout(cfg.connect_timeout, answer).await??;
         if wish.is_some() {
             return timeout(cfg.connect_timeout, client.shutdown()).await?;
+        }
+        if what == crate::MY_NAME {
+            let hear = cfg.net.hear_name(cfg.steady.computer, &mut client);
+            return timeout(cfg.connect_timeout, hear).await?;
         }
         return net::serve(client, cfg).await;
     }

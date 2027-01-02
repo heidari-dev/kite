@@ -90,6 +90,7 @@ class MainActivity : Activity() {
     private lateinit var background: Switch
     private lateinit var computers: LinearLayout
     private var listed: List<ByteArray> = emptyList()
+    private var listedNames = emptyMap<String, String>()
     private var asking: AlertDialog? = null
     private var asked: String? = null
     private var removing: AlertDialog? = null
@@ -810,7 +811,9 @@ class MainActivity : Activity() {
             getString(R.string.hours, (minutes / 60).toInt(), (minutes % 60).toInt())
         }
         return if (tunnels == 1) {
-            getString(R.string.connected_one, via, time)
+            val name = RelayService.relay?.connectedComputers()?.singleOrNull()?.let { RelayService.names[RelayService.id(it)] }
+            val line = getString(R.string.connected_one, via, time)
+            if (name == null) line else "$name\n$line"
         } else {
             getString(R.string.connected_many, tunnels, via, time)
         }
@@ -1247,12 +1250,15 @@ class MainActivity : Activity() {
 
     /** Rebuilds the list only when the paired computers changed. */
     private fun showComputers(keys: List<ByteArray>) {
-        if (keys.size == listed.size && keys.zip(listed).all { (a, b) -> a.contentEquals(b) }) return
+        val names = RelayService.names
+        if (names == listedNames && keys.size == listed.size && keys.zip(listed).all { (a, b) -> a.contentEquals(b) }) return
         listed = keys
+        listedNames = names
         computers.removeAllViews()
         keys.forEachIndexed { index, key ->
             val print = fingerprint(key) ?: "?"
-            val name = if (keys.size == 1) getString(R.string.computer_name) else getString(R.string.computer_numbered, index + 1)
+            val name = names[RelayService.id(key)]
+                ?: if (keys.size == 1) getString(R.string.computer_name) else getString(R.string.computer_numbered, index + 1)
             val row = layoutInflater.inflate(R.layout.item_computer, computers, false)
             row.findViewById<TextView>(R.id.name).text = name
             row.findViewById<TextView>(R.id.fingerprint).text = print
