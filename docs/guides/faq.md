@@ -156,14 +156,14 @@ sessions.
 ## Can Kite stop before my data runs out?
 
 Yes. The window shows how much went through Kite. In Settings, under Data, turn on **Data limit** and type
-how many GB it may use: Kite warns you near it and disconnects when it is reached. **Speed limit** makes
+how many GB it may use: Kite warns you near it and disconnects when it is reached. **Speed limit**, under Advanced, makes
 the data last longer. Kite counts only its own traffic, not what the phone uses by itself, so set the
 limit a little below what your plan has left. With the kill switch on, the computer stays without
 Internet after the limit is reached.
 
 ## Can I stop Windows from using up my data?
 
-Yes. In Settings, turn on **Block Microsoft connections**: updates, the Store, OneDrive, Office and other
+Yes. In Settings, under Advanced, turn on **Block Microsoft connections**: updates, the Store, OneDrive, Office and other
 programs of Microsoft get no network while Kite is connected. Edge and websites work as before. Security
 updates stop too, and so do the updates of some other programs, Firefox among them. Turn it off now and
 then, on a connection without a limit.
