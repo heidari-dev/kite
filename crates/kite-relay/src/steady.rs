@@ -10,7 +10,7 @@ use crate::net::Net;
 use crate::noise::KEY_LEN;
 use socket2::{Domain, Socket, Type};
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -70,6 +70,7 @@ fn on_card(domain: Domain, kind: Type, name: &str, index: u32) -> io::Result<(So
 /// when the address then turns out to be none of this phone's.
 #[cfg(any(target_os = "android", target_os = "linux"))]
 fn by_scope(socket: &Socket, name: &str, index: u32) -> io::Result<()> {
+    use std::net::{Ipv6Addr, SocketAddrV6};
     socket.set_only_v6(false)?;
     let nobody = Ipv6Addr::new(0xfe80, 0, 0, 0, 0x6b69, 0x7465, 0x6b69, 0x7465);
     let bound = socket.bind(&SocketAddrV6::new(nobody, 0, 0, index).into());
