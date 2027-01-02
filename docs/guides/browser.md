@@ -6,7 +6,7 @@ the computer's network settings.
 
 ## 1. Start Kite in Proxy only
 
-In the Kite window's Settings (the gear), choose **Proxy only** under Mode, then press **Connect**.
+In the Kite window's Settings (the gear), open **Advanced** and choose **Proxy only** under Mode, then press **Connect**.
 From a terminal, `kite connect --usb` (or `--wifi`) without `--tun` does the same.
 
 Kite now runs a SOCKS5 proxy at `127.0.0.1:1080` on this computer. Only programs set to use it go

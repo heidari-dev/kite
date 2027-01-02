@@ -43,6 +43,11 @@ struct State {
     settings_path: Option<PathBuf>,
     /// The phone the user clicked; the first ready one is used until then.
     picked: Option<String>,
+    /// What "Automatic" goes by: WiFi, or else the cable. It stays as it is from Connect to the end of the connection.
+    auto_wifi: bool,
+    /// Since when something is missing, and what the window offers then.
+    stuck: Option<Instant>,
+    steps: Option<(present::Step, Option<present::Step>)>,
     /// What is typed in the address field; only a clean one is saved or sent.
     wifi_text: String,
     view: View,
@@ -353,6 +358,9 @@ fn main() -> Result<(), slint::PlatformError> {
         settings,
         settings_path,
         picked: None,
+        auto_wifi: false,
+        stuck: None,
+        steps: None,
         view: View::default(),
         discover,
         found: None,
@@ -784,10 +792,26 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
+    for main in [true, false] {
+        let (r, handle) = (redraw.clone(), ui.as_weak());
+        let take = move || {
+            if let Some(ui) = handle.upgrade() {
+                take_step(&ui, main);
+            }
+            r();
+        };
+        if main {
+            ui.on_next(take);
+        } else {
+            ui.on_other(take);
+        }
+    }
     let r = redraw.clone();
-    ui.on_set_wifi(move |on| {
+    ui.on_set_way(move |way| {
         with_state(|s| {
-            s.settings.wifi = on;
+            s.settings.automatic = way == 0;
+            // What an older Kite goes by.
+            s.settings.wifi = way == 2;
             remember(s);
         });
         r();
@@ -1114,10 +1138,29 @@ fn wifi_addr(s: &State, connect: bool) -> Result<Option<String>, &'static str> {
     }
 }
 
+/// The phone of the last connection first.
+fn by_last_use(phones: &[kite_ipc::PairedPhone]) -> Vec<&kite_ipc::PairedPhone> {
+    let mut phones: Vec<_> = phones.iter().collect();
+    phones.sort_by_key(|p| !p.last_used);
+    phones
+}
+
+fn by_wifi(s: &State) -> bool {
+    if s.settings.automatic {
+        s.auto_wifi
+    } else {
+        s.settings.wifi
+    }
+}
+
 fn link(s: &State, connect: bool) -> Link {
     let found = discovery(s).is_some();
-    if s.settings.wifi {
+    if by_wifi(s) {
         match present::wifi_link(wifi_addr(s, connect).is_ok(), found) {
+            // A phone is on the cable, and that is the nearest thing to say what it lacks.
+            Link::WifiRelay if s.settings.automatic && !s.view.devices.is_empty() => {
+                present::usb_link(&s.view.devices, s.picked.as_deref(), found)
+            }
             Link::WifiRelay if !s.open => Link::WifiUnseen,
             link => link,
         }
@@ -1225,7 +1268,7 @@ fn show_kite(s: &mut State, previous: Option<Tunnel>, stopping: bool) {
 
 /// Where a Connect or a pairing goes; `None` while the choice cannot be used.
 fn transport(s: &State, connect: bool) -> Option<Transport> {
-    if s.settings.wifi {
+    if by_wifi(s) {
         let addr = wifi_addr(s, connect).ok()?;
         Some(Transport::Wifi { addr, phone: None })
     } else {
@@ -1337,6 +1380,50 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     });
 }
 
+/// How long something has to be missing before the window offers a way out in place of Connect. A look at the phone
+/// takes a moment, and a button must not change under the mouse.
+const STUCK: Duration = Duration::from_secs(2);
+
+/// What the window lets the user copy for someone who helps.
+fn about(s: &State, v: &View, way: &str, raw: &str) -> String {
+    let mut known: Vec<&str> = vec![s.wifi_text.trim()];
+    known.extend(v.devices.iter().map(|d| d.serial.as_str()));
+    known.extend(v.paired_phones.iter().filter_map(|p| p.name.as_deref()));
+    known.extend(v.status.as_ref().and_then(|st| st.phone.as_deref()));
+    let system = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "Linux",
+    };
+    let mode = match s.settings.mode {
+        Mode::Tun => "Full",
+        Mode::Proxy => "Proxy only",
+    };
+    format!(
+        "Kite {} · {system}\nTransport: {way} · Mode: {mode}\nError: {}",
+        env!("CARGO_PKG_VERSION"),
+        present::without_private(raw, &known)
+    )
+}
+
+/// Goes the way that the window offers where Connect cannot work.
+fn take_step(ui: &AppWindow, main: bool) {
+    let step = with_state(|s| {
+        let (next, other) = s.steps.unzip();
+        let step = if main { next } else { other.flatten() };
+        if let Some(wifi @ (present::Step::Cable | present::Step::Wifi)) = step {
+            s.settings.automatic = false;
+            s.settings.wifi = wifi == present::Step::Wifi;
+            remember(s);
+        }
+        step
+    });
+    if step == Some(present::Step::Address) {
+        ui.set_settings_page(true);
+        ui.set_sub("advanced".into());
+    }
+}
+
 /// What the window asks. It stays as it was when it came up, whoever comes or goes meanwhile:
 /// a row under a click does not become another one.
 struct Choosing {
@@ -1415,6 +1502,15 @@ fn pairing_target(s: &State) -> Option<Transport> {
 
 fn render(ui: &AppWindow, tray: &Tray) {
     with_state(|s| {
+        let pairs = ui.get_pair_elevating() || ui.get_pair_pending();
+        if s.view.can_pair()
+            && s.action_pending.is_none()
+            && s.choosing.is_none()
+            && matches!(s.view.pair, Pair::Idle | Pair::Failed(_))
+            && !pairs
+        {
+            s.auto_wifi = picked(s).is_none();
+        }
         let anywhere = Some(Transport::Wifi {
             addr: None,
             phone: None,
@@ -1436,8 +1532,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
             && s.view.can_pair()
             && s.action_pending.is_none()
             && matches!(s.view.pair, Pair::Idle | Pair::Failed(_))
-            && !ui.get_pair_elevating()
-            && !ui.get_pair_pending()
+            && !pairs
         {
             target = current;
         }
@@ -1450,7 +1545,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
         });
         let view = phone_view(s);
         let v = &view;
-        let phone = picked(s);
+        let phone = picked(s).map(String::from);
+        let phone = phone.as_deref();
         let current_link = link(s, true);
         let card = present::card(v, s.settings.mode, current_link);
         let wifi_error = wifi_addr(s, true).err().unwrap_or_default();
@@ -1464,7 +1560,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_kind(kind);
         let recovery = v.recovery_request().is_some();
         let unpaired = present::pair_ready(v, link(s, false));
-        let ask_to_open = unpaired && present::ask_to_open_kite(s.settings.wifi, discovery(s));
+        let ask_to_open = unpaired && present::ask_to_open_kite(by_wifi(s), discovery(s));
         ui.set_headline(card.headline.into());
         let detail = if ask_to_open {
             present::OPEN_KITE
@@ -1483,7 +1579,7 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let way = match running.and_then(|st| st.transport.as_deref()) {
             Some("usb") => "USB",
             Some(_) => "WiFi",
-            None if s.settings.wifi => "WiFi",
+            None if by_wifi(s) => "WiFi",
             None => "USB",
         };
         let limit_reached = v.limit_reached().is_some();
@@ -1522,7 +1618,48 @@ fn render(ui: &AppWindow, tray: &Tray) {
         } else {
             details
         };
-        ui.set_details(raw.into());
+        ui.set_details(if raw.is_empty() {
+            SharedString::default()
+        } else {
+            about(s, v, way, raw).into()
+        });
+        let (plain, _) = present::explain(raw);
+        ui.set_details_says(plain.into());
+        ui.set_details_title(ui.get_headline());
+        s.steps = (card.action == Action::Connect
+            && !card.enabled
+            && !unpaired
+            && !recovery
+            && !limit_reached
+            && s.action_pending.is_none())
+        .then(|| present::steps(current_link, s.settings.automatic))
+        .flatten();
+        if s.steps.is_none() {
+            s.stuck = None;
+        } else if s.stuck.is_none() {
+            s.stuck = Some(Instant::now());
+            let handle = (ui.as_weak(), tray.as_weak());
+            Timer::single_shot(STUCK, move || {
+                if let (Some(ui), Some(tray)) = (handle.0.upgrade(), handle.1.upgrade()) {
+                    render(&ui, &tray);
+                }
+            });
+        }
+        let lasts = s.stuck.is_some_and(|at| at.elapsed() + FRAME >= STUCK);
+        let (next, other) = s.steps.filter(|_| lasts).unzip();
+        let say = |step: Option<present::Step>| {
+            let label = step.map_or("", present::Step::label);
+            (
+                label.into(),
+                step.map(present::Step::url).unwrap_or_default().into(),
+            )
+        };
+        let (label, url) = say(next);
+        ui.set_next_label(label);
+        ui.set_next_url(url);
+        let (label, url) = say(other.flatten());
+        ui.set_other_label(label);
+        ui.set_other_url(url);
         ui.set_more_details(!card.details.is_empty());
         let rows = s.choosing.as_ref().map(|c| {
             ui.set_headline("Which phone?".into());
@@ -1582,8 +1719,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
         ui.set_phone_index(phone_index);
         sync(
             &s.paired_phones,
-            v.paired_phones
-                .iter()
+            by_last_use(&v.paired_phones)
+                .into_iter()
                 .take(kite_ipc::MAX_LISTED)
                 .map(|p| PairedPhone {
                     key: p.key.as_str().into(),
@@ -1728,7 +1865,11 @@ fn render(ui: &AppWindow, tray: &Tray) {
                 .into(),
         );
         ui.set_pair_enabled(v.can_pair() && link(s, false).ready());
-        ui.set_wifi(s.settings.wifi);
+        ui.set_way(match (s.settings.automatic, s.settings.wifi) {
+            (true, _) => 0,
+            (_, false) => 1,
+            (_, true) => 2,
+        });
         ui.set_wifi_addr(s.wifi_text.clone().into());
         ui.set_wifi_error(wifi_error.into());
 
@@ -1952,6 +2093,9 @@ mod tests {
         };
         ui.set_action_enabled(true);
         let short = |ui: &AppWindow| {
+            ui.set_action_enabled(true);
+            ui.set_next_label("".into());
+            ui.set_other_label("".into());
             ui.set_limit_reached(false);
             ui.set_counts_data(false);
             ui.set_data_note("".into());
@@ -2008,7 +2152,15 @@ mod tests {
             ui.set_action_label("Disconnect".into());
         };
         type Set = fn(&AppWindow);
-        let states: [(&str, Set); 5] = [
+        let stuck = |ui: &AppWindow| {
+            ui.set_action_enabled(false);
+            ui.set_headline("Phone not found on WiFi".into());
+            ui.set_detail("Open Kite on your phone and turn on Share over WiFi. If it has a VPN on, allow LAN access in it".into());
+            ui.set_next_label("Use the cable".into());
+            ui.set_other_label("Show me how".into());
+        };
+        let states: [(&str, Set); 6] = [
+            ("stuck", stuck),
             ("short", short),
             ("limit", limit),
             ("failed", failed),
@@ -2064,6 +2216,76 @@ mod tests {
                 assert!(ui.get_extra() <= 1.0, "{scale}: {}", ui.get_extra());
             }
         }
+    }
+
+    #[test]
+    fn everyday_settings_fit_without_a_scroll() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Screen(screen.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        screen.set_size(PhysicalSize::new(396, 524));
+        ui.show().unwrap();
+        let settle = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 396 * 524];
+            for _ in 0..8 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, 396);
+                });
+            }
+            pixels
+        };
+        let click = |x: f32, y: f32| {
+            let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+            screen.dispatch_event(WindowEvent::PointerMoved { position });
+            screen.dispatch_event(WindowEvent::PointerPressed { position, button });
+            screen.dispatch_event(WindowEvent::PointerReleased { position, button });
+            settle();
+        };
+        let long = "The phone with the very long name of somebody's whole family";
+        let phones = |n: usize| -> Vec<PairedPhone> {
+            let names = ["Anna's Galaxy A54", long, "Leo's Pixel 8"];
+            let phone = |name: &&str| PairedPhone {
+                key: (*name).into(),
+                name: (*name).into(),
+                fingerprint: "51C2 0B7E 94AD 66F0".into(),
+            };
+            names.iter().take(n).map(phone).collect()
+        };
+        ui.set_version("0.1.0".into());
+        ui.set_counts_data(true);
+        ui.set_data_since("28 December".into());
+        ui.set_data_used("1,023.4 GB".into());
+        ui.set_data_limit_on(true);
+        ui.set_data_limit("1500".into());
+        ui.set_can_block_microsoft(true);
+        ui.set_speed_limits(ModelRc::new(VecModel::from(vec![SharedString::from(
+            "No limit",
+        )])));
+        ui.set_pair_enabled(true);
+        ui.set_steady_cannot(true);
+        click(358.0, 38.0);
+        for (way, count) in [(0, 1), (1, 1), (2, 1), (0, 0), (0, 3), (2, 3)] {
+            ui.set_way(way);
+            ui.set_phones_note("No phone found. Plug it in with USB debugging turned on".into());
+            ui.set_paired_phones(ModelRc::new(VecModel::from(phones(count))));
+            settle();
+            assert!(!ui.get_scrolls(), "way {way}, {count} phones");
+            assert!(ui.get_cut() <= 0.0, "way {way}, {count} phones");
+        }
+        // The last row opens what is not needed every day.
+        click(200.0, 490.0);
+        assert_eq!(ui.get_sub(), "advanced");
+        assert!(!ui.get_scrolls());
+        // Back to Settings, then out of it.
+        click(50.0, 38.0);
+        assert_eq!(ui.get_sub(), "");
+        click(200.0, 440.0);
+        assert_eq!(ui.get_sub(), "phones");
+        ui.set_paired_phones(ModelRc::new(VecModel::from(phones(1))));
+        settle();
+        assert_eq!(ui.get_sub(), "", "one phone has no page of its own");
     }
 
     #[test]

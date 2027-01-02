@@ -23,6 +23,10 @@ pub struct Settings {
     pub kill_switch: bool,
     /// Reach the phone over WiFi instead of USB.
     pub wifi: bool,
+    /// By the cable when a phone is on it, else over WiFi. Left out while it is off, since an older Kite refuses
+    /// a file with words that it does not know.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     /// The phone's `HOST` or `HOST:PORT`; empty finds it with mDNS. Always passes [`clean_addr`].
     pub wifi_addr: String,
     /// The user's pick in Settings; `None` follows the system until they pick one.
@@ -42,6 +46,7 @@ impl Default for Settings {
             mode: Mode::Tun,
             kill_switch: false,
             wifi: false,
+            automatic: false,
             wifi_addr: String::new(),
             theme: None,
         }
@@ -207,6 +212,7 @@ mod tests {
             mode: Mode::Proxy,
             kill_switch: true,
             wifi: true,
+            automatic: true,
             wifi_addr: "192.168.1.20:47810".into(),
             theme: Some(ThemePick::Dark),
         };
@@ -242,6 +248,16 @@ mod tests {
             assert_eq!(Settings::load(&path), Settings::default());
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn automatic_is_written_only_while_it_is_on() {
+        let mut s = Settings::default();
+        // An older Kite refuses a file with a word that it does not know.
+        assert!(!serde_json::to_string(&s).unwrap().contains("automatic"));
+        s.automatic = true;
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
     }
 
     #[test]

@@ -90,7 +90,7 @@ Kite needs a data connection over USB before it can check whether the phone is r
 
 ## It connects, but my address did not change
 
-- In the Kite window's Settings, look under Mode: **Proxy only** sends only programs that use Kite's
+- In the Kite window's Settings, look under Advanced, Mode: **Proxy only** sends only programs that use Kite's
   proxy. Choose **Full**.
 - Your address is the phone's address. If the phone has no VPN, that is the mobile network's
   address, which is not yours at home. If it does have one, that is the VPN's. Open the VPN app
