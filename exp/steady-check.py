@@ -668,8 +668,12 @@ def part_refuse():
 
 def marked(on):
     """WiFi with "!": neither Android's own check nor the sites that Kite asks can be reached, and all else can."""
-    rule = ["OUTPUT", "-m", "owner", "--uid-owner", RUNNER, "!", "-d", SITE, "-p", "tcp", "-m", "multiport", "--dports", "80,443", "-j", "REJECT"]
-    sh("iptables", "-I" if on else "-D", *rule)
+    # By name, in the resolver of this host, which the emulator asks. A rule for its user would cut off the runner too.
+    sites = "www.google.com google.com connectivitycheck.gstatic.com www.gstatic.com connectivitycheck.android.com clients3.google.com play.googleapis.com www.cloudflare.com www.microsoft.com"
+    hosts = open("/etc/hosts").read().split("# marked")[0]
+    with open("/etc/hosts", "w") as f:
+        f.write(hosts + (f"# marked\n192.0.2.9 {sites}\n" if on else ""))
+    subprocess.run(["resolvectl", "flush-caches"])
     adb("shell", "svc", "data", "disable" if on else "enable")
     adb("shell", "svc", "wifi", "disable")
     time.sleep(2)
@@ -701,6 +705,7 @@ def part_mark():
     load()
     marked(True)
     time.sleep(25)
+    print("MARK the phone asks for", adb("shell", "ping -c 1 -W 1 www.google.com 2>&1; true").decode().splitlines()[:1], flush=True)
     note(f"MARK networks with the VPN on: {networks()}")
     for on in (True, False):
         ask("set_steady", on=on)
