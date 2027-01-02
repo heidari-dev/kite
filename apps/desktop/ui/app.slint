@@ -2060,6 +2060,7 @@ export component AppWindow inherits Window {
                 // Everyday things. They fit into the window as it opens, without a scroll.
                 list := VerticalLayout {
                     spacing: 4px;
+                    alignment: start;
                     // What the service keeps cannot be changed while it is away.
                     if root.blocker != "": Note {
                         text: root.blocker;
@@ -2069,7 +2070,9 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         for name[i] in ["Automatic", "USB", "WiFi"]: Choice {
+                            // The same width, whatever the word.
                             horizontal-stretch: 1;
+                            preferred-width: 0px;
                             text: name;
                             selected: root.way == i;
                             enabled: !root.locked;
@@ -2121,8 +2124,8 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 8px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
                                 spacing: 12px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -2279,7 +2282,6 @@ export component AppWindow inherits Window {
                         clicked => { root.sub = "advanced"; }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
-                    Rectangle { vertical-stretch: 1; }
                 }
             }
             if root.settings-page && !root.show-details && root.sub == "phones": Rectangle {
