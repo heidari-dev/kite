@@ -94,14 +94,14 @@ one your phone's VPN or mobile network gives it. Click **Disconnect** to stop.
 ## Next times
 
 Plug in the phone, tap the kite on the phone, click Connect. To skip the last step, turn on
-**Auto-connect on USB plug-in** in the Kite window's Settings (or run `kite auto-connect on`): the
+**Auto-connect on USB plug-in** under Advanced in the Kite window's Settings (or run `kite auto-connect on`): the
 computer then repeats your last USB connection by itself, and it keeps trying while you start
 sharing on the phone. If the phone does not answer for about a minute, Kite stops trying until you
 plug it in again, and so it does after you click Disconnect or turn Kite off on the phone.
 
 ## Good to know
 
-- **Proxy only** (Settings, Mode) sends only the programs you point at Kite's local proxy through the
+- **Proxy only** (Settings, Advanced, Mode) sends only the programs you point at Kite's local proxy through the
   phone. Everything else uses your normal connection.
   To send just one browser: [One browser through the phone](browser.md).
 - If the phone drops out, Windows goes back to its normal connection, with your own address, unless

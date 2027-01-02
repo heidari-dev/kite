@@ -71,7 +71,7 @@ keep it until they close it.
 
 ### Blocking Microsoft's connections
 
-**Block Microsoft connections** in Settings keeps Windows Update, the Store, OneDrive, Office and more
+**Block Microsoft connections** in Settings, under Advanced, keeps Windows Update, the Store, OneDrive, Office and more
 off your phone's data while Kite is connected. Security updates of Windows and Defender stop as well, so
 turn it off now and then, on a connection where the size does not matter. Edge and websites keep working.
 What it covers is in [cli.md](cli.md#kite-block-microsoft).

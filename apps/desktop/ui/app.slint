@@ -748,6 +748,66 @@ component Toggle inherits Rectangle {
     }
 }
 
+/// Opens another page: what is there, a line about it and an arrow.
+component NavRow inherits Btn {
+    in property <string> title;
+    in property <string> subtitle;
+    /// On a card, as the rows beside it. Otherwise a line parts it from what is above.
+    in property <bool> boxed;
+    quiet: true;
+    accessible-label: root.title;
+    description: root.subtitle;
+    min-height: max(44px, texts.preferred-height);
+    Rectangle {
+        border-radius: 8px;
+        border-width: root.boxed ? 1px : 0px;
+        border-color: Theme.line.with-alpha(0.45);
+        background: root.boxed ? Theme.surface : transparent;
+    }
+    if !root.boxed: Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.text.with-alpha(0.12);
+    }
+    texts := HorizontalLayout {
+        padding-left: root.boxed ? 12px : 0px;
+        padding-right: 12px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.title;
+                font-size: (root.boxed ? 15px : 14px) * Theme.text-scale;
+                font-weight: root.boxed ? 400 : 700;
+                color: Theme.text;
+                overflow: elide;
+                accessible-role: AccessibleRole.none;
+            }
+            Note {
+                text: root.subtitle;
+                accessible-role: AccessibleRole.none;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            Path {
+                width: 7px;
+                height: 12px;
+                viewbox-width: 7;
+                viewbox-height: 12;
+                stroke: Theme.muted;
+                stroke-width: 1.5px;
+                commands: "M1,1 L6,6 L1,11";
+                accessible-role: AccessibleRole.none;
+            }
+        }
+    }
+}
+
 /// A paired phone in Settings. The round x asks once, in place, before the phone is removed.
 component PhoneRow inherits Rectangle {
     in property <string> name;
@@ -768,8 +828,8 @@ component PhoneRow inherits Rectangle {
         if !root.asking: HorizontalLayout {
             padding-left: 12px;
             padding-right: 4px;
-            padding-top: 4px;
-            padding-bottom: 4px;
+            padding-top: 1px;
+            padding-bottom: 1px;
             spacing: 8px;
             VerticalLayout {
                 alignment: center;
@@ -1287,7 +1347,8 @@ export component AppWindow inherits Window {
     in property <string> phones-note;
     in property <[PairedPhone]> paired-phones;
     in property <string> settings-note;
-    in property <bool> wifi;
+    /// How the phone is reached: 0 Automatic, 1 USB, 2 WiFi.
+    in property <int> way: 1;
     in property <string> wifi-addr;
     in property <string> wifi-error;
     in property <int> mode;
@@ -1349,7 +1410,7 @@ export component AppWindow inherits Window {
     callback kite-visibility-changed();
     changed show-kite => { root.kite-visibility-changed(); }
     callback select-phone(int);
-    callback set-wifi(bool);
+    callback set-way(int);
     callback set-wifi-addr(string);
     callback set-mode(int);
     callback set-kill-switch(bool);
@@ -1391,6 +1452,10 @@ export component AppWindow inherits Window {
     property <int> dots: 1;
 
     property <bool> settings-page: false;
+    /// A page of Settings below the first one: "advanced" or "phones".
+    out property <string> sub;
+    /// The page is longer than the window.
+    out property <bool> scrolls: content.interactive;
     in property <string> version;
     property <string> guides: "https://github.com/heidari-dev/kite/blob/main/docs/guides/README.md";
     /// The key of the paired phone whose removal is being asked about.
@@ -1446,7 +1511,17 @@ export component AppWindow inherits Window {
 
     changed pair-command => { root.command-copied = false; }
     changed details => { if self.details == "" { self.show-details = false; } }
-    changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; self.extra = 0px; }
+    changed settings-page => { self.wheel-changes = false; self.removing = ""; self.asking-microsoft = false; self.limit-error = ""; self.extra = 0px; self.sub = ""; }
+    changed sub => {
+        self.wheel-changes = false;
+        self.removing = "";
+        self.asking-microsoft = false;
+        self.extra = 0px;
+        content.content-y = 0px;
+    }
+    // The last but one was removed there.
+    property <int> phone-count: root.paired-phones.length;
+    changed phone-count => { if self.phone-count < 2 && self.sub == "phones" { self.sub = ""; } }
     changed unblock-card => { if !self.unblock-card { self.asking-unblock = false; } }
     changed data-limit-on => { self.limit-error = ""; self.limit-typed = false; }
     changed pair-elevating => {
@@ -1900,7 +1975,8 @@ export component AppWindow inherits Window {
                 Btn {
                     horizontal-stretch: 0;
                     text: "← Back";
-                    accessible-description: root.show-details && !root.details-from-home ? "Back to settings"
+                    accessible-description: root.show-details ? (root.details-from-home ? "Back to the connection page" : "Back to settings")
+                        : root.sub != "" ? "Back to settings"
                         : "Back to the connection page";
                     quiet: true;
                     init => { if !root.to-limit { self.take-focus(); } }
@@ -1909,6 +1985,8 @@ export component AppWindow inherits Window {
                         content.content-y = 0px;
                         if root.show-details && !root.details-from-home {
                             root.show-details = false;
+                        } else if !root.show-details && root.sub != "" {
+                            root.sub = "";
                         } else {
                             root.show-details = false;
                             root.details-from-home = false;
@@ -1919,57 +1997,52 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     horizontal-stretch: 0;
-                    text: "Settings";
+                    text: root.show-details || root.sub == "" ? "Settings" : root.sub == "phones" ? "Paired phones" : "Advanced";
                     color: Theme.text;
                     font-size: 23px * Theme.text-scale;
                     font-weight: 700;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if !root.huge-text: VerticalLayout {
+                if !root.huge-text && root.sub == "": VerticalLayout {
                     alignment: center;
                     ThemeSwitch {
                         picked(dark) => { root.set-dark(dark); }
                     }
                 }
             }
-            if root.settings-page && root.huge-text: HorizontalLayout {
+            if root.settings-page && root.huge-text && root.sub == "": HorizontalLayout {
                 alignment: start;
                 ThemeSwitch {
                     picked(dark) => { root.set-dark(dark); }
                 }
             }
 
-            // The window measures this list at the width its text would like, not the width it
-            // gets, which is short when large text wraps; its own measure is right.
-            if root.settings-page && !root.show-details: Rectangle {
+            // The window measures these lists at the width their text would like, not the width they
+            // get, which is short when large text wraps; their own measure is right.
+            if root.settings-page && !root.show-details && root.sub == "": Rectangle {
                 min-height: list.preferred-height;
+                // Everyday things. They fit into the window as it opens, without a scroll.
                 list := VerticalLayout {
-                    spacing: 5px;
+                    spacing: 4px;
                     // What the service keeps cannot be changed while it is away.
                     if root.blocker != "": Note {
                         text: root.blocker;
                         accessible-live-region: AccessibleLiveness.polite;
                     }
-                    Heading { text: "Transport"; }
+                    Heading { text: "Transport"; min-height: 18px; }
                     HorizontalLayout {
                         spacing: 6px;
-                        Choice {
-                            text: "USB";
-                            selected: !root.wifi;
+                        for name[i] in ["Automatic", "USB", "WiFi"]: Choice {
+                            horizontal-stretch: 1;
+                            text: name;
+                            selected: root.way == i;
                             enabled: !root.locked;
-                            clicked => { root.set-wifi(false); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        Choice {
-                            text: "WiFi";
-                            selected: root.wifi;
-                            enabled: !root.locked;
-                            clicked => { root.set-wifi(true); }
+                            clicked => { root.set-way(i); }
                             revealed(y, h) => { root.reveal(y, h); }
                         }
                     }
-                    if !root.wifi && root.phones.length > 0: ComboBox {
+                    if root.way == 1 && root.phones.length > 1: ComboBox {
                         min-height: 40px;
                         min-width: 0px;
                         model: root.phones;
@@ -1982,62 +2055,11 @@ export component AppWindow inherits Window {
                         changed turned => { self.clear-focus(); }
                         accessible-label: "USB phone";
                     }
-                    if !root.wifi && root.phones.length == 0: Note { text: root.phones-note; }
-                    if root.wifi: Rectangle {
-                        height: 40px;
-                        border-radius: 8px;
-                        border-width: addr.has-focus ? 2px : 1px;
-                        border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
-                        background: Theme.surface;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            addr := TextInput {
-                                min-width: 0px;
-                                text: root.wifi-addr;
-                                font-size: 15px * Theme.text-scale;
-                                color: Theme.text;
-                                single-line: true;
-                                vertical-alignment: center;
-                                enabled: !root.locked;
-                                accessible-label: "Phone IP address";
-                                accessible-description: root.wifi-error != "" ? root.wifi-error
-                                    : "Leave blank for automatic discovery. " + root.wifi-hint;
-                                changed has-focus => {
-                                    if self.has-focus { root.reveal(self.absolute-position.y, self.height); }
-                                }
-                                edited => { root.set-wifi-addr(self.text); }
-                            }
-                        }
-                        if addr.text == "": Note {
-                            x: 12px;
-                            text: "Auto";
-                            vertical-alignment: center;
-                            height: parent.height;
-                            accessible-role: AccessibleRole.none;
-                        }
-                    }
-                    if root.wifi: Note {
-                        text: root.wifi-error != "" ? root.wifi-error : root.wifi-hint;
-                    }
-
-                    Heading { text: "Mode"; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Choice {
-                            text: "Full";
-                            selected: root.mode == 0;
-                            enabled: !root.locked;
-                            clicked => { root.set-mode(0); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        Choice {
-                            text: "Proxy only";
-                            selected: root.mode == 1;
-                            enabled: !root.locked;
-                            clicked => { root.set-mode(1); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
+                    if root.way != 1 || root.phones.length <= 1: Note {
+                        text: root.way != 1 && root.wifi-error != "" ? root.wifi-error
+                            : root.way == 0 ? "USB when the cable is plugged in, else WiFi"
+                            : root.way == 2 ? root.wifi-hint
+                            : root.phones.length == 1 ? root.phones[0] : root.phones-note;
                     }
                     Toggle {
                         text: "Kill switch";
@@ -2055,22 +2077,17 @@ export component AppWindow inherits Window {
                         toggled(on) => { root.set-steady(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
-                    Toggle {
-                        text: "Encrypted DNS";
-                        subtitle: "Encrypt name lookups, through the phone";
-                        checked: root.encrypted-dns;
-                        enabled: root.mode == 0 && root.blocker == "";
-                        toggled(on) => { root.set-encrypted-dns(on); }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
                     if root.counts-data: VerticalLayout {
-                        spacing: 5px;
-                        Heading { text: "Data"; }
+                        spacing: 4px;
+                        Heading { text: "Data"; min-height: 20px; }
                         Rectangle {
                             border-radius: 8px;
                             background: Theme.surface;
                             HorizontalLayout {
-                                padding: 12px;
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
                                 spacing: 12px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -2102,67 +2119,72 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Toggle {
-                            text: "Data limit";
-                            subtitle: "Disconnect when this much is used";
-                            checked: root.data-limit-on;
-                            toggled(on) => { root.toggle-data-limit(on); }
-                            revealed(y, h) => { root.reveal(y, h); }
-                        }
-                        if root.data-limit-on: Rectangle {
-                            height: 40px;
-                            border-radius: 8px;
-                            border-width: limit.has-focus ? 2px : 1px;
-                            border-color: limit.has-focus ? Theme.focus : (root.limit-error != "" ? Theme.primary : Theme.line);
-                            background: Theme.surface;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 8px;
-                                limit := TextInput {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    text: root.data-limit;
-                                    // Typing ends the binding above.
-                                    property <string> kept: root.data-limit;
-                                    changed kept => { if !root.limit-typed { self.text = self.kept; } }
-                                    font-size: 15px * Theme.text-scale;
-                                    color: Theme.text;
-                                    single-line: true;
-                                    vertical-alignment: center;
-                                    accessible-label: "Data limit in GB";
-                                    accessible-description: root.limit-error;
-                                    init => {
-                                        if root.to-limit {
-                                            root.to-limit = false;
-                                            self.focus();
-                                            self.select-all();
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Toggle {
+                                horizontal-stretch: 1;
+                                text: "Data limit";
+                                subtitle: "Disconnect when this much is used";
+                                checked: root.data-limit-on;
+                                toggled(on) => { root.toggle-data-limit(on); }
+                                revealed(y, h) => { root.reveal(y, h); }
+                            }
+                            if root.data-limit-on: Rectangle {
+                                horizontal-stretch: 0;
+                                width: 84px * min(Theme.text-scale, 1.6);
+                                border-radius: 8px;
+                                border-width: limit.has-focus ? 2px : 1px;
+                                border-color: limit.has-focus ? Theme.focus : (root.limit-error != "" ? Theme.primary : Theme.line);
+                                background: Theme.surface;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 8px;
+                                    spacing: 4px;
+                                    limit := TextInput {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: root.data-limit;
+                                        // Typing ends the binding above.
+                                        property <string> kept: root.data-limit;
+                                        changed kept => { if !root.limit-typed { self.text = self.kept; } }
+                                        font-size: 15px * Theme.text-scale;
+                                        color: Theme.text;
+                                        single-line: true;
+                                        vertical-alignment: center;
+                                        accessible-label: "Data limit in GB";
+                                        accessible-description: root.limit-error;
+                                        init => {
+                                            if root.to-limit {
+                                                root.to-limit = false;
+                                                self.focus();
+                                                self.select-all();
+                                            }
                                         }
-                                    }
-                                    changed has-focus => {
-                                        if self.has-focus {
-                                            root.reveal(self.absolute-position.y, self.height);
-                                        } else {
-                                            root.take-limit();
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                root.reveal(self.absolute-position.y, self.height);
+                                            } else {
+                                                root.take-limit();
+                                            }
                                         }
+                                        edited => {
+                                            root.limit-text = self.text;
+                                            root.limit-error = "";
+                                            root.limit-typed = true;
+                                            // With room for what may be wrong with the number, below it.
+                                            root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
+                                            limit-timer.restart();
+                                        }
+                                        accepted => { root.take-limit(); }
                                     }
-                                    edited => {
-                                        root.limit-text = self.text;
-                                        root.limit-error = "";
-                                        root.limit-typed = true;
-                                        // With room for what may be wrong with the number, below it.
-                                        root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
-                                        limit-timer.restart();
+                                    Text {
+                                        horizontal-stretch: 0;
+                                        text: "GB";
+                                        font-size: 15px * Theme.text-scale;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                        accessible-role: AccessibleRole.none;
                                     }
-                                    accepted => { root.take-limit(); }
-                                }
-                                Text {
-                                    horizontal-stretch: 0;
-                                    text: "GB";
-                                    font-size: 15px * Theme.text-scale;
-                                    color: Theme.muted;
-                                    vertical-alignment: center;
-                                    accessible-role: AccessibleRole.none;
                                 }
                             }
                         }
@@ -2170,41 +2192,110 @@ export component AppWindow inherits Window {
                             text: root.limit-error;
                             accessible-live-region: AccessibleLiveness.polite;
                         }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 1px;
-                                Text {
-                                    text: "Speed limit";
-                                    font-size: 14px * Theme.text-scale;
-                                    color: Theme.text;
-                                    wrap: word-wrap;
-                                }
-                                Note { text: "Makes the data last longer"; }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 0;
-                                alignment: center;
-                                ComboBox {
-                                    min-height: 40px;
-                                    width: 116px * min(Theme.text-scale, 1.25);
-                                    model: root.speed-limits;
-                                    current-index: root.speed-limit;
-                                    // A choice ends the binding above.
-                                    property <int> kept: root.speed-limit;
-                                    changed kept => { self.current-index = self.kept; }
-                                    selected => { root.set-speed-limit(self.current-index); }
-                                    property <bool> focused: self.has-focus;
-                                    changed focused => { root.wheel-changes = self.focused; }
-                                    property <int> turned: root.wheel-turned;
-                                    changed turned => { self.clear-focus(); }
-                                    accessible-label: "Speed limit";
-                                    accessible-description: "Makes the data last longer";
-                                }
-                            }
+                    }
+                    Rectangle {
+                        min-height: max(22px, phones-heading.preferred-height);
+                        phones-heading := Heading {
+                            min-height: 22px;
+                            width: parent.width;
+                            text: "Paired phones";
                         }
+                        // On the line of the heading, and larger than it for the mouse.
+                        Btn {
+                            x: parent.width - self.width + 12px;
+                            y: parent.height - self.height + 6px;
+                            width: self.preferred-width;
+                            height: 32px * Theme.text-scale;
+                            least: 32px;
+                            quiet: true;
+                            accent: true;
+                            text: "+ Pair another phone";
+                            enabled: root.pair-enabled;
+                            clicked => {
+                                content.content-y = 0px;
+                                root.settings-page = false;
+                                root.pair-start();
+                            }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    if root.paired-phones.length == 0: Note { text: "None yet"; }
+                    if root.paired-phones.length == 1: PhoneRow {
+                        name: root.paired-phones[0].name;
+                        fingerprint: root.paired-phones[0].fingerprint;
+                        asking: root.removing == root.paired-phones[0].key;
+                        ask => { root.removing = root.paired-phones[0].key; }
+                        cancel => { root.removing = ""; }
+                        remove => { root.remove-phone(root.paired-phones[0].key); root.removing = ""; }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    // The connected phone, or the last one.
+                    if root.paired-phones.length > 1: NavRow {
+                        boxed: true;
+                        title: root.paired-phones[0].name;
+                        subtitle: "and " + (root.paired-phones.length - 1) + " more";
+                        clicked => { root.sub = "phones"; }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    if root.settings-note != "": Note { text: root.settings-note; }
+                    NavRow {
+                        title: "Advanced";
+                        subtitle: "Mode, Encrypted DNS, Speed limit and more";
+                        clicked => { root.sub = "advanced"; }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            if root.settings-page && !root.show-details && root.sub == "phones": Rectangle {
+                min-height: all-phones.preferred-height;
+                all-phones := VerticalLayout {
+                    spacing: 5px;
+                    for phone in root.paired-phones: PhoneRow {
+                        name: phone.name;
+                        fingerprint: phone.fingerprint;
+                        asking: root.removing == phone.key;
+                        ask => { root.removing = phone.key; }
+                        cancel => { root.removing = ""; }
+                        remove => { root.remove-phone(phone.key); root.removing = ""; }
+                        revealed(y, h) => { root.reveal(y, h); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            if root.settings-page && !root.show-details && root.sub == "advanced": Rectangle {
+                min-height: advanced.preferred-height;
+                advanced := VerticalLayout {
+                    spacing: 4px;
+                    if root.blocker != "": Note {
+                        text: root.blocker;
+                        accessible-live-region: AccessibleLiveness.polite;
+                    }
+                    Heading { text: "Mode"; min-height: 18px; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Choice {
+                            text: "Full";
+                            selected: root.mode == 0;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(0); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        Choice {
+                            text: "Proxy only";
+                            selected: root.mode == 1;
+                            enabled: !root.locked;
+                            clicked => { root.set-mode(1); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                    }
+                    Toggle {
+                        text: "Encrypted DNS";
+                        subtitle: "Encrypt name lookups, through the phone";
+                        checked: root.encrypted-dns;
+                        enabled: root.mode == 0 && root.blocker == "";
+                        toggled(on) => { root.set-encrypted-dns(on); }
+                        revealed(y, h) => { root.reveal(y, h); }
                     }
                     if root.can-block-microsoft && !root.asking-microsoft: Toggle {
                         text: "Block Microsoft connections";
@@ -2244,36 +2335,82 @@ export component AppWindow inherits Window {
                         toggled(on) => { root.set-allow-phone-connect(on); }
                         revealed(y, h) => { root.reveal(y, h); }
                     }
-                    if root.settings-note != "": Note { text: root.settings-note; }
-                    if root.paired-phones.length > 0: Heading { text: "Paired phones"; }
-                    for phone in root.paired-phones: PhoneRow {
-                        name: phone.name;
-                        fingerprint: phone.fingerprint;
-                        asking: root.removing == phone.key;
-                        ask => { root.removing = phone.key; }
-                        cancel => { root.removing = ""; }
-                        remove => { root.remove-phone(phone.key); root.removing = ""; }
-                        revealed(y, h) => { root.reveal(y, h); }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Btn {
-                            text: "+ Pair another phone";
-                            enabled: root.pair-enabled;
-                            clicked => {
-                                content.content-y = 0px;
-                                root.settings-page = false;
-                                root.pair-start();
+                    if root.counts-data: HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: "Speed limit";
+                                font-size: 14px * Theme.text-scale;
+                                color: Theme.text;
+                                wrap: word-wrap;
                             }
-                            revealed(y, h) => { root.reveal(y, h); }
+                            Note { text: "Makes the data last longer"; }
                         }
-                        if root.details != "": Btn {
-                            text: "Error details";
-                            clicked => { content.content-y = 0px; root.show-details = true; }
-                            revealed(y, h) => { root.reveal(y, h); }
+                        VerticalLayout {
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            ComboBox {
+                                min-height: 40px;
+                                width: 116px * min(Theme.text-scale, 1.25);
+                                model: root.speed-limits;
+                                current-index: root.speed-limit;
+                                // A choice ends the binding above.
+                                property <int> kept: root.speed-limit;
+                                changed kept => { self.current-index = self.kept; }
+                                selected => { root.set-speed-limit(self.current-index); }
+                                property <bool> focused: self.has-focus;
+                                changed focused => { root.wheel-changes = self.focused; }
+                                property <int> turned: root.wheel-turned;
+                                changed turned => { self.clear-focus(); }
+                                accessible-label: "Speed limit";
+                                accessible-description: "Makes the data last longer";
+                            }
                         }
                     }
+                    if root.way != 1: Heading { text: "Phone IP address"; }
+                    if root.way != 1: Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        border-width: addr.has-focus ? 2px : 1px;
+                        border-color: addr.has-focus ? Theme.focus : (root.wifi-error != "" ? Theme.primary : Theme.line);
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            addr := TextInput {
+                                min-width: 0px;
+                                text: root.wifi-addr;
+                                font-size: 15px * Theme.text-scale;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                                enabled: !root.locked;
+                                accessible-label: "Phone IP address";
+                                accessible-description: root.wifi-error != "" ? root.wifi-error
+                                    : "Leave blank for automatic discovery. " + root.wifi-hint;
+                                changed has-focus => {
+                                    if self.has-focus { root.reveal(self.absolute-position.y, self.height); }
+                                }
+                                edited => { root.set-wifi-addr(self.text); }
+                            }
+                        }
+                        if addr.text == "": Note {
+                            x: 12px;
+                            text: "Auto";
+                            vertical-alignment: center;
+                            height: parent.height;
+                            accessible-role: AccessibleRole.none;
+                        }
+                    }
+                    if root.way != 1: Note {
+                        text: root.wifi-error != "" ? root.wifi-error : root.wifi-hint;
+                    }
+
+                    if root.settings-note != "": Note { text: root.settings-note; }
+                    Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         Btn {
                             horizontal-stretch: 0;
@@ -2282,6 +2419,14 @@ export component AppWindow inherits Window {
                             text: "Help";
                             description: "Opens the guides in your browser";
                             clicked => { Platform.open-url(root.guides); }
+                            revealed(y, h) => { root.reveal(y, h); }
+                        }
+                        if root.details != "": Btn {
+                            horizontal-stretch: 0;
+                            quiet: true;
+                            accent: true;
+                            text: "Error details";
+                            clicked => { content.content-y = 0px; root.show-details = true; }
                             revealed(y, h) => { root.reveal(y, h); }
                         }
                         Rectangle { horizontal-stretch: 1; }
