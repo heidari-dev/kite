@@ -68,8 +68,8 @@ impl Link {
             Self::UsbRelay => "Open Kite on the phone and turn it on",
             Self::WifiAddress => "Use Auto or enter the phone's IP address",
             Self::WifiRelay => {
-                "On the phone, pick WiFi in Kite's first steps or turn on Share over WiFi. If it has a \
-                 VPN on, allow LAN access in it"
+                "Open Kite on your phone and turn on Share over WiFi. If it has a VPN on, allow LAN \
+                 access in it"
             }
         }
     }
@@ -104,6 +104,79 @@ pub fn wifi_link(addr_ok: bool, relay: bool) -> Link {
         (true, false) => Link::WifiRelay,
         (true, true) => Link::Ready,
     }
+}
+
+/// What the user can do next where Connect cannot work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A page of the guides.
+    Guide(&'static str),
+    Cable,
+    Wifi,
+    Address,
+}
+
+impl Step {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Guide(_) => "Show me how",
+            Self::Cable => "Use the cable",
+            Self::Wifi => "Use WiFi",
+            Self::Address => "Change the address",
+        }
+    }
+
+    pub fn url(self) -> String {
+        match self {
+            Self::Guide(page) => {
+                format!("https://github.com/heidari-dev/kite/blob/main/docs/guides/{page}")
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+const NOT_FOUND: Step = Step::Guide("troubleshooting.md#the-computer-does-not-find-the-phone");
+const DEBUGGING: Step = Step::Guide(if cfg!(windows) {
+    "android-windows.md#2-turn-on-usb-debugging"
+} else {
+    "android-linux.md#2-turn-on-usb-debugging"
+});
+
+/// The step for the big button, and another one beside it. None while nothing is missing. With "Automatic" there is
+/// no other way to change to.
+pub fn steps(link: Link, automatic: bool) -> Option<(Step, Option<Step>)> {
+    let wifi = (!automatic).then_some(Step::Wifi);
+    Some(match link {
+        Link::Ready | Link::WifiUnseen => return None,
+        Link::UsbNoAdb | Link::UsbNotReady | Link::UsbUnauthorized => (DEBUGGING, wifi),
+        Link::UsbMissing | Link::UsbNoDriver | Link::UsbOffline | Link::UsbRelay => {
+            (NOT_FOUND, wifi)
+        }
+        Link::WifiAddress => (Step::Address, None),
+        Link::WifiRelay if automatic => (NOT_FOUND, None),
+        Link::WifiRelay => (Step::Cable, Some(NOT_FOUND)),
+    })
+}
+
+/// A program's own words without what should stay private. Words and short numbers stay. Anything else may be an
+/// address, a code, a key or a serial, and so may `known`, what this window knows by name.
+pub fn without_private(raw: &str, known: &[&str]) -> String {
+    let mut text = raw.to_string();
+    for name in known.iter().filter(|n| !n.trim().is_empty()) {
+        text = text.replace(name, "…");
+    }
+    let plain = |word: &&str| {
+        let core = word.trim_matches(|c: char| c.is_ascii_punctuation());
+        let letters = |c: char| c.is_ascii_alphabetic() || matches!(c, '\'' | '-');
+        core.len() <= 20 && core.chars().all(letters)
+            || core.len() <= 5 && core.chars().all(|c| c.is_ascii_digit())
+    };
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|word| if plain(&word) { word } else { "…" })
+        .collect();
+    words.join(" ")
 }
 
 pub struct Card {
@@ -216,7 +289,7 @@ const DNS_DOWN: &str =
     "Encrypted DNS gets no answer. Sites will not open until it does, or you turn \
                         it off in Settings";
 
-const NO_ANSWER: &str = "The phone did not answer. Open Kite on the phone and turn it on";
+const NO_ANSWER: &str = "The phone did not answer.\nOpen Kite on the phone and turn it on";
 
 /// A link that was cut or says nothing, in words that are not the program's own.
 pub fn link_error(raw: &str) -> Option<&'static str> {
@@ -740,6 +813,63 @@ mod tests {
         v.status.as_mut().unwrap().state = State::Connected;
         assert!(!v.blocked());
         assert_eq!(card(&v, Mode::Tun, USB).headline, "Connected");
+    }
+
+    #[test]
+    fn nothing_that_is_missing_is_a_dead_end() {
+        for link in [
+            Link::UsbMissing,
+            Link::UsbNoAdb,
+            Link::UsbNoDriver,
+            Link::UsbUnauthorized,
+            Link::UsbOffline,
+            Link::UsbNotReady,
+            Link::UsbRelay,
+            Link::WifiAddress,
+            Link::WifiRelay,
+        ] {
+            for automatic in [false, true] {
+                let (next, other) = steps(link, automatic).unwrap();
+                assert!(other != Some(next));
+                let changes = [Some(next), other].contains(&Some(Step::Wifi))
+                    || [Some(next), other].contains(&Some(Step::Cable));
+                assert!(!(automatic && changes), "{link:?}");
+            }
+        }
+        assert_eq!(steps(Link::Ready, false), None);
+    }
+
+    #[test]
+    fn what_is_copied_says_nothing_private() {
+        let known = ["Anna's Galaxy A54", "RZCTSERIAL", "myphone"];
+        let said = |raw| without_private(raw, &known);
+        assert_eq!(
+            said("connecting to 10.1.0.7:47810: no connection (os error 10061)"),
+            "connecting to … no connection (os error 10061)"
+        );
+        for private in [
+            "Anna's Galaxy A54 refused",
+            "device RZCTSERIAL",
+            "no answer from myphone",
+            "phone.local",
+            "[fe80::1%12]:5",
+            "code 482913",
+            "peer 9f86d081884c7d65",
+            "emulator-5554",
+            "C:\\Users\\anna\\file",
+            "/home/anna/file",
+            "key QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo",
+        ] {
+            let out = said(private);
+            assert!(out.contains('…'), "{out}");
+            for secret in [
+                "Galaxy", "RZCT", "myphone", "local", "fe80", "482913", "9f86", "5554", "sers",
+                "anna", "QUJD",
+            ] {
+                assert!(!out.contains(secret), "{out}");
+            }
+        }
+        assert_eq!(said("handshake timed out"), "handshake timed out");
     }
 
     #[test]

@@ -45,6 +45,9 @@ struct State {
     picked: Option<String>,
     /// What "Automatic" goes by: WiFi, or else the cable. It stays as it is from Connect to the end of the connection.
     auto_wifi: bool,
+    /// Since when something is missing, and what the window offers then.
+    stuck: Option<Instant>,
+    steps: Option<(present::Step, Option<present::Step>)>,
     /// What is typed in the address field; only a clean one is saved or sent.
     wifi_text: String,
     view: View,
@@ -356,6 +359,8 @@ fn main() -> Result<(), slint::PlatformError> {
         settings_path,
         picked: None,
         auto_wifi: false,
+        stuck: None,
+        steps: None,
         view: View::default(),
         discover,
         found: None,
@@ -787,6 +792,20 @@ fn wire(ui: &AppWindow, tray: &Tray, cmds: &UnboundedSender<Cmd>, visible: &Arc<
         });
         r();
     });
+    for main in [true, false] {
+        let (r, handle) = (redraw.clone(), ui.as_weak());
+        let take = move || {
+            if let Some(ui) = handle.upgrade() {
+                take_step(&ui, main);
+            }
+            r();
+        };
+        if main {
+            ui.on_next(take);
+        } else {
+            ui.on_other(take);
+        }
+    }
     let r = redraw.clone();
     ui.on_set_way(move |way| {
         with_state(|s| {
@@ -1361,6 +1380,50 @@ fn act(cmds: &UnboundedSender<Cmd>) {
     });
 }
 
+/// How long something has to be missing before the window offers a way out in place of Connect. A look at the phone
+/// takes a moment, and a button must not change under the mouse.
+const STUCK: Duration = Duration::from_secs(2);
+
+/// What the window lets the user copy for someone who helps.
+fn about(s: &State, v: &View, way: &str, raw: &str) -> String {
+    let mut known: Vec<&str> = vec![s.wifi_text.trim()];
+    known.extend(v.devices.iter().map(|d| d.serial.as_str()));
+    known.extend(v.paired_phones.iter().filter_map(|p| p.name.as_deref()));
+    known.extend(v.status.as_ref().and_then(|st| st.phone.as_deref()));
+    let system = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "Linux",
+    };
+    let mode = match s.settings.mode {
+        Mode::Tun => "Full",
+        Mode::Proxy => "Proxy only",
+    };
+    format!(
+        "Kite {} · {system}\nTransport: {way} · Mode: {mode}\nError: {}",
+        env!("CARGO_PKG_VERSION"),
+        present::without_private(raw, &known)
+    )
+}
+
+/// Goes the way that the window offers where Connect cannot work.
+fn take_step(ui: &AppWindow, main: bool) {
+    let step = with_state(|s| {
+        let (next, other) = s.steps.unzip();
+        let step = if main { next } else { other.flatten() };
+        if let Some(wifi @ (present::Step::Cable | present::Step::Wifi)) = step {
+            s.settings.automatic = false;
+            s.settings.wifi = wifi == present::Step::Wifi;
+            remember(s);
+        }
+        step
+    });
+    if step == Some(present::Step::Address) {
+        ui.set_settings_page(true);
+        ui.set_sub("advanced".into());
+    }
+}
+
 /// What the window asks. It stays as it was when it came up, whoever comes or goes meanwhile:
 /// a row under a click does not become another one.
 struct Choosing {
@@ -1554,7 +1617,48 @@ fn render(ui: &AppWindow, tray: &Tray) {
         } else {
             details
         };
-        ui.set_details(raw.into());
+        s.steps = (card.action == Action::Connect
+            && !card.enabled
+            && !unpaired
+            && !recovery
+            && !limit_reached
+            && s.action_pending.is_none())
+        .then(|| present::steps(current_link, s.settings.automatic))
+        .flatten();
+        if s.steps.is_none() {
+            s.stuck = None;
+        } else if s.stuck.is_none() {
+            s.stuck = Some(Instant::now());
+            let handle = (ui.as_weak(), tray.as_weak());
+            Timer::single_shot(STUCK, move || {
+                if let (Some(ui), Some(tray)) = (handle.0.upgrade(), handle.1.upgrade()) {
+                    render(&ui, &tray);
+                }
+            });
+        }
+        let lasts = s.stuck.is_some_and(|at| at.elapsed() + FRAME >= STUCK);
+        let (next, other) = s.steps.filter(|_| lasts).unzip();
+        let say = |step: Option<present::Step>| {
+            let label = step.map_or("", present::Step::label);
+            (
+                label.into(),
+                step.map(present::Step::url).unwrap_or_default().into(),
+            )
+        };
+        let (label, url) = say(next);
+        ui.set_next_label(label);
+        ui.set_next_url(url);
+        let (label, url) = say(other.flatten());
+        ui.set_other_label(label);
+        ui.set_other_url(url);
+        ui.set_details(if raw.is_empty() {
+            SharedString::default()
+        } else {
+            about(s, v, way, raw).into()
+        });
+        let (plain, _) = present::explain(raw);
+        ui.set_details_says(plain.into());
+        ui.set_details_title(ui.get_headline());
         ui.set_more_details(!card.details.is_empty());
         let rows = s.choosing.as_ref().map(|c| {
             ui.set_headline("Which phone?".into());
@@ -1988,6 +2092,9 @@ mod tests {
         };
         ui.set_action_enabled(true);
         let short = |ui: &AppWindow| {
+            ui.set_action_enabled(true);
+            ui.set_next_label("".into());
+            ui.set_other_label("".into());
             ui.set_limit_reached(false);
             ui.set_counts_data(false);
             ui.set_data_note("".into());
@@ -2044,7 +2151,15 @@ mod tests {
             ui.set_action_label("Disconnect".into());
         };
         type Set = fn(&AppWindow);
-        let states: [(&str, Set); 5] = [
+        let stuck = |ui: &AppWindow| {
+            ui.set_action_enabled(false);
+            ui.set_headline("Phone not found on WiFi".into());
+            ui.set_detail("Open Kite on your phone and turn on Share over WiFi. If it has a VPN on, allow LAN access in it".into());
+            ui.set_next_label("Use the cable".into());
+            ui.set_other_label("Show me how".into());
+        };
+        let states: [(&str, Set); 6] = [
+            ("stuck", stuck),
             ("short", short),
             ("limit", limit),
             ("failed", failed),

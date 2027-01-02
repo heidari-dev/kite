@@ -18,10 +18,11 @@ Building on Linux needs the fontconfig headers (`libfontconfig1-dev` on Debian a
 - The fixed 396 × 524 window has a connection page and a Settings page. The connection page shows
   the next step until the phone is reachable. Click the kite or use the primary button to act.
   While connected, the window shows the phone, transport, duration and transfer rates.
-- Open Settings with the gear button to select USB or WiFi, choose a phone or enter its IP address,
-  switch between Full and Proxy only, manage the kill switch and automatic connections, or pair
-  another phone. Error details can be viewed and copied there. A page scrolls when it is taller
-  than the window, as with large text or a long error.
+- Settings, behind the gear button, has what is used every day: Automatic, USB or WiFi, the kill switch, Phone VPN
+  only, the data counter with its limit, and the paired phones. Advanced, at its end, has the rest. A page scrolls when it
+  is taller than the window, as with large text or a long error.
+- Where Connect cannot work, the window offers what helps in its place, such as the guide or the other way to reach
+  the phone. "What went wrong" has a text to copy for someone who helps, without addresses, codes, keys and names.
 - The daemon must be running and your user must be in the `kite` group. If not, the window says what
   to do.
 - Pairing changes which phones this computer trusts. On Linux the daemon allows only root and its
