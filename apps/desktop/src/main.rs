@@ -1545,7 +1545,8 @@ fn render(ui: &AppWindow, tray: &Tray) {
         });
         let view = phone_view(s);
         let v = &view;
-        let phone = picked(s);
+        let phone = picked(s).map(String::from);
+        let phone = phone.as_deref();
         let current_link = link(s, true);
         let card = present::card(v, s.settings.mode, current_link);
         let wifi_error = wifi_addr(s, true).err().unwrap_or_default();
