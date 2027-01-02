@@ -1618,6 +1618,14 @@ fn render(ui: &AppWindow, tray: &Tray) {
         } else {
             details
         };
+        ui.set_details(if raw.is_empty() {
+            SharedString::default()
+        } else {
+            about(s, v, way, raw).into()
+        });
+        let (plain, _) = present::explain(raw);
+        ui.set_details_says(plain.into());
+        ui.set_details_title(ui.get_headline());
         s.steps = (card.action == Action::Connect
             && !card.enabled
             && !unpaired
@@ -1652,14 +1660,6 @@ fn render(ui: &AppWindow, tray: &Tray) {
         let (label, url) = say(other.flatten());
         ui.set_other_label(label);
         ui.set_other_url(url);
-        ui.set_details(if raw.is_empty() {
-            SharedString::default()
-        } else {
-            about(s, v, way, raw).into()
-        });
-        let (plain, _) = present::explain(raw);
-        ui.set_details_says(plain.into());
-        ui.set_details_title(ui.get_headline());
         ui.set_more_details(!card.details.is_empty());
         let rows = s.choosing.as_ref().map(|c| {
             ui.set_headline("Which phone?".into());
