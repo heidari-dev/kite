@@ -1,7 +1,7 @@
 name: status check
 on: { push: { branches: [exp/phone-check] } }
 permissions: { contents: read, actions: read }
-env: { NEW: "53278310317", OLD: "53213214380", MAIN: "53164360432", BASE: "53182230024" }
+env: { NEW: "53279060481", OLD: "53213214380", MAIN: "53164360432", BASE: "53182230024" }
 jobs:
   phone:
     strategy:
