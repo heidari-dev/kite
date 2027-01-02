@@ -2121,114 +2121,122 @@ export component AppWindow inherits Window {
                         Rectangle {
                             border-radius: 8px;
                             background: Theme.surface;
-                            HorizontalLayout {
+                            VerticalLayout {
                                 padding-left: 12px;
                                 padding-right: 8px;
                                 padding-top: 4px;
                                 padding-bottom: 4px;
-                                spacing: 12px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Note { text: "Used since " + root.data-since; }
-                                    Text {
-                                        text: root.data-used;
-                                        color: Theme.text;
-                                        font-size: 19px * Theme.text-scale;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        Note { text: "Used since " + root.data-since; }
+                                        Text {
+                                            text: root.data-used;
+                                            color: Theme.text;
+                                            font-size: 19px * Theme.text-scale;
+                                            font-weight: 700;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 0;
+                                        alignment: center;
+                                        reset := Btn {
+                                            text: "Reset counter";
+                                            description: "Starts counting again from zero";
+                                            clicked => {
+                                                root.reset-data();
+                                                // A limit that was refused for what was used may fit now.
+                                                if root.limit-error != "" {
+                                                    root.limit-error = root.set-data-limit(root.limit-text);
+                                                }
+                                            }
+                                            revealed(y, h) => { root.reveal(y, h); }
+                                        }
                                     }
                                 }
-                                VerticalLayout {
-                                    horizontal-stretch: 0;
-                                    alignment: center;
-                                    Btn {
-                                        text: "Reset counter";
-                                        description: "Starts counting again from zero";
-                                        clicked => {
-                                            root.reset-data();
-                                            // A limit that was refused for what was used may fit now.
-                                            if root.limit-error != "" {
-                                                root.limit-error = root.set-data-limit(root.limit-text);
-                                            }
-                                        }
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.text.with-alpha(0.12);
+                                }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Toggle {
+                                        horizontal-stretch: 1;
+                                        text: "Data limit";
+                                        subtitle: "Disconnect at this amount";
+                                        checked: root.data-limit-on;
+                                        toggled(on) => { root.toggle-data-limit(on); }
                                         revealed(y, h) => { root.reveal(y, h); }
                                     }
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Toggle {
-                                horizontal-stretch: 1;
-                                text: "Data limit";
-                                subtitle: "Disconnect when this much is used";
-                                checked: root.data-limit-on;
-                                toggled(on) => { root.toggle-data-limit(on); }
-                                revealed(y, h) => { root.reveal(y, h); }
-                            }
-                            if root.data-limit-on: Rectangle {
-                                horizontal-stretch: 0;
-                                width: 84px * min(Theme.text-scale, 1.6);
-                                border-radius: 8px;
-                                border-width: limit.has-focus ? 2px : 1px;
-                                border-color: limit.has-focus ? Theme.focus : (root.limit-error != "" ? Theme.primary : Theme.line);
-                                background: Theme.surface;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 8px;
-                                    spacing: 4px;
-                                    limit := TextInput {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: root.data-limit;
-                                        // Typing ends the binding above.
-                                        property <string> kept: root.data-limit;
-                                        changed kept => { if !root.limit-typed { self.text = self.kept; } }
-                                        font-size: 15px * Theme.text-scale;
-                                        color: Theme.text;
-                                        single-line: true;
-                                        vertical-alignment: center;
-                                        accessible-label: "Data limit in GB";
-                                        accessible-description: root.limit-error;
-                                        init => {
-                                            if root.to-limit {
-                                                root.to-limit = false;
-                                                self.focus();
-                                                self.select-all();
-                                            }
-                                        }
-                                        changed has-focus => {
-                                            if self.has-focus {
-                                                root.reveal(self.absolute-position.y, self.height);
-                                            } else {
-                                                root.take-limit();
-                                            }
-                                        }
-                                        edited => {
-                                            root.limit-text = self.text;
-                                            root.limit-error = "";
-                                            root.limit-typed = true;
-                                            // With room for what may be wrong with the number, below it.
-                                            root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
-                                            limit-timer.restart();
-                                        }
-                                        accepted => { root.take-limit(); }
-                                    }
-                                    Text {
+                                    if root.data-limit-on: Rectangle {
                                         horizontal-stretch: 0;
-                                        text: "GB";
-                                        font-size: 15px * Theme.text-scale;
-                                        color: Theme.muted;
-                                        vertical-alignment: center;
-                                        accessible-role: AccessibleRole.none;
+                                        // In line with the button above it.
+                                        width: reset.width;
+                                        border-radius: 8px;
+                                        border-width: limit.has-focus ? 2px : 1px;
+                                        border-color: limit.has-focus ? Theme.focus : (root.limit-error != "" ? Theme.primary : Theme.line);
+                                        background: Theme.surface;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 4px;
+                                            limit := TextInput {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: root.data-limit;
+                                                // Typing ends the binding above.
+                                                property <string> kept: root.data-limit;
+                                                changed kept => { if !root.limit-typed { self.text = self.kept; } }
+                                                font-size: 15px * Theme.text-scale;
+                                                color: Theme.text;
+                                                single-line: true;
+                                                vertical-alignment: center;
+                                                accessible-label: "Data limit in GB";
+                                                accessible-description: root.limit-error;
+                                                init => {
+                                                    if root.to-limit {
+                                                        root.to-limit = false;
+                                                        self.focus();
+                                                        self.select-all();
+                                                    }
+                                                }
+                                                changed has-focus => {
+                                                    if self.has-focus {
+                                                        root.reveal(self.absolute-position.y, self.height);
+                                                    } else {
+                                                        root.take-limit();
+                                                    }
+                                                }
+                                                edited => {
+                                                    root.limit-text = self.text;
+                                                    root.limit-error = "";
+                                                    root.limit-typed = true;
+                                                    // With room for what may be wrong with the number, below it.
+                                                    root.reveal(self.absolute-position.y, self.height + 56px * Theme.text-scale);
+                                                    limit-timer.restart();
+                                                }
+                                                accepted => { root.take-limit(); }
+                                            }
+                                            Text {
+                                                horizontal-stretch: 0;
+                                                text: "GB";
+                                                font-size: 15px * Theme.text-scale;
+                                                color: Theme.muted;
+                                                vertical-alignment: center;
+                                                accessible-role: AccessibleRole.none;
+                                            }
+                                        }
                                     }
                                 }
+                                if root.data-limit-on && root.limit-error != "": Note {
+                                    text: root.limit-error;
+                                    accessible-live-region: AccessibleLiveness.polite;
+                                }
                             }
-                        }
-                        if root.data-limit-on && root.limit-error != "": Note {
-                            text: root.limit-error;
-                            accessible-live-region: AccessibleLiveness.polite;
                         }
                     }
                     Rectangle {
