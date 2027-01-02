@@ -1,0 +1,32 @@
+name: gap
+on: { push: { branches: ["exp/gap"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  phone:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --release --locked -p kite-relay --example lab-phone
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: lab-phone, path: target/release/examples/lab-phone }
+  vpn:
+    needs: [phone]
+    strategy:
+      fail-fast: false
+      matrix: { way: [kite, direct], how: [drop, refuse] }
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env: { GH_TOKEN: "${{ github.token }}", WAY: "${{ matrix.way }}", HOW: "${{ matrix.how }}" }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          gh run download 53213214380 -R $env:GITHUB_REPOSITORY -n kite-windows-installer -D msi
+          gh run download $env:GITHUB_RUN_ID -R $env:GITHUB_REPOSITORY -n lab-phone -D tools
+      - run: exp\gap.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "out-${{ matrix.way }}-${{ matrix.how }}", path: out/ }
