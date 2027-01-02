@@ -2246,8 +2246,21 @@ mod tests {
         };
         let _ = &mut kite;
         let phones = |n: usize| {
-            let all = ["Anna's Galaxy A54", "Leo's Pixel 8", "The phone with the very long name of somebody's whole family"];
-            ModelRc::new(VecModel::from(all.iter().take(n).map(|name| PairedPhone { key: (*name).into(), name: (*name).into(), fingerprint: "51C2 0B7E 94AD 66F0".into() }).collect::<Vec<_>>()))
+            let all = [
+                "Anna's Galaxy A54",
+                "Leo's Pixel 8",
+                "The phone with the very long name of somebody's whole family",
+            ];
+            ModelRc::new(VecModel::from(
+                all.iter()
+                    .take(n)
+                    .map(|name| PairedPhone {
+                        key: (*name).into(),
+                        name: (*name).into(),
+                        fingerprint: "51C2 0B7E 94AD 66F0".into(),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
         };
         ui.set_version("0.1.0".into());
         ui.set_counts_data(true);
@@ -2258,17 +2271,31 @@ mod tests {
         ui.set_steady(true);
         ui.set_can_block_microsoft(true);
         ui.set_allow_phone_connect(true);
-        ui.set_speed_limits(ModelRc::new(VecModel::from(vec![SharedString::from("No limit")])));
+        ui.set_speed_limits(ModelRc::new(VecModel::from(vec![SharedString::from(
+            "No limit",
+        )])));
         ui.set_pair_enabled(true);
         for (theme, pick) in [("light", ThemePick::Light), ("dark", ThemePick::Dark)] {
             apply_theme(&ui, pick);
-            for (name, way, count) in [("auto", 0, 1), ("usb", 1, 1), ("wifi", 2, 1), ("several", 0, 3), ("none", 0, 0)] {
+            for (name, way, count) in [
+                ("auto", 0, 1),
+                ("usb", 1, 1),
+                ("wifi", 2, 1),
+                ("several", 0, 3),
+                ("none", 0, 0),
+            ] {
                 ui.set_way(way);
-                ui.set_phones_note("No phone found. Plug it in with USB debugging turned on".into());
+                ui.set_phones_note(
+                    "No phone found. Plug it in with USB debugging turned on".into(),
+                );
                 ui.set_paired_phones(phones(count));
                 ui.set_settings_page(true);
                 shot(&format!("settings-{name}-{theme}"));
             }
+            ui.set_data_limit_on(false);
+            ui.set_paired_phones(phones(1));
+            shot(&format!("settings-nolimit-{theme}"));
+            ui.set_data_limit_on(true);
             ui.set_paired_phones(phones(3));
             ui.set_sub("phones".into());
             shot(&format!("settings-phones-{theme}"));
@@ -2284,10 +2311,17 @@ mod tests {
             ui.set_next_label("".into());
             ui.set_link_pill("USB · Waiting".into());
             ui.set_headline("Not connected".into());
-            ui.set_detail("The phone did not answer.\nOpen Kite on the phone and turn it on".into());
-            ui.set_details("Kite 0.1.0 · Windows\nTransport: USB · Mode: Full\nError: handshake timed out".into());
+            ui.set_detail(
+                "The phone did not answer.\nOpen Kite on the phone and turn it on".into(),
+            );
+            ui.set_details(
+                "Kite 0.1.0 · Windows\nTransport: USB · Mode: Full\nError: handshake timed out"
+                    .into(),
+            );
             ui.set_details_title("Not connected".into());
-            ui.set_details_says("The phone did not answer.\nOpen Kite on the phone and turn it on".into());
+            ui.set_details_says(
+                "The phone did not answer.\nOpen Kite on the phone and turn it on".into(),
+            );
             ui.set_more_details(true);
             ui.set_action_label("Try again".into());
             ui.set_action_enabled(true);
